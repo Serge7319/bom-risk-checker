@@ -1519,9 +1519,13 @@ def _answer_datasheet_question_core(
 
 # --- Recommended-operating vs absolute-maximum supply grounding -------------
 
-_ABS_MAX_HEADING_RE = re.compile(r"absolute\s+maximum(?:\s+ratings?)?", re.IGNORECASE)
+_ABS_MAX_HEADING_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)?\s+)?absolute\s+maximum(?:\s+ratings?)?\b",
+    re.IGNORECASE,
+)
 _RECOMMENDED_HEADING_RE = re.compile(
-    r"recommended\s+operating(?:\s+conditions?)?", re.IGNORECASE
+    r"^\s*(?:\d+(?:\.\d+)?\s+)?recommended\s+operating(?:\s+conditions?)?\b",
+    re.IGNORECASE,
 )
 _OTHER_SECTION_RE = re.compile(
     r"^\s*(?:electrical\s+characteristics|thermal\s+information|esd\s+ratings|"
@@ -1533,6 +1537,18 @@ _OTHER_SECTION_RE = re.compile(
 _SUPPLY_FACT_RE = re.compile(
     r"(?:\bsupply\s+(?:voltage|range)\b|\bV\s?CC\b|\bV\s?DD\b|"
     r"\bV\s?S\s*=|\bV\s?\+\s*=)",
+    re.IGNORECASE,
+)
+_SUPPLY_TABLE_NEXT_PARAMETER_RE = re.compile(
+    r"^\s*[A-Z][A-Z0-9+/_-]{1,8}\s+"
+    r"(?:common[- ]mode|operating|input|output|ambient|junction|thermal|"
+    r"offset|bias|frequency|gain|current|temperature)\b",
+    re.IGNORECASE,
+)
+_TABLE_RANGE_RE = re.compile(
+    r"^\s*(?P<minimum>±?\d+(?:\.\d+)?)\s*"
+    r"(?:(?:to|[-–—])\s*|\s+)"
+    r"(?P<maximum>±?\d+(?:\.\d+)?)\s*(?:V)?\s*$",
     re.IGNORECASE,
 )
 _VOLT_VALUE_RE = re.compile(r"\d(?:\.\d+)?\s*V\b")
@@ -1697,21 +1713,39 @@ def _foreign_or_applicable_tokens(line: str, mpn_key: str) -> tuple[set[str], se
     return applicable, foreign
 
 
+def _split_supply_table_range(text: str) -> tuple[str, str] | None:
+    """Read MIN/MAX values following a family row in a supply-voltage table."""
+    device_matches = [
+        match
+        for match in _DEVICE_TOKEN_RE.finditer(text.upper())
+        if not match.group(0).startswith(_PACKAGE_PREFIXES)
+    ]
+    value_text = text[device_matches[-1].end() :] if device_matches else text
+    match = _TABLE_RANGE_RE.fullmatch(value_text.strip())
+    if not match:
+        return None
+    return match.group("minimum"), match.group("maximum")
+
+
 def _extract_supply_facts(
     document: Mapping[str, Any], mpn_key: str
 ) -> list[dict[str, Any]]:
-    """Section-labelled supply lines, in page order, never mixing sections."""
+    """Section-labelled supply facts, including multi-line MIN/MAX table rows."""
     chunks = [c for c in (document.get("chunks") or []) if isinstance(c, Mapping)]
     chunks.sort(key=lambda c: (int(c.get("page") or 0), int(c.get("start_char") or 0)))
     facts: list[dict[str, Any]] = []
     state_page = None
     label, section, segment, seg_tokens = "", "", 0, (set(), set())
     segment_counter = 0
+    supply_table_header = ""
+    supply_table_rows: list[str] = []
     for chunk in chunks:
         page = int(chunk.get("page") or 0)
         if page != state_page:
             state_page = page
             label, section, seg_tokens = "", "", (set(), set())
+            supply_table_header = ""
+            supply_table_rows = []
         for raw_line in str(chunk.get("text") or "").splitlines():
             line = re.sub(r"\s+", " ", raw_line).strip()
             if not line:
@@ -1722,7 +1756,64 @@ def _extract_supply_facts(
                 segment_counter += 1
                 segment = segment_counter
                 seg_tokens = _foreign_or_applicable_tokens(line, mpn_key)
-            if not (_SUPPLY_FACT_RE.search(line) and _VOLT_VALUE_RE.search(line)):
+                if label != "recommended":
+                    supply_table_header = ""
+                    supply_table_rows = []
+
+            is_supply_fact = bool(_SUPPLY_FACT_RE.search(line))
+            has_voltage_value = bool(_VOLT_VALUE_RE.search(line))
+
+            # Some PDF extractors put the supply parameter label on one line,
+            # the applicable family names on the next, and the MIN/MAX values
+            # on a third. Keep that table context only inside the recommended
+            # operating section and stop as soon as the next parameter starts.
+            if (
+                label == "recommended"
+                and is_supply_fact
+                and _SUPPLY_TERM_RE.search(line)
+                and not has_voltage_value
+            ):
+                supply_table_header = line
+                supply_table_rows = []
+                continue
+
+            if supply_table_header:
+                if _SUPPLY_TABLE_NEXT_PARAMETER_RE.match(line):
+                    supply_table_header = ""
+                    supply_table_rows = []
+                    continue
+                supply_table_rows.append(line)
+                table_text = " ".join(supply_table_rows)
+                voltage_range = _split_supply_table_range(table_text)
+                if voltage_range:
+                    minimum, maximum = voltage_range
+                    applicable, foreign = _foreign_or_applicable_tokens(
+                        table_text, mpn_key
+                    )
+                    normalized_range = f"{minimum} V to {maximum} V"
+                    table_excerpt = (
+                        f"{supply_table_header}; {' '.join(supply_table_rows)}; "
+                        f"normalized from MIN/MAX columns (V): {minimum} to {maximum}"
+                    )
+                    facts.append(
+                        {
+                            "page": page,
+                            "label": "recommended",
+                            "section": section,
+                            "segment": segment,
+                            "line": f"Supply voltage: {normalized_range}",
+                            "answer_line": f"Supply voltage: {normalized_range}",
+                            "evidence_excerpt": table_excerpt,
+                            "range_values": [minimum, maximum],
+                            "chunk_id": str(chunk.get("chunk_id") or ""),
+                            "applicable_tokens": sorted(applicable),
+                            "foreign_tokens": sorted(foreign),
+                        }
+                    )
+                    supply_table_rows = []
+                continue
+
+            if not (is_supply_fact and has_voltage_value):
                 continue
             applicable, foreign = _foreign_or_applicable_tokens(line, mpn_key)
             if not applicable and not foreign:
@@ -1758,7 +1849,7 @@ def _fact_evidence(facts: list[dict[str, Any]], *, note: str = "") -> list[dict[
             "page": fact["page"],
             "citation": f"Page {fact['page']}" if fact["page"] else "",
             "section": fact["section"],
-            "excerpt": fact["line"][:500],
+            "excerpt": str(fact.get("evidence_excerpt") or fact["line"])[:500],
             "chunk_id": fact["chunk_id"],
             "kind": fact["label"],
         }
@@ -1775,9 +1866,10 @@ def _recommended_supply_conflict(facts: list[dict[str, Any]]) -> bool:
         mode = _supply_mode(fact["line"])
         token = ",".join(fact["applicable_tokens"])
         key = (mode, fact["segment"], token)
-        merged.setdefault(key, set()).update(
-            re.findall(r"\d+(?:\.\d+)?", fact["line"])
+        numbers = fact.get("range_values") or re.findall(
+            r"\d+(?:\.\d+)?", fact["line"]
         )
+        merged.setdefault(key, set()).update(numbers)
     by_mode: dict[str, set[frozenset[str]]] = {}
     for (mode, _segment, _token), numbers in merged.items():
         by_mode.setdefault(mode, set()).add(frozenset(numbers))
@@ -1822,7 +1914,7 @@ def _recommended_supply_result(
     seen: set[str] = set()
     lines: list[str] = []
     for fact in applicable:
-        text = fact["line"]
+        text = str(fact.get("answer_line") or fact["line"])
         if text.casefold() not in seen:
             seen.add(text.casefold())
             lines.append(text)
