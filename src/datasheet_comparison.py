@@ -1722,9 +1722,31 @@ def build_datasheet_review_evidence(
     }
 
 
-def _pdf_value_after_label(line: str, labels: tuple[str, ...]) -> str:
+def _pdf_value_after_label(
+    line: str,
+    labels: tuple[str, ...],
+    *,
+    field_spec: object = None,
+) -> str:
     """Extract a value beside a field label without treating the label as data."""
     compact = " ".join(str(line or "").split())
+    field_key = str(getattr(field_spec, "key", "") or "").casefold()
+    if field_key in {"device_type", "polarity", "channel_type"}:
+        # Datasheets often write a polarity as "NPN General Purpose Amplifier".
+        # The words after NPN describe the device; they are not the polarity value.
+        polarity = re.search(
+            r"\b(?:npn|pnp|n\s*[- ]?\s*channel|p\s*[- ]?\s*channel)\b",
+            compact,
+            re.IGNORECASE,
+        )
+        if polarity:
+            token = re.sub(r"[^a-z]", "", polarity.group(0).casefold())
+            return {
+                "npn": "NPN",
+                "pnp": "PNP",
+                "nchannel": "N-channel",
+                "pchannel": "P-channel",
+            }.get(token, "")
     matches = []
     for label in sorted((str(value).strip() for value in labels if str(value).strip()), key=len, reverse=True):
         pattern = r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])"
@@ -1922,7 +1944,7 @@ def _find_pdf_evidence(
                 # An absolute-maximum rating row must never be extracted as the
                 # operating property (and vice versa).
                 continue
-            value = _pdf_value_after_label(compact, labels)
+            value = _pdf_value_after_label(compact, labels, field_spec=field_spec)
             excerpt_line = compact
             if not value and index + 1 < len(lines):
                 # A label at the end of a wrapped line can leave the value on
