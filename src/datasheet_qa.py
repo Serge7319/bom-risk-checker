@@ -1792,8 +1792,9 @@ def _extract_supply_facts(
                     )
                     normalized_range = f"{minimum} V to {maximum} V"
                     table_excerpt = (
-                        f"{supply_table_header}; {' '.join(supply_table_rows)}; "
-                        f"normalized from MIN/MAX columns (V): {minimum} to {maximum}"
+                        f"Supply voltage {normalized_range}, normalized from "
+                        "MIN/MAX columns (unit V) — table row "
+                        f"{supply_table_header} {' '.join(supply_table_rows)}"
                     )
                     facts.append(
                         {
