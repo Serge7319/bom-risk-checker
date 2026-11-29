@@ -118,6 +118,33 @@ function DatasheetQaPageInner() {
   const document = (result?.document || {}) as Record<string, unknown>;
   const sourceDocument = (result?.source_document || {}) as Record<string, unknown>;
   const answerKind = String(result?.answer_kind || "");
+  const answerText = String(result?.answer || result?.error || "");
+  const rawAnswerBlocks = result?.answer_blocks;
+  const answerBlocks = Array.isArray(rawAnswerBlocks)
+    ? rawAnswerBlocks.map((block) => String(block || "")).filter(Boolean)
+    : answerText
+      ? [answerText]
+      : [];
+  const primaryEvidence = (result?.primary_evidence || evidence[0] || {}) as Record<string, unknown>;
+  const answerStatus = answerKind === "needs_verification"
+    ? "Needs verification"
+    : answerKind === "wrong_premise"
+      ? "Premise mismatch"
+      : answerKind === "insufficient_evidence"
+        ? "Not found in datasheet"
+        : answerKind === "supported"
+          ? "Supported by datasheet"
+          : "Answer";
+  const answerTone = answerKind === "needs_verification" || answerKind === "wrong_premise"
+    ? "amber"
+    : answerKind === "supported"
+      ? "green"
+      : "gray";
+  const provider = String(result?.provider || "local-excerpts");
+  const answerSourceLabel =
+    provider === "local-excerpts" || provider === "local"
+      ? "Grounded in the uploaded PDF"
+      : "Assisted answer · grounded in the uploaded PDF";
 
   return (
     <Shell session={session}>
@@ -189,14 +216,16 @@ function DatasheetQaPageInner() {
         <>
           {<EvidenceNotice gap={result.gap} />}
           <section className="cv-card pad" style={{ marginTop: 14 }}>
-            <h3 className="cv-card-title">Answer</h3>
-            <p className="cv-card-subtitle">
-              Provider · {String(result.provider || "local")}
-              {answerKind ? ` · ${answerKind}` : ""}
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <h3 className="cv-card-title" style={{ margin: 0 }}>Answer</h3>
+              <span className={`cv-badge ${answerTone}`}>{answerStatus}</span>
+            </div>
+            <p className="cv-card-subtitle" style={{ marginTop: 7 }}>
+              {answerSourceLabel}
               {document.bound === true
-                ? ` · bound to ${String(document.requested_mpn || mpn)}`
+                ? ` · exact part verified: ${String(document.requested_mpn || mpn)}`
                 : document.requested_mpn
-                  ? ` · identity not verified for ${String(document.requested_mpn)}`
+                  ? ` · exact part not verified: ${String(document.requested_mpn)}`
                   : ""}
             </p>
             {sourceDocument.filename || sourceDocument.source_url ? (
@@ -213,38 +242,47 @@ function DatasheetQaPageInner() {
                   : ""}
               </p>
             ) : null}
-            <p style={{ marginTop: 12, lineHeight: 1.55 }}>
-              {String(result.answer || result.error || "")}
-            </p>
-            {citations.length ? (
-              <p className="cv-small-note" style={{ marginTop: 10 }}>
-                Citations: {citations.join(", ")}
-              </p>
-            ) : null}
-            {evidence.length ? (
-              <div className="cv-table-wrap" style={{ marginTop: 12 }}>
-                <table className="cv-table">
-                  <thead>
-                    <tr>
-                      <th>Page</th>
-                      <th>Excerpt</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {evidence.slice(0, 8).map((row, i) => (
-                      <tr key={i}>
-                        <td>{String(row.page || row.Page || "")}</td>
-                        <td>
-                          {String(row.excerpt || row.text || row.Evidence || "").slice(
-                            0,
-                            280,
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            {answerBlocks.length > 1 ? (
+              <div style={{ marginTop: 12, lineHeight: 1.55 }}>
+                <p>{answerBlocks[0]}</p>
+                <ul style={{ margin: "8px 0 0", paddingLeft: 22 }}>
+                  {answerBlocks.slice(1).map((block, i) => <li key={i}>{block}</li>)}
+                </ul>
               </div>
+            ) : answerBlocks.length === 1 ? (
+              <p style={{ marginTop: 12, lineHeight: 1.55 }}>{answerBlocks[0]}</p>
+            ) : null}
+            {citations.length ? (
+              <div aria-label="Cited datasheet pages" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 12 }}>
+                {citations.slice(0, 4).map((citation) => (
+                  <span className="cv-badge blue" key={citation}>{citation}</span>
+                ))}
+              </div>
+            ) : null}
+            {primaryEvidence.excerpt ? (
+              <div className="cv-evidence-context" style={{ marginTop: 14 }}>
+                <strong>Most relevant passage · {String(primaryEvidence.citation || `Page ${primaryEvidence.page || ""}`)}</strong>
+                <p style={{ margin: "6px 0 0", fontWeight: 450 }}>
+                  {String(primaryEvidence.excerpt)}
+                </p>
+              </div>
+            ) : null}
+            {evidence.length > 1 ? (
+              <details style={{ marginTop: 12 }}>
+                <summary style={{ cursor: "pointer", color: "var(--muted)", fontSize: 12, fontWeight: 650 }}>
+                  View {evidence.length - (primaryEvidence.excerpt ? 1 : 0)} additional evidence passages
+                </summary>
+                <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
+                  {evidence.slice(primaryEvidence.excerpt ? 1 : 0, 4).map((row, i) => (
+                    <div key={`${String(row.page || row.Page || "page")}-${i}`} className="cv-evidence-context">
+                      <strong>{String(row.citation || `Page ${row.page || row.Page || ""}`)}</strong>
+                      <p style={{ margin: "6px 0 0", fontWeight: 450 }}>
+                        {String(row.excerpt || row.text || row.Evidence || "").slice(0, 320)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </details>
             ) : null}
           </section>
         </>
