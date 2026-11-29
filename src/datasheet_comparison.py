@@ -629,7 +629,15 @@ def merge_verified_datasheet_rows(
                     side_status, _side_note = compare_field_values(pdf_a, catalog_a, spec)
                     if side_status == "Different":
                         conflict = True
-                        notes.append(f"Supplier listing also reports {catalog_a}; it differs from the cited document.")
+                        if field_key == "dc_current_gain":
+                            notes.append(
+                                f"Supplier listing also reports {catalog_a}; it differs from the cited document "
+                                "under matching hFE test conditions."
+                            )
+                        else:
+                            notes.append(f"Supplier listing also reports {catalog_a}; it differs from the cited document.")
+                    elif side_status == "Needs data" and field_key == "dc_current_gain":
+                        notes.append(f"Supplier listing also reports {catalog_a}. {_side_note}")
                 elif catalog_a:
                     notes.append(f"Supplier listing also reports {catalog_a}.")
         elif identity["part_a"]["attached"] and identity["part_a"]["verified"]:
@@ -675,7 +683,15 @@ def merge_verified_datasheet_rows(
                     side_status, _side_note = compare_field_values(pdf_b, catalog_b, spec)
                     if side_status == "Different":
                         conflict = True
-                        notes.append(f"Supplier listing also reports {catalog_b}; it differs from the cited document.")
+                        if field_key == "dc_current_gain":
+                            notes.append(
+                                f"Supplier listing also reports {catalog_b}; it differs from the cited document "
+                                "under matching hFE test conditions."
+                            )
+                        else:
+                            notes.append(f"Supplier listing also reports {catalog_b}; it differs from the cited document.")
+                    elif side_status == "Needs data" and field_key == "dc_current_gain":
+                        notes.append(f"Supplier listing also reports {catalog_b}. {_side_note}")
                 elif catalog_b:
                     notes.append(f"Supplier listing also reports {catalog_b}.")
         elif identity["part_b"]["attached"] and identity["part_b"]["verified"]:
@@ -694,6 +710,8 @@ def merge_verified_datasheet_rows(
         else:
             status = str(current.get("Status") or "Needs data")
             compare_note = str(current.get("Evidence") or "")
+        if field_key == "dc_current_gain" and status == "Needs data" and compare_note:
+            notes.append(compare_note)
         # Catalog-only agreement without identity-verified manufacturer docs is
         # not Compatible for substitution approval.
         if (
