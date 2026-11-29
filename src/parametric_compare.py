@@ -380,6 +380,28 @@ def _hfe_test_condition_signature(value: object) -> tuple[tuple[str, float], ...
     return tuple(sorted(values))
 
 
+def hfe_test_conditions_match(value_a: object, value_b: object) -> bool:
+    """True only when both hFE records state equivalent collector current and VCE."""
+    signature_a = _hfe_test_condition_signature(value_a)
+    signature_b = _hfe_test_condition_signature(value_b)
+    return signature_a is not None and signature_a == signature_b
+
+
+def _hfe_gain_value(value: object) -> float | None:
+    """Read the hFE magnitude at the start of a value-with-condition string."""
+    match = re.match(
+        r"^\s*(?:min(?:imum)?\s*)?(?:[<>≤≥~≈±]\s*)?(?P<gain>\d+(?:[.,]\d+)?)\b",
+        str(value or "").strip(),
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    try:
+        return float(match.group("gain").replace(",", "."))
+    except ValueError:
+        return None
+
+
 def compare_field_values(
     original_value: object,
     candidate_value: object,
@@ -407,9 +429,7 @@ def compare_field_values(
     if getattr(spec, "key", "") == "dc_current_gain":
         condition_a = engineering_test_condition(original_text)
         condition_b = engineering_test_condition(candidate_text)
-        signature_a = _hfe_test_condition_signature(original_text)
-        signature_b = _hfe_test_condition_signature(candidate_text)
-        if signature_a is None or signature_b is None or signature_a != signature_b:
+        if not hfe_test_conditions_match(original_text, candidate_text):
             return (
                 "Needs data",
                 (
@@ -419,6 +439,13 @@ def compare_field_values(
                     "and collector-emitter voltage (VCE)."
                 ),
             )
+        gain_a = _hfe_gain_value(original_text)
+        gain_b = _hfe_gain_value(candidate_text)
+        if gain_a is None or gain_b is None:
+            return "Needs data", "A numeric hFE value was not available from both sources."
+        if abs(gain_a - gain_b) <= 1e-9:
+            return "Match", "The hFE values match under equivalent stated test conditions."
+        return "Different", "The hFE values differ under matching stated test conditions; engineer review is required."
 
     if getattr(spec, "key", "") == "voltage_range" or str(
         getattr(spec, "label", "") or ""
