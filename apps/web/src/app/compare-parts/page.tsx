@@ -70,6 +70,14 @@ function isUnknown(row: Row) {
   );
 }
 
+function compareAssessmentTone(value: unknown) {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (/(conflict|different|mismatch|material)/.test(normalized)) return " different";
+  if (/(listing agreement|catalog agreement)/.test(normalized)) return " reported";
+  if (/(need|unknown|unverified|unable|verification|not assessed)/.test(normalized)) return " unknown";
+  return "";
+}
+
 function evidenceLabel(source: unknown) {
   const value = String(source || "").toLowerCase();
   if (value.includes("uploaded-manufacturer-datasheet")) return "Uploaded exact-MPN datasheet · verified";
@@ -1177,6 +1185,10 @@ function ComparePartsInner() {
                   Each column keeps its own source, units/class, conditions, and unknown/conflict assessment.
                   This matrix does not imply drop-in compatibility or auto-approve any candidate.
                 </p>
+                <p className="cv-compare-source-reading-note" role="note">
+                  Values are shown as reported by each source. The assessment is Cadivor’s comparison of those values and stated conditions;
+                  a conflict or unverified status is a review signal, not proof of incompatibility. Open the source records below to inspect their context.
+                </p>
                 <div
                   className="cv-card pad"
                   style={{ marginBottom: 12, borderColor: "#c9d8ec", background: "#f8fbff" }}
@@ -1251,8 +1263,8 @@ function ComparePartsInner() {
                           {row.unit ? <div className="cv-small-note">{row.unit}</div> : null}
                         </td>
                         <td>
-                          {row.current}
-                          <div className="cv-small-note">Source: {row.currentSource}</div>
+                          <div className="cv-compare-source-value">{row.current}</div>
+                          <div className="cv-small-note">Source-reported value · {row.currentSource}</div>
                           <div className="cv-small-note">Retrieved: {row.currentRetrievedAt}</div>
                           <div className="cv-small-note">
                             {row.currentClass} · {row.currentCondition}
@@ -1260,24 +1272,20 @@ function ComparePartsInner() {
                         </td>
                         {row.candidates.map((candidate) => (
                           <td key={`${row.attribute}-${candidate.mpn}`}>
-                            {candidate.value}
-                            <div className="cv-small-note">Source: {candidate.source}</div>
+                            <div className="cv-compare-source-value">{candidate.value}</div>
+                            <div className="cv-small-note">Source-reported value · {candidate.source}</div>
                             <div className="cv-small-note">Retrieved: {candidate.retrievedAt}</div>
                             <div className="cv-small-note">
                               {candidate.valueClass} · {candidate.condition}
                             </div>
                             <div>
                               <span
-                                className={`cv-compare-assessment${
-                                  /need|unknown|conflict|unable|verif/i.test(candidate.assessment)
-                                    ? " unknown"
-                                    : ""
-                                }`}
+                                className={`cv-compare-assessment${compareAssessmentTone(candidate.assessment)}`}
                               >
                                 {candidate.assessment}
                               </span>
                             </div>
-                            <div className="cv-small-note">{candidate.evidence}</div>
+                            <div className="cv-small-note">Review note: {candidate.evidence}</div>
                           </td>
                         ))}
                       </tr>
@@ -1330,7 +1338,7 @@ function ComparePartsInner() {
                           </div>
                         </td>
                         <td>
-                          <span className={`cv-compare-assessment${isUnknown(row) ? " unknown" : ""}`}>
+                          <span className={`cv-compare-assessment${compareAssessmentTone(row.Assessment || row.assessment || row.Status)}`}>
                             {text(row.Assessment || row.assessment || row.Status)}
                           </span>
                         </td>
@@ -1430,12 +1438,23 @@ function ComparePartsInner() {
                       {" · "}
                       {record.sourceLabel}
                     </span>
-                    {record.retrievalNotes.length ? (
+                    {record.sourceReferences.length ? (
                       <ul>
-                        {record.retrievalNotes.map((note) => (
-                          <li key={note}>{note}</li>
-                        ))}
+                        {record.sourceReferences.map((source, index) => {
+                          const href = String(source.url || "").trim();
+                          const label = String(source.label || "Source").trim();
+                          return (
+                            <li key={`${href || label}-${index}`}>
+                              {href && /^https?:\/\//i.test(href)
+                                ? <a href={href} target="_blank" rel="noreferrer">{label}</a>
+                                : label}
+                              {source.retrievedAt ? <small> · retrieved {source.retrievedAt}</small> : null}
+                            </li>
+                          );
+                        })}
                       </ul>
+                    ) : record.retrievalNotes.length ? (
+                      <ul>{record.retrievalNotes.map((note) => <li key={note}>{note}</li>)}</ul>
                     ) : (
                       <p>No manufacturer datasheet or live supplier source was retrieved.</p>
                     )}
@@ -1444,10 +1463,13 @@ function ComparePartsInner() {
                       <ul>
                         {record.fieldEvidence.slice(0, 12).map((field) => (
                           <li key={`${record.mpn}-${field.attribute}`}>
-                            <strong>{field.attribute}</strong>: {field.value}
+                            <strong>{field.attribute}</strong>
+                            <span className="cv-compare-source-value">{field.value}</span>
                             <small>
-                              {" "}
-                              · {field.source} · retrieved {field.retrievedAt} · {field.valueClass} · {field.condition} · {field.assessment}
+                              Source: {field.source} · retrieved {field.retrievedAt} · value class: {field.valueClass} · test condition: {field.condition}
+                            </small>
+                            <small className="cv-compare-field-note">
+                              Assessment: {field.assessment} · Review note: {field.evidence}
                             </small>
                           </li>
                         ))}
