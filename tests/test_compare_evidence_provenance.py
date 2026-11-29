@@ -253,6 +253,33 @@ class DigiKeyOverwriteGuardTests(unittest.TestCase):
         self.assertIn('"bandwidth_mhz"', source)
         self.assertIn("amplifier_type", source)
 
+class CompareEvidenceConditionProjectionTests(unittest.TestCase):
+    def test_projection_keeps_value_class_separate_from_test_condition(self):
+        row = {
+            "Attribute": "Resistance",
+            "Original": "10 kOhm (typ)",
+            "Candidate": "10 kOhm (typ)",
+            "Status": "Needs data",
+            "Part A source": "Manufacturer datasheet, p. 1",
+            "Part B source": "Manufacturer datasheet, p. 2",
+        }
+        projected = user_facing_compare_rows([row])[0]
+        self.assertEqual(projected["Part A value class"], "typical")
+        self.assertEqual(projected["Part B value class"], "typical")
+        self.assertEqual(projected["Part A test condition"], "Not stated")
+        self.assertEqual(projected["Part B test condition"], "Not stated")
+
+    def test_projection_preserves_conditions_for_non_transistor_components(self):
+        row = {
+            "Attribute": "Capacitance",
+            "Original": "100 nF @ 1 kHz, 0.5 Vrms",
+            "Candidate": "100 nF @ 10 kHz, 0.5 Vrms",
+            "Status": "Needs data",
+        }
+        projected = user_facing_compare_rows([row])[0]
+        self.assertEqual(projected["Part A test condition"], "1 kHz, 0.5 Vrms")
+        self.assertEqual(projected["Part B test condition"], "10 kHz, 0.5 Vrms")
+        self.assertIn("Part A: 1 kHz", projected["Test condition"])
 
 if __name__ == "__main__":
     unittest.main()
