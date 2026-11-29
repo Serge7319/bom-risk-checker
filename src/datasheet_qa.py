@@ -72,6 +72,16 @@ _PAGE_HEADER_RE = re.compile(
 )
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9.+/-]{1,24}", re.IGNORECASE)
+_QUESTION_STOPWORDS = frozenset(
+    {
+        "a", "about", "an", "and", "are", "as", "at", "be", "been", "by",
+        "can", "could", "did", "do", "does", "for", "from", "give", "has",
+        "have", "how", "in", "is", "it", "list", "me", "of", "on", "or",
+        "please", "show", "state", "tell", "that", "the", "this", "to", "was",
+        "were", "what", "which", "with", "would", "you", "your", "uploaded",
+        "datasheet",
+    }
+)
 _VCEO_RE = re.compile(
     r"\bV\s*C\s*E\s*O\b[^0-9]{0,24}(-?\d+(?:\.\d+)?)(?:\s*V\b)?|"
     r"\bcollector[-\s]?emitter\b[^0-9]{0,48}(-?\d+(?:\.\d+)?)(?:\s*V\b)?",
@@ -392,7 +402,11 @@ def clean_evidence_excerpt(excerpt: str, *, limit: int = PRIMARY_EXCERPT_CHARS) 
     return chosen
 
 
-def primary_evidence_line(evidence: list[Mapping[str, Any]] | None) -> dict[str, str] | None:
+def primary_evidence_line(
+    evidence: list[Mapping[str, Any]] | None,
+    *,
+    limit: int = PRIMARY_EXCERPT_CHARS,
+) -> dict[str, str] | None:
     """One inline page + excerpt line for supported answers."""
     for item in evidence or []:
         if not isinstance(item, Mapping):
@@ -401,7 +415,7 @@ def primary_evidence_line(evidence: list[Mapping[str, Any]] | None) -> dict[str,
         page = item.get("page")
         if not citation and page:
             citation = f"Page {int(page)}"
-        excerpt = clean_evidence_excerpt(str(item.get("excerpt") or ""))
+        excerpt = clean_evidence_excerpt(str(item.get("excerpt") or ""), limit=limit)
         if citation and excerpt:
             return {
                 "citation": citation,
@@ -731,6 +745,11 @@ def _tokenize(text: str) -> list[str]:
     return [match.group(0).casefold() for match in _TOKEN_RE.finditer(str(text or ""))]
 
 
+def _question_terms(text: str) -> set[str]:
+    """Keep technical question terms while ignoring common prompt filler."""
+    return set(_tokenize(text)) - _QUESTION_STOPWORDS
+
+
 def _chunk_page_text(page: int, text: str) -> list[DatasheetChunk]:
     cleaned = re.sub(r"[ \t]+", " ", str(text or "")).strip()
     if not cleaned:
@@ -970,7 +989,7 @@ def retrieve_relevant_chunks(
     questions (e.g. calling a transistor a diode) still receive device-description
     evidence even when lexical overlap is weak.
     """
-    q_tokens = set(_tokenize(question))
+    q_tokens = _question_terms(question)
     scored: list[tuple[float, dict[str, Any]]] = []
     all_chunks: list[dict[str, Any]] = []
     for chunk in document.get("chunks") or []:
@@ -998,6 +1017,8 @@ def retrieve_relevant_chunks(
         )
         if opening:
             return opening[: max(1, int(limit))]
+    if not q_tokens:
+        return []
     scored.sort(key=lambda item: (-item[0], int(item[1].get("page") or 0)))
     selected: list[dict[str, Any]] = [dict(row[1]) for row in scored[: max(1, int(limit))]]
     # Identity anchors: earliest pages first, stable for wrong-premise grounding.
@@ -1076,21 +1097,25 @@ def _evidence_from_chunks(
     question: str,
     chunks: list[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    q_tokens = set(_tokenize(question))
+    q_tokens = _question_terms(question)
     evidence: list[dict[str, Any]] = []
     for chunk in chunks:
         text = str(chunk.get("text") or "").strip()
         if not text:
             continue
         sentences = re.split(r"(?<=[.:;])\s+", text)
-        picked = []
+        picked: list[tuple[int, int, str]] = []
         for sentence in sentences:
             tokens = set(_tokenize(sentence))
-            if q_tokens and tokens & q_tokens:
-                picked.append(sentence.strip())
-            if len(picked) >= 2:
-                break
-        excerpt = " ".join(picked) if picked else text[:280]
+            overlap = q_tokens & tokens
+            if overlap:
+                picked.append((len(overlap), len(picked), sentence.strip()))
+        if not picked:
+            # Retrieval includes a few opening-page identity anchors for premise
+            # checks. They are not supporting evidence for unrelated questions.
+            continue
+        picked.sort(key=lambda item: (-item[0], item[1]))
+        excerpt = " ".join(item[2] for item in picked[:2])
         if not excerpt:
             continue
         page = int(chunk.get("page") or 0)
@@ -1102,6 +1127,8 @@ def _evidence_from_chunks(
                 "chunk_id": str(chunk.get("chunk_id") or ""),
             }
         )
+        if len(evidence) >= 4:
+            break
     return evidence
 
 
@@ -1155,12 +1182,12 @@ def _local_grounded_answer(question: str, chunks: list[Mapping[str, Any]]) -> tu
         if _is_identity_question(question)
         else _evidence_from_chunks(question, chunks)
     )
-    if not evidence:
-        return NOT_FOUND_ANSWER, []
-
     mismatch = _detect_premise_mismatch(question, chunks)
     if mismatch:
-        return str(mismatch["answer"]), evidence
+        return str(mismatch["answer"]), _identity_evidence(chunks) or evidence
+
+    if not evidence:
+        return NOT_FOUND_ANSWER, []
 
     supply_fix = correct_inapplicable_supply_voltage_answer(
         question=question,
@@ -1189,14 +1216,21 @@ def _local_grounded_answer(question: str, chunks: list[Mapping[str, Any]]) -> tu
 
     # Prefer sentence-level overlaps; otherwise state uncertainty rather than dumping text.
     snippets: list[str] = []
-    q_tokens = set(_tokenize(question))
+    q_tokens = _question_terms(question)
+    seen_snippets: set[str] = set()
     for item in evidence:
         excerpt = str(item.get("excerpt") or "")
         if q_tokens & set(_tokenize(excerpt)):
-            snippets.append(excerpt[:220])
+            normalized = re.sub(r"\s+", " ", excerpt).strip()
+            key = normalized.casefold()
+            if key and key not in seen_snippets:
+                seen_snippets.add(key)
+                snippets.append(normalized[:320])
+        if len(snippets) >= 2:
+            break
     if not snippets:
         return NOT_FOUND_ANSWER, evidence if evidence else []
-    answer = "Based on the uploaded datasheet: " + " ".join(snippets)[:900]
+    answer = "Based on the uploaded datasheet: " + " ; ".join(snippets)
     # Final guard: never present VCEO as a generic supply voltage.
     supply_fix = correct_inapplicable_supply_voltage_answer(
         question=question,

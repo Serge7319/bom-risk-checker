@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, Suspense, useEffect, useState } from "react";
+import { FormEvent, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Shell } from "@/components/Shell";
 import { LoadingCard } from "@/components/GapBanner";
@@ -288,28 +288,29 @@ function FindReplacementInner() {
   const [error, setError] = useState("");
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
   const [selectedCandidates, setSelectedCandidates] = useState<string[]>([]);
+  const autoSearchedQuery = useRef("");
 
   // Explicit BOM-row link only — never reuse last-analysis localStorage for this tool.
   const bomAnalysisId = (search.get("analysis_id") || "").trim();
+  const accessToken = session?.access_token || "";
+  const workspaceQuery = (search.get("q") || "").trim();
+  const queryMpn = (search.get("mpn") || search.get("part") || workspaceQuery).trim();
+  const queryManufacturer = (search.get("manufacturer") || "").trim();
 
-  useEffect(() => {
-    const q = (search.get("mpn") || search.get("part") || "").trim();
-    const mfr = (search.get("manufacturer") || "").trim();
-    if (q) setMpn(q);
-    if (mfr) setManufacturer(mfr);
-  }, [search]);
-
-  async function onSubmit(event: FormEvent) {
-    event.preventDefault();
-    if (!session) return;
+  const runSearch = useCallback(async (requestedMpn: string, requestedManufacturer: string) => {
+    const cleanMpn = requestedMpn.trim();
+    const cleanManufacturer = requestedManufacturer.trim();
+    if (!accessToken || !cleanMpn) return;
+    setMpn(cleanMpn);
+    setManufacturer(cleanManufacturer);
     setBusy(true);
     setError("");
     setResult(null);
     setSelectedCandidates([]);
     try {
-      const data = await findReplacement(session.access_token, {
-        mpn,
-        manufacturer: manufacturer || undefined,
+      const data = await findReplacement(accessToken, {
+        mpn: cleanMpn,
+        manufacturer: cleanManufacturer || undefined,
         // Standalone: MPN (+ optional manufacturer) only.
         // analysis_id only when the page was opened from a BOM-row link.
         analysis_id: bomAnalysisId || null,
@@ -320,6 +321,26 @@ function FindReplacementInner() {
     } finally {
       setBusy(false);
     }
+  }, [accessToken, bomAnalysisId]);
+
+  useEffect(() => {
+    if (queryMpn || queryManufacturer) {
+      setMpn(queryMpn);
+      setManufacturer(queryManufacturer);
+    }
+  }, [queryMpn, queryManufacturer]);
+
+  useEffect(() => {
+    if (!workspaceQuery || !accessToken) return;
+    const requestKey = `${workspaceQuery.toLocaleLowerCase()}\n${queryManufacturer.toLocaleLowerCase()}`;
+    if (autoSearchedQuery.current === requestKey) return;
+    autoSearchedQuery.current = requestKey;
+    void runSearch(workspaceQuery, queryManufacturer);
+  }, [workspaceQuery, queryManufacturer, accessToken, runSearch]);
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    await runSearch(mpn, manufacturer);
   }
 
   if (!session) return null;

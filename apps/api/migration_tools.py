@@ -25,8 +25,11 @@ from apps.api.sandbox_auth import is_production_runtime
 from src.cost_optimization import build_cost_optimization
 from src.datasheet_qa import (
     answer_datasheet_question,
+    format_datasheet_answer_blocks,
     extract_uploaded_datasheet,
+    primary_evidence_line,
     suggest_datasheet_follow_ups,
+    supporting_citations,
 )
 from src.datasheet_comparison import verify_datasheet_identity
 from src.design_impact_analyzer import build_design_impact
@@ -1807,6 +1810,17 @@ def datasheet_qa_payload(
             document["manufacturer"] = mfr
     # Prefer local grounded answers; do not require cloud AI credentials.
     result = answer_datasheet_question(document, question, ai_client=None, history=None)
+    answer = str(result.get("answer") or "")
+    evidence = list(result.get("evidence") or [])
+    primary_evidence = primary_evidence_line(evidence, limit=280)
+    citations = list(result.get("citations") or [])
+    if result.get("answer_kind") == "supported":
+        citations = supporting_citations(
+            evidence,
+            answer=answer,
+            primary=primary_evidence,
+            limit=4,
+        ) or citations[:4]
     follow_ups: list[str] = []
     try:
         follow_ups = list(suggest_datasheet_follow_ups(document, question) or [])
@@ -1830,10 +1844,12 @@ def datasheet_qa_payload(
             "question": question,
             "answer_kind": result.get("answer_kind") or "",
             "source_document": result.get("source_document") or {},
-            "answer": result.get("answer") or "",
+            "answer": answer,
+            "answer_blocks": format_datasheet_answer_blocks(answer),
             "error": result.get("error") or "",
-            "citations": result.get("citations") or [],
-            "evidence": result.get("evidence") or [],
+            "citations": citations,
+            "primary_evidence": primary_evidence,
+            "evidence": evidence,
             "provider": result.get("provider") or "local",
             "follow_ups": follow_ups[:6],
         }
