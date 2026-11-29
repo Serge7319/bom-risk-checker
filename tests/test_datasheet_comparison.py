@@ -74,6 +74,10 @@ class DatasheetComparisonTests(unittest.TestCase):
                 "document": "Example transistor datasheet",
                 "text": (
                     "NPN General Purpose Amplifier\n"
+                    "DC current gain – Kollektor-Basis-Stromverhältnis 1)\n"
+                    "Collector-Base-voltage – Kollektor-Basis-Spannung E open VCBO 60 V\n"
+                    "Collector current – Kollektorstrom DC IC 200 mA\n"
+                    "Power dissipation – Verlustleistung Ptot 625 mW\n"
                     "DC current gain (hFE): 100 @ Ic=10mA, Vce=1V\n"
                     "Gain bandwidth product fT: 300 MHz"
                 ),
@@ -86,6 +90,9 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(values["device_type"]["Original PDF value"], "NPN")
         self.assertIn("100", values["dc_current_gain"]["Original PDF value"])
         self.assertNotIn("300", values["dc_current_gain"]["Original PDF value"])
+        self.assertEqual(values["collector_base_voltage"]["Original PDF value"], "Not found")
+        self.assertEqual(values["collector_current"]["Original PDF value"], "Not found")
+        self.assertEqual(values["power_dissipation"]["Original PDF value"], "Not found")
         self.assertEqual(values["transition_frequency"]["Original PDF value"], "300 MHz")
 
     def test_pdf_headers_without_values_are_not_mistaken_for_matches(self):
