@@ -742,7 +742,10 @@ def suggest_datasheet_follow_ups(
 
 
 def _tokenize(text: str) -> list[str]:
-    return [match.group(0).casefold() for match in _TOKEN_RE.finditer(str(text or ""))]
+    return [
+        match.group(0).casefold().rstrip(".")
+        for match in _TOKEN_RE.finditer(str(text or ""))
+    ]
 
 
 def _question_terms(text: str) -> set[str]:
@@ -1528,7 +1531,9 @@ _OTHER_SECTION_RE = re.compile(
     re.IGNORECASE,
 )
 _SUPPLY_FACT_RE = re.compile(
-    r"(supply|\bV\s?CC\b|\bV\s?DD\b|\bV\s?S\b|\bV\+)", re.IGNORECASE
+    r"(?:\bsupply\s+(?:voltage|range)\b|\bV\s?CC\b|\bV\s?DD\b|"
+    r"\bV\s?S\s*=|\bV\s?\+\s*=)",
+    re.IGNORECASE,
 )
 _VOLT_VALUE_RE = re.compile(r"\d(?:\.\d+)?\s*V\b")
 _SUPPLY_TERM_RE = re.compile(
@@ -1645,6 +1650,21 @@ def _needs_verification_result(
         "assisted_fallback": False,
         "answer_kind": ANSWER_KIND_NEEDS_VERIFICATION,
         "verification_reason": reason,
+    }
+
+
+def _not_found_result() -> dict[str, Any]:
+    """A clean abstention when a question-specific extractor finds no support."""
+    return {
+        "ok": True,
+        "error": "",
+        "answer": NOT_FOUND_ANSWER,
+        "citations": [],
+        "evidence": [],
+        "provider": "local-excerpts",
+        "notice": "",
+        "assisted_fallback": False,
+        "answer_kind": "insufficient_evidence",
     }
 
 
@@ -1773,7 +1793,9 @@ def _recommended_supply_result(
     recommended = [f for f in facts if f["label"] == "recommended"]
     abs_max = [f for f in facts if f["label"] == "abs_max"]
     if not recommended and not abs_max:
-        return None
+        # Do not fall through to broad keyword retrieval here: it can mistake
+        # common-mode limits or supply-current test conditions for a supply range.
+        return _not_found_result()
     if not recommended:
         pages = ", ".join(sorted({f"Page {f['page']}" for f in abs_max}))
         return _needs_verification_result(

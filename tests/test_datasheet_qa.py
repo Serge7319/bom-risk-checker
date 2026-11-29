@@ -989,6 +989,34 @@ class DatasheetQaPaidPromiseSupplyTests(unittest.TestCase):
         result = answer_datasheet_question(_fixture_document(pages), self.RECOMMENDED_Q)
         self.assertNotEqual(result["answer_kind"], "needs_verification")
 
+    def test_recommended_supply_ignores_common_mode_and_supply_current_conditions(self):
+        pages = [
+            {
+                "page": 1,
+                "text": "LM358DR dual operational amplifier. Texas Instruments.",
+            },
+            {
+                "page": 5,
+                "text": (
+                    "Recommended Operating Conditions\n"
+                    "VCM Common-mode voltage V- V+ - 2 V"
+                ),
+            },
+            {
+                "page": 25,
+                "text": (
+                    "Recommended Operating Conditions\n"
+                    "Conditions and VS is at least 1.5 V more positive than the "
+                    "input common-mode voltage. The low supply-current"
+                ),
+            },
+        ]
+        result = answer_datasheet_question(_fixture_document(pages), self.RECOMMENDED_Q)
+        self.assertEqual(result["answer"], NOT_FOUND_ANSWER)
+        self.assertEqual(result["answer_kind"], "insufficient_evidence")
+        self.assertEqual(result["citations"], [])
+        self.assertEqual(result["evidence"], [])
+
     def test_migration_payload_binds_pdf_identity_before_answering(self):
         from apps.api.migration_tools import datasheet_qa_payload
 
