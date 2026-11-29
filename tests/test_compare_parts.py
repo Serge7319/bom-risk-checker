@@ -808,6 +808,39 @@ class ComparePartsUiWiringTests(unittest.TestCase):
         self.assertIn("Source label: Mounting style", visible)
         self.assertNotIn("Key", visible_row)
 
+class ComparePartsFamilyCoverageTests(unittest.TestCase):
+    def test_asic_and_pal_use_family_specific_comparison_without_drop_in_claims(self):
+        from src.component_family_profiles import get_family_profile, infer_family_id
+
+        pal = {
+            "manufacturer_part_number": "PAL16V8",
+            "manufacturer": "Microchip Technology",
+            "description": "Programmable array logic PAL device",
+        }
+        self.assertEqual(infer_family_id(pal), "FPGA / CPLD")
+        pal_fields = {
+            field.key for field in __import__(
+                "src.component_family_profiles",
+                fromlist=["comparison_fields"],
+            ).comparison_fields(get_family_profile("FPGA / CPLD"))
+        }
+        self.assertIn("logic_resources", pal_fields)
+
+        asic_a = {
+            "manufacturer_part_number": "ASIC-001",
+            "manufacturer": "Example Foundry",
+            "description": "Application-specific integrated circuit",
+        }
+        asic_b = {
+            "manufacturer_part_number": "ASIC-002",
+            "manufacturer": "Example Foundry",
+            "description": "Custom ASIC",
+        }
+        comparison = build_parts_comparison(asic_a, asic_b)
+        self.assertEqual(comparison["family"], "ASIC / custom IC")
+        self.assertEqual(comparison["finding"], FINDING_NEEDS_DATA)
+        self.assertTrue(get_family_profile("ASIC / custom IC").requires_pinout_for_dropin)
+        self.assertNotEqual(infer_family_id({"description": "Basic analog controller"}), "ASIC / custom IC")
 
 if __name__ == "__main__":
     unittest.main()
