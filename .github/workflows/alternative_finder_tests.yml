@@ -98,6 +98,14 @@ jobs:
             tests.test_navigation_scroll_reset \
             tests.test_approved_replacement_handoff
 
+      - name: Run component-family comparison evidence regressions
+        run: |
+          python -m pytest tests/test_compare_acceptance_fixtures.py -q
+          python -m unittest \
+            tests.test_compare_parts \
+            tests.test_compare_evidence_provenance \
+            tests.test_compare_evidence_customer_copy -v
+
       - name: Run component-scoped Ask Cadivor evidence tests
         run: python -m unittest tests.test_engineering_ai_component_scope
 
