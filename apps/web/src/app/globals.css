@@ -465,6 +465,33 @@ button {
   color: #516a85;
 }
 
+
+.cv-compare-evidence-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 4px 8px;
+  font-size: 10px;
+  line-height: 1.25;
+  font-weight: 750;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cv-compare-evidence-badge.is-blue {
+  background: #dbeafe;
+  border-color: #60a5fa;
+  color: #1e40af;
+}
+
+.cv-compare-evidence-badge.is-neutral {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
 .cv-badge.green {
   background: var(--green-bg);
   color: #2b7156;
