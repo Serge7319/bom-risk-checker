@@ -1017,6 +1017,62 @@ class DatasheetQaPaidPromiseSupplyTests(unittest.TestCase):
         self.assertEqual(result["citations"], [])
         self.assertEqual(result["evidence"], [])
 
+    def test_recommended_supply_reads_split_family_rows_from_operating_table(self):
+        pages = [
+            {
+                "page": 1,
+                "text": "LM358DR dual operational amplifier. Texas Instruments Incorporated.",
+            },
+            {
+                "page": 5,
+                "text": (
+                    "5.3 Recommended Operating Conditions\n"
+                    "over operating ambient temperature range (unless otherwise noted)\n"
+                    "MIN MAX UNIT\n"
+                    "VS Supply voltage, VS= ([V+] – [V–])\n"
+                    "LM358B, LM358BA, LM2904B,\n"
+                    "LM2904BA 3 36\n"
+                    "VLM158, LM258, LM358, LM158A,\n"
+                    "LM258A, LM358A, LM2904V 3 30\n"
+                    "LM2904 3 26\n"
+                    "VCM Common-mode voltage V– V+ – 2 V"
+                ),
+            },
+        ]
+        result = answer_datasheet_question(_fixture_document(pages), self.RECOMMENDED_Q)
+        self.assertEqual(result["answer_kind"], "supported")
+        self.assertIn("3 V to 30 V", result["answer"])
+        self.assertNotIn("3 V to 36 V", result["answer"])
+        self.assertNotIn("2 V", result["answer"])
+        self.assertEqual(result["citations"], ["Page 5"])
+        self.assertIn("LM358", result["evidence"][0]["excerpt"])
+        self.assertIn("normalized from MIN/MAX columns (V): 3 to 30", result["evidence"][0]["excerpt"])
+
+    def test_inline_operating_conditions_reference_does_not_start_a_supply_table(self):
+        pages = [
+            {
+                "page": 1,
+                "text": "LM358DR dual operational amplifier. Texas Instruments Incorporated.",
+            },
+            {
+                "page": 25,
+                "text": (
+                    "7.1 Overview\n"
+                    "The difference between supplies is within the supply voltage "
+                    "range specified in Recommended Operating Conditions and VS is "
+                    "at least 1.5 V more positive than the input common-mode voltage.\n"
+                    "The low supply-current drain is independent of the magnitude of "
+                    "the supply voltage. Applications include a standard 5-V supply "
+                    "and additional ±5-V supplies."
+                ),
+            },
+        ]
+        result = answer_datasheet_question(_fixture_document(pages), self.RECOMMENDED_Q)
+        self.assertEqual(result["answer"], NOT_FOUND_ANSWER)
+        self.assertEqual(result["answer_kind"], "insufficient_evidence")
+        self.assertEqual(result["citations"], [])
+        self.assertEqual(result["evidence"], [])
+
     def test_migration_payload_binds_pdf_identity_before_answering(self):
         from apps.api.migration_tools import datasheet_qa_payload
 
