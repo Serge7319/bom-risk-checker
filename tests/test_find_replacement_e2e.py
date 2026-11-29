@@ -81,12 +81,18 @@ class DiscoveryManufacturerFilterTests(unittest.TestCase):
             }],
         }
 
-        def lookup(part_number, *, manufacturer=""):
+        def lookup(
+            part_number,
+            *,
+            manufacturer="",
+            preserve_manufacturer_mismatch=False,
+        ):
             return digikey_client._search_digikey_by_part_number(
                 part_number,
                 client_id="test-client-id",
                 access_token="test-access-token",
                 manufacturer=manufacturer,
+                preserve_manufacturer_mismatch=preserve_manufacturer_mismatch,
             )
 
         with patch.object(digikey_client.requests, "post", return_value=response):
