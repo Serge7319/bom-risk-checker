@@ -140,7 +140,7 @@ function DetailedRiskPageInner() {
           <section className="cv-card pad">
             <h3 className="cv-card-title">Component risk detail</h3>
             <p className="cv-small-note" style={{ marginTop: 6 }}>
-              Lifecycle, stock, and price each show their own evidence status. Supplier API observations are point-in-time snapshots tied to exact MPN listings; stock totals may sum those listings. They are not authenticated checkout inventory, reservations, or purchase quotes. “Not reported” means the source did not return that field.
+              Lifecycle, stock, and price each show their own evidence status. Supplier observations are point-in-time snapshots tied to exact MPN listings; stock totals may sum those listings. They are not authenticated checkout inventory, reservations, or purchase quotes. “Not reported” means the source did not return that field.
             </p>
             <div className="cv-table-wrap" style={{ marginTop: 12 }}>
               <table className="cv-table">
@@ -184,7 +184,7 @@ function DetailedRiskPageInner() {
                           <StatusPill
                             kind="verification"
                             value={cell(row["Lifecycle evidence status"], "missing") === "live-authorized-supplier"
-                              ? "API snapshot"
+                              ? "Supplier Snapshot"
                               : cell(row["Lifecycle evidence status"], "missing") === "reported-unverified"
                                 ? "Unverified"
                                 : cell(row["Lifecycle evidence status"], "missing") === "synthetic-preview"
@@ -210,7 +210,7 @@ function DetailedRiskPageInner() {
                           <StatusPill
                             kind="verification"
                             value={cell(row["Stock evidence status"], "missing") === "live-authorized-supplier"
-                              ? "API snapshot"
+                              ? "Supplier Snapshot"
                               : cell(row["Stock evidence status"], "missing") === "reported-unverified"
                                 ? "Unverified"
                                 : cell(row["Stock evidence status"], "missing") === "synthetic-preview"
@@ -229,7 +229,7 @@ function DetailedRiskPageInner() {
                           <StatusPill
                             kind="verification"
                             value={cell(row["Price evidence status"], "missing") === "live-authorized-supplier"
-                              ? "API snapshot"
+                              ? "Supplier Snapshot"
                               : cell(row["Price evidence status"], "missing") === "reported-unverified"
                                 ? "Unverified"
                                 : cell(row["Price evidence status"], "missing") === "synthetic-preview"
