@@ -89,8 +89,8 @@ class CompareEvidenceCustomerCopyTests(unittest.TestCase):
     def test_web_compare_highlights_per_part_conditions_for_every_family(self):
         self.assertIn("valueClassBadge(row[\"Part A value class\"], \"A class\")", WEB_COMPARE_SOURCE)
         self.assertIn("valueClassBadge(row[\"Part B value class\"], \"B class\")", WEB_COMPARE_SOURCE)
-        self.assertIn("Part A condition:", WEB_COMPARE_SOURCE)
-        self.assertIn("Part B condition:", WEB_COMPARE_SOURCE)
+        self.assertIn('conditionBadge(row["Part A test condition"])', WEB_COMPARE_SOURCE)
+        self.assertIn('conditionBadge(row["Part B test condition"])', WEB_COMPARE_SOURCE)
         self.assertIn("cv-compare-evidence-badge is-blue", WEB_COMPARE_SOURCE)
         self.assertIn("cv-compare-evidence-badge is-neutral", WEB_COMPARE_SOURCE)
         self.assertIn(".cv-compare-evidence-badge.is-blue", WEB_COMPARE_CSS_SOURCE)

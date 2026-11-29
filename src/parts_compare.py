@@ -211,6 +211,8 @@ def assess_compare_row(
     normalized_value_b = re.sub(r"\s+", " ", str(value_b or "").strip()).casefold()
     if (
         folded in comparable_statuses
+        and not missing_a
+        and not missing_b
         and catalog_a
         and catalog_b
         and _catalog_literal_field_can_agree(field_name)
