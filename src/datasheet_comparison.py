@@ -1878,8 +1878,17 @@ def _is_specific_pdf_field_value(field_spec: Any, value: str) -> bool:
         return bool(re.search(r"\b\d+(?:\s*(?:or|to|[-–/])\s*\d+)?\s*(?:K|M|G)?\s*(?:B|bit|byte)s?\b", text, re.IGNORECASE))
     if key == "io_count":
         return bool(re.search(r"\b\d+\s*(?:fast\s*)?(?:I/O\s*)?(?:ports?|pins?)\b", text, re.IGNORECASE))
+    if key == "dc_current_gain":
+        # hFE is dimensionless, but it is still a numeric field. Do not accept
+        # translated labels or footnote markers as a measured gain value.
+        return bool(re.match(r"^(?:[<>≤≥~≈±+\-]\s*)?\d+(?:[.,]\d+)?", text))
     unit = str(getattr(field_spec, "unit", "") or "").strip()
     if unit:
+        # A unit appearing later in a label/footnote line does not make that
+        # surrounding text a valid measurement. Require the value itself to
+        # begin with a number (or a numeric comparator/range sign).
+        if not re.match(r"^(?:[<>≤≥~≈±+\-]\s*)?\d+(?:[.,]\d+)?", text):
+            return False
         unit_aliases = {
             "V": r"(?:V|mV|kV)",
             "A": r"(?:A|mA|uA|µA)",
