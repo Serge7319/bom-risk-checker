@@ -342,6 +342,44 @@ def rating_context_conflict(original_text: object, candidate_text: object) -> bo
     return "absolute_max" in {original_context, candidate_context}
 
 
+_HFE_TEST_CONDITION_RE = re.compile(
+    r"(?P<value>\d+(?:[.,]\d+)?)\s*(?P<unit>mA|uA|µA|μA|nA|A|mV|uV|µV|μV|kV|V)\b",
+    re.IGNORECASE,
+)
+
+
+def _hfe_test_condition_signature(value: object) -> tuple[tuple[str, float], ...] | None:
+    """Normalize stated hFE test current/voltage values for safe comparison."""
+    condition = engineering_test_condition(value)
+    if condition == "Not stated":
+        return None
+
+    scales = {
+        "a": ("current", 1.0),
+        "ma": ("current", 1e-3),
+        "ua": ("current", 1e-6),
+        "µa": ("current", 1e-6),
+        "na": ("current", 1e-9),
+        "v": ("voltage", 1.0),
+        "mv": ("voltage", 1e-3),
+        "uv": ("voltage", 1e-6),
+        "µv": ("voltage", 1e-6),
+        "kv": ("voltage", 1e3),
+    }
+    values: list[tuple[str, float]] = []
+    for match in _HFE_TEST_CONDITION_RE.finditer(condition):
+        unit = match.group("unit").casefold().replace("μ", "µ")
+        normalized = scales.get(unit)
+        if normalized is None:
+            continue
+        number = float(match.group("value").replace(",", "."))
+        dimension, scale = normalized
+        values.append((dimension, round(number * scale, 12)))
+    if not values:
+        return None
+    return tuple(sorted(values))
+
+
 def compare_field_values(
     original_value: object,
     candidate_value: object,
@@ -365,6 +403,22 @@ def compare_field_values(
                 "datasheet rating (operating vs absolute maximum) for both parts."
             ),
         )
+
+    if getattr(spec, "key", "") == "dc_current_gain":
+        condition_a = engineering_test_condition(original_text)
+        condition_b = engineering_test_condition(candidate_text)
+        signature_a = _hfe_test_condition_signature(original_text)
+        signature_b = _hfe_test_condition_signature(candidate_text)
+        if signature_a is None or signature_b is None or signature_a != signature_b:
+            return (
+                "Needs data",
+                (
+                    "The hFE values do not have matching stated test conditions "
+                    f"(Part A: {condition_a}; Part B: {condition_b}). "
+                    "Compare them only after confirming the same collector current (Ic) "
+                    "and collector-emitter voltage (VCE)."
+                ),
+            )
 
     if getattr(spec, "key", "") == "voltage_range" or str(
         getattr(spec, "label", "") or ""
