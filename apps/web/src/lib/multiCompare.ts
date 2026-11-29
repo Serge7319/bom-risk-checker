@@ -213,7 +213,7 @@ export function buildMultiSourceRecords(
     };
     const brand = candidateManufacturer(column);
     records.push({
-      side: formatCandidateHeading(column.mpn, brand),
+      side: brand ? `Candidate · ${brand}` : "Candidate",
       mpn: text(column.result.part_b || column.mpn, column.mpn),
       manufacturer: brand,
       sourceLabel: text(column.result.source_b, "Not stated"),
