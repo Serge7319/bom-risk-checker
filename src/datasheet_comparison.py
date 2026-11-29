@@ -1734,19 +1734,22 @@ def _pdf_value_after_label(
     if field_key in {"device_type", "polarity", "channel_type"}:
         # Datasheets often write a polarity as "NPN General Purpose Amplifier".
         # The words after NPN describe the device; they are not the polarity value.
-        polarity = re.search(
+        polarities = re.findall(
             r"\b(?:npn|pnp|n\s*[- ]?\s*channel|p\s*[- ]?\s*channel)\b",
             compact,
             re.IGNORECASE,
         )
-        if polarity:
-            token = re.sub(r"[^a-z]", "", polarity.group(0).casefold())
+        tokens = {re.sub(r"[^a-z]", "", token.casefold()) for token in polarities}
+        if len(tokens) == 1:
             return {
                 "npn": "NPN",
                 "pnp": "PNP",
                 "nchannel": "N-channel",
                 "pchannel": "P-channel",
-            }.get(token, "")
+            }.get(next(iter(tokens)), "")
+        if len(tokens) > 1:
+            # Family text naming multiple polarities is not exact-part evidence.
+            return ""
     matches = []
     for label in sorted((str(value).strip() for value in labels if str(value).strip()), key=len, reverse=True):
         pattern = r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])"
