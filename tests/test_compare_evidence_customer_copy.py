@@ -26,6 +26,9 @@ TRANSITION_SOURCE = (ROOT / "src" / "ui" / "main_transition.py").read_text(
 MONITORING_CSS_SOURCE = (ROOT / "src" / "assets" / "css" / "monitoring_home_alignment.css").read_text(
     encoding="utf-8"
 )
+WEB_COMPARE_SOURCE = (ROOT / "apps" / "web" / "src" / "app" / "compare-parts" / "page.tsx").read_text(
+    encoding="utf-8"
+)
 
 
 def _load_customer_copy():
@@ -79,6 +82,16 @@ class CompareEvidenceCustomerCopyTests(unittest.TestCase):
         )[0]
         self.assertIn("customer_facing_evidence_text", compare)
         self.assertIn('row.get("Evidence") or row.get("evidence") or ""', compare)
+
+    def test_web_compare_highlights_per_part_conditions_for_every_family(self):
+        self.assertIn("valueClassBadge(row[\"Part A value class\"], \"A class\")", WEB_COMPARE_SOURCE)
+        self.assertIn("valueClassBadge(row[\"Part B value class\"], \"B class\")", WEB_COMPARE_SOURCE)
+        self.assertIn("Part A condition:", WEB_COMPARE_SOURCE)
+        self.assertIn("Part B condition:", WEB_COMPARE_SOURCE)
+        self.assertIn("cv-badge blue", WEB_COMPARE_SOURCE)
+        self.assertIn("valueClassBadge(row.currentClass, \"Current class\")", WEB_COMPARE_SOURCE)
+        self.assertIn("valueClassBadge(candidate.valueClass, \"Candidate class\")", WEB_COMPARE_SOURCE)
+        self.assertNotIn("{row.currentClass} · {row.currentCondition}", WEB_COMPARE_SOURCE)
 
     def test_failure_hint_identifies_code_location_without_exception_payload(self):
         def fail_with_private_value():
