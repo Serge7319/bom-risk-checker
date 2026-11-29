@@ -132,6 +132,20 @@ class DatasheetComparisonTests(unittest.TestCase):
         )
         self.assertEqual(status, "Different")
 
+    def test_hfe_equal_values_with_equivalent_condition_formats_match(self):
+        profile = datasheet_comparison.get_family_profile("Bipolar transistor")
+        hfe_spec = next(
+            spec for spec in datasheet_comparison.comparison_fields(profile)
+            if spec.key == "dc_current_gain"
+        )
+
+        status, _note = datasheet_comparison.compare_field_values(
+            "100 @ Ic=10 mA, VCE=1 V",
+            "100 @ 10mA, 1V",
+            hfe_spec,
+        )
+        self.assertEqual(status, "Match")
+
     def test_hfe_datasheet_without_extracted_condition_is_not_a_source_conflict(self):
         row = {
             "Attribute": "hFE",
@@ -206,7 +220,9 @@ class DatasheetComparisonTests(unittest.TestCase):
         )
 
         self.assertTrue(identity["part_a"]["verified"])
+        self.assertEqual(merged[0]["Status"], "Needs data")
         self.assertIn("100 @ Ic=10 mA, VCE=1 V", merged[0]["Original"])
+        self.assertIn("100 @ Ic=10 mA, VCE=1 V", merged[0]["Evidence"])
         self.assertEqual(merged[0]["Part A test condition"], "Ic=10 mA, VCE=1 V")
         self.assertIn("matching hFE test conditions", merged[0]["Evidence"])
         self.assertNotIn("conflict", merged[0]["Evidence"].casefold())
