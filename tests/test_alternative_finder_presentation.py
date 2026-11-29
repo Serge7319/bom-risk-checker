@@ -56,7 +56,7 @@ def _bjt_full_pair():
         "package": "SOT-23",
         "collector_emitter_voltage": "40V",
         "collector_current": "0.2A",
-        "dc_current_gain": "100",
+        "dc_current_gain": "100 @ Ic=10mA, VCE=1V",
         "power_dissipation": "0.35W",
         "transition_frequency": "300MHz",
         "vce_saturation": "0.2V",

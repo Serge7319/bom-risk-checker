@@ -39,6 +39,7 @@ from src.parametric_compare import (
     compare_field_values,
     engineering_confidence_from_rows,
     extract_test_condition,
+    hfe_test_conditions_match,
     normalize_mounting_style,
 )
 
@@ -555,6 +556,7 @@ def merge_verified_datasheet_rows(
             continue
         current = dict(row)
         spec = specs.get(str(current.get("Key") or ""))
+        field_key = str(getattr(spec, "key", "") or current.get("Key") or "")
         pdf = pdf_by_key.get(str(current.get("Key") or "")) or {}
         catalog_a = cited_compare_value(current.get("Original"))
         catalog_b = cited_compare_value(current.get("Candidate"))
@@ -571,14 +573,39 @@ def merge_verified_datasheet_rows(
             page_b = ""
             pdf_b = ""
 
+        if field_key == "dc_current_gain" and catalog_a:
+            matching = next(
+                (
+                    item for item in (pdf.get("Original PDF measurements") or [])
+                    if isinstance(item, Mapping)
+                    and hfe_test_conditions_match(str(item.get("value") or ""), catalog_a)
+                ),
+                None,
+            )
+            if matching:
+                pdf_a = str(matching.get("value") or pdf_a)
+                page_a = str(matching.get("page") or page_a)
+                excerpt_a = str(matching.get("excerpt") or excerpt_a)
+        if field_key == "dc_current_gain" and catalog_b:
+            matching = next(
+                (
+                    item for item in (pdf.get("Candidate PDF measurements") or [])
+                    if isinstance(item, Mapping)
+                    and hfe_test_conditions_match(str(item.get("value") or ""), catalog_b)
+                ),
+                None,
+            )
+            if matching:
+                pdf_b = str(matching.get("value") or pdf_b)
+                page_b = str(matching.get("page") or page_b)
+                excerpt_b = str(matching.get("excerpt") or excerpt_b)
+
         notes: list[str] = []
         conflict = False
         display_a = catalog_a
         display_b = catalog_b
         source_a = "catalog" if catalog_a else "none"
         source_b = "catalog" if catalog_b else "none"
-        field_key = str(getattr(spec, "key", "") or current.get("Key") or "")
-
         def _prefer_catalog_span_over_pdf_point(*, pdf_value: str, catalog_value: str) -> bool:
             """Keep supplier operating spans when PDF only cites a test-condition magnitude."""
             if field_key != "voltage_range" or not catalog_value or not pdf_value:
@@ -629,7 +656,19 @@ def merge_verified_datasheet_rows(
                     side_status, _side_note = compare_field_values(pdf_a, catalog_a, spec)
                     if side_status == "Different":
                         conflict = True
-                        notes.append(f"Supplier listing also reports {catalog_a}; it differs from the cited document.")
+                        if field_key == "dc_current_gain":
+                            notes.append(
+                                f"Supplier listing also reports {catalog_a}; it differs from the cited document "
+                                "under matching hFE test conditions."
+                            )
+                        else:
+                            notes.append(f"Supplier listing also reports {catalog_a}; it differs from the cited document.")
+                    elif side_status == "Needs data" and field_key == "dc_current_gain":
+                        notes.append(f"Supplier listing also reports {catalog_a}. {_side_note}")
+                    elif side_status == "Match" and field_key == "dc_current_gain":
+                        notes.append(
+                            f"Supplier listing also reports {catalog_a} under matching hFE test conditions."
+                        )
                 elif catalog_a:
                     notes.append(f"Supplier listing also reports {catalog_a}.")
         elif identity["part_a"]["attached"] and identity["part_a"]["verified"]:
@@ -675,7 +714,19 @@ def merge_verified_datasheet_rows(
                     side_status, _side_note = compare_field_values(pdf_b, catalog_b, spec)
                     if side_status == "Different":
                         conflict = True
-                        notes.append(f"Supplier listing also reports {catalog_b}; it differs from the cited document.")
+                        if field_key == "dc_current_gain":
+                            notes.append(
+                                f"Supplier listing also reports {catalog_b}; it differs from the cited document "
+                                "under matching hFE test conditions."
+                            )
+                        else:
+                            notes.append(f"Supplier listing also reports {catalog_b}; it differs from the cited document.")
+                    elif side_status == "Needs data" and field_key == "dc_current_gain":
+                        notes.append(f"Supplier listing also reports {catalog_b}. {_side_note}")
+                    elif side_status == "Match" and field_key == "dc_current_gain":
+                        notes.append(
+                            f"Supplier listing also reports {catalog_b} under matching hFE test conditions."
+                        )
                 elif catalog_b:
                     notes.append(f"Supplier listing also reports {catalog_b}.")
         elif identity["part_b"]["attached"] and identity["part_b"]["verified"]:
@@ -694,6 +745,8 @@ def merge_verified_datasheet_rows(
         else:
             status = str(current.get("Status") or "Needs data")
             compare_note = str(current.get("Evidence") or "")
+        if field_key == "dc_current_gain" and status == "Needs data" and compare_note:
+            notes.append(compare_note)
         # Catalog-only agreement without identity-verified manufacturer docs is
         # not Compatible for substitution approval.
         if (
@@ -1930,6 +1983,88 @@ def _pdf_line_is_wrong_rating_context(field_spec: Any, line: str) -> bool:
     return line_context == "absolute_max"
 
 
+_HFE_TABLE_CONDITION_RE = re.compile(
+    r"\bI\s*_?\s*C\s*=\s*(?P<ic>\d+(?:[.,]\d+)?)\s*(?P<ic_unit>mA|uA|µA|μA|nA|A)\b.*?"
+    r"\bV\s*_?\s*CE\s*=\s*(?P<vce>\d+(?:[.,]\d+)?)\s*(?P<vce_unit>mV|V)\b",
+    re.IGNORECASE,
+)
+
+
+def _find_hfe_pdf_measurements(pdf_result: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    """Pair minimum hFE values with the Ic/VCE rows immediately above their table."""
+    document = pdf_result if isinstance(pdf_result, Mapping) else {}
+    measurements: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for page in document.get("pages") or []:
+        if not isinstance(page, Mapping):
+            continue
+        lines = [" ".join(str(line).split()) for line in str(page.get("text") or "").splitlines()]
+        lines = [line for line in lines if line]
+        for heading_index, line in enumerate(lines):
+            if not re.search(r"\bdc\s+current\s+gain\b", line, re.IGNORECASE):
+                continue
+            stop = min(len(lines), heading_index + 24)
+            conditions = []
+            marker_index = None
+            for index in range(heading_index + 1, stop):
+                condition_match = _HFE_TABLE_CONDITION_RE.search(lines[index])
+                if condition_match:
+                    conditions.append(condition_match)
+                    continue
+                if re.search(r"\bhfe\b", lines[index], re.IGNORECASE):
+                    marker_index = index
+                    break
+                if conditions and re.search(
+                    r"\b(?:h-parameters|collector-emitter\s+saturation|base-emitter\s+saturation)\b",
+                    lines[index],
+                    re.IGNORECASE,
+                ):
+                    break
+            if marker_index is None or not conditions or len(conditions) > 10:
+                continue
+
+            gains: list[str] = []
+
+            def append_leading_gain(candidate: str) -> None:
+                text = candidate.strip()
+                if re.search(r"\bhfe\b", text, re.IGNORECASE):
+                    text = re.split(r"\bhfe\b", text, maxsplit=1, flags=re.IGNORECASE)[-1]
+                text = re.sub(r"^\s*(?:min(?:imum)?\.?\s*)?", "", text, flags=re.IGNORECASE)
+                match = re.match(r"^([<>≤≥~≈±]?\s*\d+(?:[.,]\d+)?)(?:\s|$)", text)
+                if match:
+                    gains.append(match.group(1).replace(" ", ""))
+
+            append_leading_gain(lines[marker_index])
+            for candidate in lines[marker_index + 1:marker_index + 1 + 20]:
+                if len(gains) >= len(conditions):
+                    break
+                if re.search(r"\b(?:h-parameters|collector-emitter\s+saturation|base-emitter\s+saturation)\b", candidate, re.IGNORECASE):
+                    break
+                append_leading_gain(candidate)
+            if len(gains) < len(conditions):
+                continue
+
+            document_name = str(page.get("document") or "").strip()
+            page_number = str(page.get("page", "?") or "?")
+            citation = f"{document_name} p. {page_number}" if document_name else f"p. {page_number}"
+            for condition_match, gain in zip(conditions, gains):
+                ic = f"{condition_match.group('ic').replace(',', '.')} {condition_match.group('ic_unit')}"
+                vce = f"{condition_match.group('vce').replace(',', '.')} {condition_match.group('vce_unit')}"
+                condition = f"Ic={ic}, VCE={vce}"
+                value = f"{gain} @ {condition}"
+                unique = (value.casefold(), citation.casefold())
+                if unique in seen:
+                    continue
+                seen.add(unique)
+                measurements.append({
+                    "value": value,
+                    "page": citation,
+                    "excerpt": f"DC current gain hFE minimum: {value}",
+                })
+            break
+    return measurements
+
+
 def _find_pdf_evidence(
     pdf_result: dict,
     labels: tuple[str, ...],
@@ -2038,6 +2173,16 @@ def build_pdf_field_evidence(
     candidate_has_exact_identity = _pdf_mentions_exact_part(candidate_pdf, candidate_mpn)
     for spec in fields:
         aliases = tuple(alias.casefold() for alias in (spec.pdf_aliases or (spec.label.casefold(),)))
+        original_hfe_measurements = (
+            _find_hfe_pdf_measurements(original_pdf)
+            if spec.key == "dc_current_gain"
+            else []
+        )
+        candidate_hfe_measurements = (
+            _find_hfe_pdf_measurements(candidate_pdf)
+            if spec.key == "dc_current_gain"
+            else []
+        )
         original_value, original_page, original_excerpt = _find_pdf_evidence(
             original_pdf,
             aliases,
@@ -2050,6 +2195,12 @@ def build_pdf_field_evidence(
             require_specific_package=spec.key == "package",
             field_spec=spec,
         )
+        if original_hfe_measurements:
+            first = original_hfe_measurements[0]
+            original_value, original_page, original_excerpt = first["value"], first["page"], first["excerpt"]
+        if candidate_hfe_measurements:
+            first = candidate_hfe_measurements[0]
+            candidate_value, candidate_page, candidate_excerpt = first["value"], first["page"], first["excerpt"]
         if spec.key == "package":
             # A family-level PDF can contain package drawings for unrelated
             # orderable variants. Do not attribute any outline to this exact
@@ -2077,7 +2228,7 @@ def build_pdf_field_evidence(
                 "No unique package designation tied to the exact orderable part was found in the extracted text. "
                 "A family PDF may contain outlines for multiple variants. Inspect the manufacturer package-outline drawing and confirm dimensions and pin pitch."
             )
-        rows.append({
+        evidence_row = {
             "Attribute": spec.label,
             "Key": spec.key,
             "Required": bool(spec.required),
@@ -2090,5 +2241,9 @@ def build_pdf_field_evidence(
             "Source pages": " / ".join(value for value in (original_page, candidate_page) if value) or "Not available",
             "Status": status,
             "Evidence": note,
-        })
+        }
+        if spec.key == "dc_current_gain":
+            evidence_row["Original PDF measurements"] = original_hfe_measurements
+            evidence_row["Candidate PDF measurements"] = candidate_hfe_measurements
+        rows.append(evidence_row)
     return rows

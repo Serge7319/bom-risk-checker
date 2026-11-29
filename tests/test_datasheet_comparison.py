@@ -95,6 +95,138 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(values["power_dissipation"]["Original PDF value"], "Not found")
         self.assertEqual(values["transition_frequency"]["Original PDF value"], "300 MHz")
 
+    def test_hfe_values_with_missing_or_different_conditions_need_verification(self):
+        profile = datasheet_comparison.get_family_profile("Bipolar transistor")
+        hfe_spec = next(
+            spec for spec in datasheet_comparison.comparison_fields(profile)
+            if spec.key == "dc_current_gain"
+        )
+
+        status, note = datasheet_comparison.compare_field_values(
+            "40 @ Ic=0.1mA, VCE=1V",
+            "100 @ 10mA, 1V",
+            hfe_spec,
+        )
+        self.assertEqual(status, "Needs data")
+        self.assertIn("matching stated test conditions", note)
+
+        status, note = datasheet_comparison.compare_field_values(
+            "40",
+            "100 @ 10mA, 1V",
+            hfe_spec,
+        )
+        self.assertEqual(status, "Needs data")
+        self.assertIn("Part A: Not stated", note)
+
+    def test_hfe_difference_is_only_conflicting_under_matching_conditions(self):
+        profile = datasheet_comparison.get_family_profile("Bipolar transistor")
+        hfe_spec = next(
+            spec for spec in datasheet_comparison.comparison_fields(profile)
+            if spec.key == "dc_current_gain"
+        )
+
+        status, _note = datasheet_comparison.compare_field_values(
+            "40 @ Ic=10mA, VCE=1V",
+            "100 @ 10mA, 1V",
+            hfe_spec,
+        )
+        self.assertEqual(status, "Different")
+
+    def test_hfe_equal_values_with_equivalent_condition_formats_match(self):
+        profile = datasheet_comparison.get_family_profile("Bipolar transistor")
+        hfe_spec = next(
+            spec for spec in datasheet_comparison.comparison_fields(profile)
+            if spec.key == "dc_current_gain"
+        )
+
+        status, _note = datasheet_comparison.compare_field_values(
+            "100 @ Ic=10 mA, VCE=1 V",
+            "100 @ 10mA, 1V",
+            hfe_spec,
+        )
+        self.assertEqual(status, "Match")
+
+    def test_hfe_datasheet_without_extracted_condition_is_not_a_source_conflict(self):
+        row = {
+            "Attribute": "hFE",
+            "Key": "dc_current_gain",
+            "Original": "100 @ 10mA, 1V",
+            "Candidate": "",
+            "Status": "Needs data",
+        }
+        pdf = {
+            "available": True,
+            "pages": [
+                {"page": 1, "text": "Diotec Semiconductor 2N3904"},
+                {"page": 2, "text": "DC current gain (hFE): 40"},
+            ],
+        }
+
+        merged, identity, _warnings = datasheet_comparison.merge_verified_datasheet_rows(
+            [row],
+            family="Bipolar transistor",
+            document_a=pdf,
+            document_b=None,
+            manufacturer_a="Diotec Semiconductor",
+            mpn_a="2N3904",
+        )
+
+        self.assertTrue(identity["part_a"]["verified"])
+        self.assertEqual(merged[0]["Status"], "Needs data")
+        self.assertIn("test conditions", merged[0]["Evidence"].casefold())
+        self.assertNotIn("conflict", merged[0]["Evidence"].casefold())
+
+    def test_hfe_table_selects_measurement_matching_supplier_conditions(self):
+        row = {
+            "Attribute": "hFE",
+            "Key": "dc_current_gain",
+            "Original": "100 @ 10mA, 1V",
+            "Candidate": "",
+            "Status": "Needs data",
+        }
+        pdf = {
+            "available": True,
+            "pages": [
+                {"page": 1, "text": "Diotec Semiconductor 2N3904"},
+                {
+                    "page": 2,
+                    "document": "Diotec 2N3904 datasheet",
+                    "text": (
+                        "DC current gain – Kollektor-Basis-Stromverhältnis 1)\n"
+                        "IC = 0.1 mA, VCE = 1 V\n"
+                        "IC = 1 mA, VCE = 1 V\n"
+                        "IC = 10 mA, VCE = 1 V\n"
+                        "IC = 50 mA, VCE = 1 V\n"
+                        "IC = 100 mA, VCE = 1 V\n"
+                        "hFE\n40\n70\n100\n60\n30\n–\n–\n–\n–\n–"
+                    ),
+                },
+            ],
+        }
+
+        pdf_row = next(
+            item for item in build_pdf_field_evidence(pdf, {}, "Bipolar transistor")
+            if item["Key"] == "dc_current_gain"
+        )
+        self.assertEqual(len(pdf_row["Original PDF measurements"]), 5)
+
+        merged, identity, _warnings = datasheet_comparison.merge_verified_datasheet_rows(
+            [row],
+            family="Bipolar transistor",
+            document_a=pdf,
+            document_b=None,
+            manufacturer_a="Diotec Semiconductor",
+            mpn_a="2N3904",
+        )
+
+        self.assertTrue(identity["part_a"]["verified"])
+        self.assertEqual(merged[0]["Status"], "Needs data")
+        self.assertIn("100 @ Ic=10 mA, VCE=1 V", merged[0]["Original"])
+        self.assertIn("100 @ Ic=10 mA, VCE=1 V", merged[0]["Evidence"])
+        self.assertEqual(merged[0]["Part A test condition"], "Ic=10 mA, VCE=1 V")
+        self.assertIn("matching hFE test conditions", merged[0]["Evidence"])
+        self.assertNotIn("conflict", merged[0]["Evidence"].casefold())
+
     def test_pdf_headers_without_values_are_not_mistaken_for_matches(self):
         pdf = {"available": True, "pages": [{"page": 3, "text": "Package\nPin count\nSupply voltage (V)"}]}
         rows = build_pdf_field_evidence(pdf, pdf, "Integrated Circuit")
