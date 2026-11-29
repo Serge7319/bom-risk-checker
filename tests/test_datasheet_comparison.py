@@ -66,6 +66,28 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(values["Rated voltage"]["Status"], "Different")
         self.assertEqual(values["Rated voltage"]["Source pages"], "p. 2 / p. 4")
 
+    def test_bjt_polarity_and_hfe_do_not_capture_neighboring_text(self):
+        pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Example transistor datasheet",
+                "text": (
+                    "NPN General Purpose Amplifier\n"
+                    "DC current gain (hFE): 100 @ Ic=10mA, Vce=1V\n"
+                    "Gain bandwidth product fT: 300 MHz"
+                ),
+            }],
+        }
+
+        rows = build_pdf_field_evidence(pdf, {}, "Bipolar transistor")
+        values = {row["Key"]: row for row in rows}
+
+        self.assertEqual(values["device_type"]["Original PDF value"], "NPN")
+        self.assertIn("100", values["dc_current_gain"]["Original PDF value"])
+        self.assertNotIn("300", values["dc_current_gain"]["Original PDF value"])
+        self.assertEqual(values["transition_frequency"]["Original PDF value"], "300 MHz")
+
     def test_pdf_headers_without_values_are_not_mistaken_for_matches(self):
         pdf = {"available": True, "pages": [{"page": 3, "text": "Package\nPin count\nSupply voltage (V)"}]}
         rows = build_pdf_field_evidence(pdf, pdf, "Integrated Circuit")

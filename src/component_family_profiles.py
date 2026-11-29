@@ -308,7 +308,8 @@ _register(FamilyProfile(
            digikey=("Current - Collector (Ic) (Max)", "Collector Current"),
            mouser=("Collector Current (Continuous)", "Continuous Collector Current")),
         _f("dc_current_gain", "hFE", compare=COMPARE_EXACT, required=True,
-           pdf=("hfe", "dc current gain", "current gain"), role="min",
+           # Avoid the generic "current gain" alias: it can capture unrelated gain text.
+           pdf=("hfe", "dc current gain"), role="min",
            digikey=("DC Current Gain (hFE) (Min) @ Ic, Vce", "DC Current Gain hFE Max"),
            mouser=("DC Current Gain hFE Max", "hFE")),
         _f("power_dissipation", "Power dissipation", compare=COMPARE_LIMIT_GE, required=True, unit="W",

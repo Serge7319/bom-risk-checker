@@ -4153,6 +4153,27 @@ button {
 .cv-compare-multi-table th:nth-child(n+2) { width: auto; min-width: 160px; }
 .cv-compare-assessment { color: #187052; font-size: 11px; font-weight: 750; }
 .cv-compare-assessment.unknown { color: #865d17; }
+.cv-compare-assessment.different { color: #b42318; }
+.cv-compare-assessment.reported { color: #175cd3; }
+.cv-compare-source-reading-note {
+  margin: 12px 0 0;
+  padding: 11px 13px;
+  border: 1px solid #c6d8f4;
+  border-left: 4px solid #2f6feb;
+  border-radius: 8px;
+  background: #f4f8ff;
+  color: #365375;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.cv-compare-source-value {
+  display: block;
+  margin-top: 3px;
+  color: var(--navy-900);
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+.cv-compare-field-note { display: block; margin-top: 3px; color: #536984; }
 .cv-compare-open-count { margin: 12px 0 0; color: #705522; font-size: 11px; font-weight: 700; }
 .cv-compare-evidence-item { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: #fbfcfe; }
 .cv-compare-evidence-item ul { margin: 10px 0 0; padding-left: 18px; color: #536984; font-size: 11px; line-height: 1.7; }

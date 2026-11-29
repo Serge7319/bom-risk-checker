@@ -146,6 +146,11 @@ export type MultiSourceRecord = {
   manufacturer: string;
   sourceLabel: string;
   retrievalNotes: string[];
+  sourceReferences: Array<{
+    label: string;
+    url: string;
+    retrievedAt: string;
+  }>;
   fieldEvidence: Array<{
     attribute: string;
     value: string;
@@ -185,6 +190,11 @@ export function buildMultiSourceRecords(
         const retrieved = text(row.retrieved_at, "");
         return retrieved ? `${label} · retrieved ${retrieved}` : label;
       }),
+      sourceReferences: (evidence.part_a || []).map((row) => ({
+        label: text(row.label || row.name || row.source || row.url, "Source"),
+        url: text(row.url || row.source_url, ""),
+        retrievedAt: text(row.retrieved_at, ""),
+      })),
       fieldEvidence: (first.rows || []).map((row) => ({
         attribute: text(row.Attribute || row.attribute),
         value: text(row["Part A"] || row.part_a),
@@ -212,6 +222,11 @@ export function buildMultiSourceRecords(
         const retrieved = text(row.retrieved_at, "");
         return retrieved ? `${label} · retrieved ${retrieved}` : label;
       }),
+      sourceReferences: (evidence.part_b || []).map((row) => ({
+        label: text(row.label || row.name || row.source || row.url, "Source"),
+        url: text(row.url || row.source_url, ""),
+        retrievedAt: text(row.retrieved_at, ""),
+      })),
       fieldEvidence: (column.rows || []).map((row) => ({
         attribute: text(row.Attribute || row.attribute),
         value: text(row["Part B"] || row.part_b),
