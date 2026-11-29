@@ -178,6 +178,7 @@ def _exact_keyword_product(
     part_number: str,
     *,
     manufacturer: str = "",
+    preserve_manufacturer_mismatch: bool = False,
 ) -> Optional[dict]:
     """Select the exact MPN from a DigiKey keyword response.
 
@@ -210,7 +211,12 @@ def _exact_keyword_product(
                 preferred.append(product)
         if preferred:
             return preferred[0]
-        # Exact MPN exists only under other brands — do not silently substitute.
+        # Exact MPN exists only under other brands. Lookup callers may retain
+        # the candidate so the aggregator can report the identity mismatch;
+        # it will still withhold the listing's stock, price, and lifecycle data.
+        if preserve_manufacturer_mismatch:
+            return matches[0]
+        # Other callers (for example, substitution discovery) must not use it.
         return None
     return matches[0]
 
@@ -220,6 +226,7 @@ def _select_exact_digikey_product(
     part_number: str,
     *,
     manufacturer: str = "",
+    preserve_manufacturer_mismatch: bool = False,
 ) -> Optional[dict]:
     """Select an exact MPN match or a DigiKey distributor/order-number match."""
     requested = str(part_number or "").strip()
@@ -230,7 +237,12 @@ def _select_exact_digikey_product(
             if isinstance(product, dict) and _product_matches_digikey_number(product, requested):
                 return product
         return None
-    return _exact_keyword_product(products, part_number, manufacturer=manufacturer)
+    return _exact_keyword_product(
+        products,
+        part_number,
+        manufacturer=manufacturer,
+        preserve_manufacturer_mismatch=preserve_manufacturer_mismatch,
+    )
 
 
 def _search_digikey_exact_product(
@@ -239,6 +251,7 @@ def _search_digikey_exact_product(
     client_id: str,
     access_token: str,
     manufacturer: str = "",
+    preserve_manufacturer_mismatch: bool = False,
 ) -> Optional[dict]:
     """Return the raw exact keyword product so callers retain package variants.
 
@@ -262,7 +275,10 @@ def _search_digikey_exact_product(
     products = (response.json() or {}).get("Products") or []
     requested_mfr = str(manufacturer or "").strip() or _DIGIKEY_REQUESTED_MANUFACTURER.get()
     return _select_exact_digikey_product(
-        products, part_number, manufacturer=requested_mfr
+        products,
+        part_number,
+        manufacturer=requested_mfr,
+        preserve_manufacturer_mismatch=preserve_manufacturer_mismatch,
     )
 
 
@@ -272,6 +288,7 @@ def _search_digikey_by_part_number(
     client_id: str,
     access_token: str,
     manufacturer: str = "",
+    preserve_manufacturer_mismatch: bool = False,
 ) -> dict:
     requested = str(part_number or "").strip()
     product = _search_digikey_exact_product(
@@ -279,6 +296,7 @@ def _search_digikey_by_part_number(
         client_id=client_id,
         access_token=access_token,
         manufacturer=manufacturer,
+        preserve_manufacturer_mismatch=preserve_manufacturer_mismatch,
     )
     if not product:
         return default_digikey_result(requested)
@@ -366,7 +384,12 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def search_digikey_by_part_number(part_number: str, manufacturer: str = "") -> dict:
+def search_digikey_by_part_number(
+    part_number: str,
+    manufacturer: str = "",
+    *,
+    preserve_manufacturer_mismatch: bool = False,
+) -> dict:
     client_id = get_secret("DIGIKEY_CLIENT_ID", required=True)
     requested_mfr = str(manufacturer or "").strip() or _DIGIKEY_REQUESTED_MANUFACTURER.get()
     return _search_digikey_by_part_number(
@@ -374,6 +397,7 @@ def search_digikey_by_part_number(part_number: str, manufacturer: str = "") -> d
         client_id=client_id,
         access_token=get_digikey_access_token(),
         manufacturer=requested_mfr,
+        preserve_manufacturer_mismatch=preserve_manufacturer_mismatch,
     )
 
 

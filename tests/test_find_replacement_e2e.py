@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import unittest
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from apps.api.manufacturer_identity import manufacturers_match
+from integrations import digikey_client
 from integrations.digikey_client import _exact_keyword_product
 from integrations.provider_health import PROVIDER_AVAILABLE, PROVIDER_TIMEOUT
 from src.alternative_finder_state import (
@@ -42,6 +43,22 @@ class DigiKeyLineageMatchTests(unittest.TestCase):
         )
         self.assertIsNone(hit)
 
+    def test_exact_mpn_other_manufacturer_is_preserved_only_for_diagnostics(self):
+        products = [_digikey_product("2N3904", "Diotec Semiconductor")]
+        self.assertIsNone(
+            _exact_keyword_product(products, "2N3904", manufacturer="onsemi")
+        )
+        diagnostic_hit = _exact_keyword_product(
+            products,
+            "2N3904",
+            manufacturer="onsemi",
+            preserve_manufacturer_mismatch=True,
+        )
+        self.assertIsNotNone(diagnostic_hit)
+        self.assertEqual(
+            diagnostic_hit["Manufacturer"]["Name"], "Diotec Semiconductor"
+        )
+
 
 class DiscoveryManufacturerFilterTests(unittest.TestCase):
     def setUp(self):
@@ -49,6 +66,54 @@ class DiscoveryManufacturerFilterTests(unittest.TestCase):
         import integrations.supplier_aggregator as aggregator
 
         self.aggregator = aggregator
+
+    def test_wrong_manufacturer_exact_mpn_is_diagnostic_only(self):
+        listing_url = "https://www.digikey.com/en/products/detail/example/2N3904"
+        response = Mock()
+        response.json.return_value = {
+            "Products": [{
+                "ManufacturerProductNumber": "2N3904",
+                "Manufacturer": {"Name": "Diotec Semiconductor"},
+                "DigiKeyProductNumber": "4878-2N3904CT-ND",
+                "ProductUrl": listing_url,
+                "QuantityAvailable": 109445,
+                "Description": {"ProductDescription": "NPN transistor"},
+            }],
+        }
+
+        def lookup(
+            part_number,
+            *,
+            manufacturer="",
+            preserve_manufacturer_mismatch=False,
+        ):
+            return digikey_client._search_digikey_by_part_number(
+                part_number,
+                client_id="test-client-id",
+                access_token="test-access-token",
+                manufacturer=manufacturer,
+                preserve_manufacturer_mismatch=preserve_manufacturer_mismatch,
+            )
+
+        with patch.object(digikey_client.requests, "post", return_value=response):
+            result = self.aggregator._safe_supplier_lookup(
+                "DigiKey",
+                lookup,
+                "2N3904",
+                manufacturer="onsemi",
+            )
+
+        self.assertEqual(result["provider_status"], "PART_NOT_FOUND")
+        self.assertEqual(
+            result["identity_mismatch"]["requested_manufacturer"], "onsemi"
+        )
+        self.assertEqual(
+            result["identity_mismatch"]["supplier_manufacturer"],
+            "Diotec Semiconductor",
+        )
+        self.assertEqual(result["identity_mismatch"]["listing_url"], listing_url)
+        self.assertIsNone(result["stock_total"])
+        self.assertEqual(result["unit_price"], 0.0)
 
     def test_discovery_drops_conflicting_brand_keeps_blank_and_lineage(self):
         rows = [
