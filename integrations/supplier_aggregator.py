@@ -231,10 +231,29 @@ def _invoke_supplier_lookup(
     requested_mfr = str(manufacturer or "").strip()
     if requested_mfr and str(source_name or "") == "DigiKey":
         try:
-            return lookup_func(part_number, manufacturer=requested_mfr)
-        except TypeError:
-            # Stubs / older callables may only accept the part number.
-            pass
+            import inspect
+
+            parameters = inspect.signature(lookup_func).parameters
+        except (TypeError, ValueError):
+            # Stubs / legacy callables may not expose an inspectable signature.
+            try:
+                return lookup_func(part_number, manufacturer=requested_mfr)
+            except TypeError:
+                # Older callables may only accept the part number.
+                pass
+        else:
+            accepts_kwargs = any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()
+            )
+            kwargs = {}
+            if "manufacturer" in parameters or accepts_kwargs:
+                kwargs["manufacturer"] = requested_mfr
+            if "preserve_manufacturer_mismatch" in parameters or accepts_kwargs:
+                # Retain an exact MPN under another brand for diagnostics only.
+                # _safe_supplier_lookup withholds its commercial evidence below.
+                kwargs["preserve_manufacturer_mismatch"] = True
+            return lookup_func(part_number, **kwargs)
     return lookup_func(part_number)
 
 
