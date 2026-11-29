@@ -23,6 +23,7 @@ from src.datasheet_qa import (
     datasheet_document_matches_part,
     compact_datasheet_history,
     extract_uploaded_datasheet,
+    primary_evidence_line,
     retrieve_relevant_chunks,
     render_datasheet_page_png,
     datasheet_upload_signature,
@@ -1046,7 +1047,14 @@ class DatasheetQaPaidPromiseSupplyTests(unittest.TestCase):
         self.assertNotIn("2 V", result["answer"])
         self.assertEqual(result["citations"], ["Page 5"])
         self.assertIn("LM358", result["evidence"][0]["excerpt"])
-        self.assertIn("normalized from MIN/MAX columns (V): 3 to 30", result["evidence"][0]["excerpt"])
+        self.assertIn(
+            "normalized from MIN/MAX columns (unit V)",
+            result["evidence"][0]["excerpt"],
+        )
+        evidence_preview = primary_evidence_line(result["evidence"], limit=280)
+        self.assertIsNotNone(evidence_preview)
+        self.assertIn("3 V to 30 V", evidence_preview["excerpt"])
+        self.assertIn("LM358", evidence_preview["excerpt"])
 
     def test_inline_operating_conditions_reference_does_not_start_a_supply_table(self):
         pages = [
