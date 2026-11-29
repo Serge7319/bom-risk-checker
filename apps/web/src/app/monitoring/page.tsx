@@ -136,6 +136,13 @@ function MonitoringPageInner() {
   const schedulerReady = scheduler.status === "ready";
   const emailReady = preferences.email_delivery_enabled === true
     && preferences.email_transport_ready === true;
+  const emailAlertStatus = preferences.email_alerts === true
+    ? emailReady
+      ? "Email alerts are on and ready to send when new alerts are found."
+      : "Email alerts are enabled, but email delivery is not ready. No alerts will be sent yet."
+    : emailReady
+      ? "Email alerts are off. Turn this on to receive new-alert emails."
+      : "Email alerts are off, and email delivery is not available yet.";
   const failedParts = partStatus.filter((row) => row.provider_failure === true);
   const lastRefreshAt = typeof freshness.last_refresh_at === "string" ? freshness.last_refresh_at : "";
   const visibleLiveEvidence = requestedPartNumber
@@ -523,7 +530,7 @@ function MonitoringPageInner() {
                   disabled={Boolean(savingPreferences)}
                   onChange={(event) => void savePreference("email_alerts", event.target.checked)}
                 />
-                <span><strong>Email me when a new monitoring alert is found</strong><br /><small className="cv-small-note">{emailReady ? "Email delivery is on. You can turn this off at any time." : "Your preference is saved, but email alerts are not being sent yet."}</small></span>
+                <span><strong>Email me when a new monitoring alert is found</strong><br /><small className="cv-small-note">{emailAlertStatus}</small></span>
               </label>
               <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
                 <input
