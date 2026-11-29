@@ -73,8 +73,8 @@ class DatasheetComparisonTests(unittest.TestCase):
                 "page": 1,
                 "document": "Example transistor datasheet",
                 "text": (
-                    "NPN General Purpose Amplifier\\n"
-                    "DC current gain (hFE): 100 @ Ic=10mA, Vce=1V\\n"
+                    "NPN General Purpose Amplifier\n"
+                    "DC current gain (hFE): 100 @ Ic=10mA, Vce=1V\n"
                     "Gain bandwidth product fT: 300 MHz"
                 ),
             }],
