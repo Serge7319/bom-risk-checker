@@ -402,6 +402,38 @@ def _hfe_gain_value(value: object) -> float | None:
         return None
 
 
+def _compare_engineering_test_conditions(
+    original_text: str,
+    candidate_text: str,
+) -> tuple[str, str] | None:
+    """Require equivalent conditions for every field that states them."""
+    condition_a = engineering_test_condition(original_text)
+    condition_b = engineering_test_condition(candidate_text)
+    has_a = condition_a != "Not stated"
+    has_b = condition_b != "Not stated"
+    if not has_a and not has_b:
+        return None
+    if has_a != has_b:
+        return (
+            "Needs data",
+            (
+                "Part A and Part B do not both state test conditions "
+                f"(Part A: {condition_a}; Part B: {condition_b}). "
+                "Matching conditions are needed before these values can be compared."
+            ),
+        )
+    if _normalize_condition_token(condition_a) != _normalize_condition_token(condition_b):
+        return (
+            "Needs data",
+            (
+                "The stated test conditions differ "
+                f"(Part A: {condition_a}; Part B: {condition_b}). "
+                "The values cannot be compared until matching conditions are cited."
+            ),
+        )
+    return None
+
+
 def compare_field_values(
     original_value: object,
     candidate_value: object,
@@ -484,6 +516,13 @@ def compare_field_values(
                 "Risk remains unverified until matching conditions are cited."
             ),
         )
+    condition_status = _compare_engineering_test_conditions(
+        original_text,
+        candidate_text,
+    )
+    if condition_status is not None:
+        return condition_status
+
     mode = spec.compare
 
     if mode == COMPARE_MOUNTING:
