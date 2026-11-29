@@ -261,7 +261,7 @@ function DetailedRiskPageInner() {
                           </div>
                         )) : primaryListing && primaryListing !== "—" ? (
                           <a href={primaryListing} target="_blank" rel="noreferrer">Supplier listing</a>
-                        ) : <span className="cv-small-note">No exact-part listing link was saved</span>}
+                        ) : <span className="cv-small-note">No verified exact-part listing link was saved</span>}
                         {supplierLinks.length > 4 ? (
                           <div className="cv-small-note">+{supplierLinks.length - 4} more source links</div>
                         ) : null}
@@ -275,12 +275,15 @@ function DetailedRiskPageInner() {
                           {cell(supplierCoverage, "")}
                         </div>
                         {supplierQueries.length ? (
-                          <details className="cv-small-note" style={{ marginTop: 4 }}>
-                            <summary>Supplier query results</summary>
+                          <details className="cv-small-note cv-supplier-query-results" style={{ marginTop: 6 }}>
+                            <summary className="cv-supplier-query-toggle">Supplier query results</summary>
                             {supplierQueries.map((query, queryIndex) => (
                               <div key={`${String(query.source || "supplier")}-${queryIndex}`}>
                                 {cell(query.source, "Supplier")}: {cell(query.label, "Status not recorded")}
                                 {query.detail ? ` — ${cell(query.detail)}` : ""}
+                                {typeof query.listing_url === "string" && /^https?:\/\//i.test(query.listing_url) ? (
+                                  <div><a href={query.listing_url} target="_blank" rel="noreferrer">View supplier listing</a></div>
+                                ) : null}
                               </div>
                             ))}
                           </details>
