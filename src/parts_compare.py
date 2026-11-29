@@ -517,7 +517,7 @@ def user_facing_compare_rows(
     part_b_context: Mapping[str, Any] | None = None,
 ) -> list[dict]:
     """Project comparison rows with per-field provenance for UI/API/exports."""
-    from src.parametric_compare import classify_value_condition, extract_test_condition
+    from src.parametric_compare import classify_value_condition, engineering_test_condition
 
     projected: list[dict] = []
     evidence_by_side = evidence_sources if isinstance(evidence_sources, Mapping) else {}
@@ -546,10 +546,12 @@ def user_facing_compare_rows(
         )
         class_a = row.get("Part A value class") or classify_value_condition(part_a)
         class_b = row.get("Part B value class") or classify_value_condition(part_b)
-        condition_a = row.get("Part A test condition") or extract_test_condition(part_a)
-        condition_b = row.get("Part B test condition") or extract_test_condition(part_b)
+        condition_a = row.get("Part A test condition") or engineering_test_condition(part_a)
+        condition_b = row.get("Part B test condition") or engineering_test_condition(part_b)
         test_condition = row.get("Test condition") or (
             f"Part A: {condition_a}; Part B: {condition_b}"
+            if condition_a != "Not stated" or condition_b != "Not stated"
+            else "Not stated"
         )
         item = {
             "Attribute": row.get("Attribute", ""),

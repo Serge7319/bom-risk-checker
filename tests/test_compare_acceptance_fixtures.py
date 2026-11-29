@@ -8,6 +8,9 @@ from src.component_family_profiles import (
     COMPARE_LIMIT_LE,
     COMPARE_NOMINAL,
     FieldSpec,
+    comparison_fields,
+    get_family_profile,
+    infer_family_id,
 )
 from src.datasheet_comparison import (
     _find_pdf_evidence,
@@ -291,3 +294,79 @@ def test_manufacturer_mismatch_in_datasheet_identity_is_never_compatible():
     assert comparison["finding"] != FINDING_COMPATIBLE
     assert not comparison["datasheet_identity"]["part_b"].get("verified")
     assert comparison["datasheet_identity"]["part_a"].get("verified")
+
+
+# Test-condition comparison must be conservative across different electronics families,
+# not only the transistor-specific hFE field.
+@pytest.mark.parametrize(
+    "family,field_key,value_a,value_b",
+    [
+        ("Resistor", "resistance", "10 kOhm @ 25 °C", "10 kOhm @ 85 °C"),
+        ("Capacitor", "capacitance", "100 nF @ 1 kHz, 0.5 Vrms", "100 nF @ 10 kHz, 0.5 Vrms"),
+        ("Inductor", "inductance", "10 uH @ 100 kHz", "10 uH @ 1 MHz"),
+        ("Bipolar transistor", "dc_current_gain", "100 @ Ic=10mA, VCE=1V", "100 @ Ic=1mA, VCE=1V"),
+        ("Diode / protection", "forward_voltage", "0.6 V @ IF=1 mA", "0.6 V @ IF=10 mA"),
+        ("MOSFET", "rds_on", "60 mOhm @ ID=10A, VGS=4.5V", "60 mOhm @ ID=10A, VGS=10V"),
+        ("MCU / processor", "frequency_mhz", "72 MHz @ VDD=3.3V", "72 MHz @ VDD=3.0V"),
+        ("FPGA / CPLD", "logic_resources", "16,000 LUTs @ VCCINT=1.0V", "16,000 LUTs @ VCCINT=1.2V"),
+        ("ASIC / custom IC", "io_count", "48 I/O @ VDD=1.8V", "48 I/O @ VDD=3.3V"),
+        ("Regulator", "switching_frequency", "500 kHz @ VIN=12V, IOUT=1A", "500 kHz @ VIN=5V, IOUT=1A"),
+        ("Operational amplifier", "bandwidth_mhz", "10 MHz @ CL=100 pF", "10 MHz @ CL=10 pF"),
+        ("Logic / interface IC", "frequency_mhz", "50 MHz @ VDD=3.3V", "50 MHz @ VDD=1.8V"),
+        ("Flash memory", "read_access_time", "55 ns @ VCC=3.0V", "55 ns @ VCC=3.3V"),
+        ("Oscillator / crystal", "frequency_mhz", "16 MHz @ CL=18 pF", "16 MHz @ CL=12 pF"),
+        ("Sensor", "accuracy", "±1% FS @ 25 °C", "±1% FS @ 85 °C"),
+    ],
+)
+def test_different_test_conditions_need_data_across_electronics_families(
+    family, field_key, value_a, value_b
+):
+    spec = next(
+        field for field in comparison_fields(get_family_profile(family))
+        if field.key == field_key
+    )
+    status, note = compare_field_values(value_a, value_b, spec)
+    assert status == "Needs data", (family, status, note)
+    assert "condition" in note.casefold()
+
+
+def test_matching_capacitor_conditions_still_allow_unit_normalized_comparison():
+    spec = next(
+        field for field in comparison_fields(get_family_profile("Capacitor"))
+        if field.key == "capacitance"
+    )
+    status, note = compare_field_values(
+        "100 nF @ 1 kHz, 0.5 Vrms",
+        "0.1 uF @ 1 kHz, 0.5 Vrms",
+        spec,
+    )
+    assert status == "Match", note
+
+
+def test_one_sided_condition_is_not_silently_compared_for_nominal_passive_values():
+    spec = next(
+        field for field in comparison_fields(get_family_profile("Resistor"))
+        if field.key == "resistance"
+    )
+    status, note = compare_field_values("10 kOhm @ 25 °C", "10 kOhm", spec)
+    assert status == "Needs data"
+    assert "both state test conditions" in note
+
+
+def test_pal_and_asic_families_are_recognized_without_loose_substring_matches():
+    pal_family = infer_family_id({
+        "manufacturer_part_number": "PAL16V8",
+        "description": "Programmable array logic device",
+    })
+    asic_family = infer_family_id({
+        "manufacturer_part_number": "ASIC-001",
+        "description": "Application-specific integrated circuit",
+    })
+    basic_family = infer_family_id({"description": "Basic analog controller"})
+    gal_family = infer_family_id({"manufacturer_part_number": "GAL16V8", "description": "Programmable logic device"})
+    pld_family = infer_family_id({"manufacturer_part_number": "22V10", "description": "PLD"})
+    assert gal_family == "FPGA / CPLD"
+    assert pld_family == "FPGA / CPLD"
+    assert pal_family == "FPGA / CPLD"
+    assert asic_family == "ASIC / custom IC"
+    assert basic_family != "ASIC / custom IC"

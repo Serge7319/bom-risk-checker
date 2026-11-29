@@ -42,6 +42,31 @@ function text(value: unknown, fallback = "—") {
   return valueText || fallback;
 }
 
+function valueClassLabel(value: unknown) {
+  const raw = text(value, "unknown").trim().toLowerCase();
+  const labels: Record<string, string> = {
+    typical: "Typical",
+    minimum: "Minimum",
+    maximum: "Maximum",
+    guaranteed: "Guaranteed",
+    exact: "Exact value",
+    unknown: "Class not stated",
+  };
+  return labels[raw] || text(value, "Class not stated");
+}
+
+function valueClassBadge(value: unknown, label: string) {
+  const raw = text(value, "unknown").trim().toLowerCase();
+  const tone = raw === "unknown" ? "cv-badge" : "cv-badge blue";
+  return <span className={tone}>{label}: {valueClassLabel(value)}</span>;
+}
+
+function conditionBadge(value: unknown) {
+  const condition = text(value, "Not stated");
+  const tone = condition === "Not stated" ? "cv-badge" : "cv-badge blue";
+  return <span className={tone}>Test condition: {condition}</span>;
+}
+
 function getAnalysisId(row: Row) {
   return String(row.analysis_id || row.id || "");
 }
@@ -1266,8 +1291,9 @@ function ComparePartsInner() {
                           <div className="cv-compare-source-value">{row.current}</div>
                           <div className="cv-small-note">Source-reported value · {row.currentSource}</div>
                           <div className="cv-small-note">Retrieved: {row.currentRetrievedAt}</div>
-                          <div className="cv-small-note">
-                            {row.currentClass} · {row.currentCondition}
+                          <div className="cv-small-note" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            {valueClassBadge(row.currentClass, "Current class")}
+                            {conditionBadge(row.currentCondition)}
                           </div>
                         </td>
                         {row.candidates.map((candidate) => (
@@ -1275,8 +1301,9 @@ function ComparePartsInner() {
                             <div className="cv-compare-source-value">{candidate.value}</div>
                             <div className="cv-small-note">Source-reported value · {candidate.source}</div>
                             <div className="cv-small-note">Retrieved: {candidate.retrievedAt}</div>
-                            <div className="cv-small-note">
-                              {candidate.valueClass} · {candidate.condition}
+                            <div className="cv-small-note" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                              {valueClassBadge(candidate.valueClass, "Candidate class")}
+                              {conditionBadge(candidate.condition)}
                             </div>
                             <div>
                               <span
@@ -1327,14 +1354,15 @@ function ComparePartsInner() {
                           <div className="cv-small-note">Retrieved: {text(row["Part B retrieved at"], "Date not recorded")}</div>
                         </td>
                         <td>
-                          <div className="cv-small-note">
-                            {text(row["Part A value class"], "unknown")} → {text(row["Part B value class"], "unknown")}
+                          <div className="cv-small-note" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            {valueClassBadge(row["Part A value class"], "A class")}
+                            {valueClassBadge(row["Part B value class"], "B class")}
                           </div>
                           <div className="cv-small-note">
-                            Part A: {text(row["Part A test condition"] || row["Test condition"], "Not stated")}
+                            {conditionBadge(row["Part A test condition"])}
                           </div>
                           <div className="cv-small-note">
-                            Part B: {text(row["Part B test condition"], "Not stated")}
+                            {conditionBadge(row["Part B test condition"])}
                           </div>
                         </td>
                         <td>

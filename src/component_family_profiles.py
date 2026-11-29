@@ -569,7 +569,7 @@ _register(FamilyProfile(
 
 _register(FamilyProfile(
     id="FPGA / CPLD", display_name="FPGA / CPLD / PAL",
-    markers=("fpga", "cpld", "pal ", "gal ", "pld", "artix", "kintex", "virtex", "cyclone", "max ii"),
+    markers=("fpga", "cpld", "pal ", "gal ", "pld", "programmable array logic", "artix", "kintex", "virtex", "cyclone", "max ii"),
     scoring_mode="resource_device", requires_pinout_for_dropin=True, architecture_meaningful=True,
     fields=(
         _f("architecture", "Device family", compare=COMPARE_TYPE, required=True,
@@ -588,6 +588,57 @@ _register(FamilyProfile(
            digikey=("Voltage - Supply",), mouser=("Supply Voltage",)),
         _f("pinout", "Pinout / configuration compatibility", compare=COMPARE_EXACT, required=True,
            pdf=("pinout", "configuration", "programming"), role="text"),
+    ),
+))
+
+_register(FamilyProfile(
+    id="ASIC / custom IC",
+    display_name="ASIC / custom IC",
+    markers=(
+        "application-specific integrated circuit",
+        "application specific integrated circuit",
+        "custom silicon",
+        "custom integrated circuit",
+        "asic",
+    ),
+    scoring_mode="resource_device",
+    requires_pinout_for_dropin=True,
+    architecture_meaningful=False,
+    aliases=("ASIC", "application-specific IC"),
+    fields=(
+        _f(
+            "architecture",
+            "Function / implementation",
+            compare=COMPARE_TYPE,
+            required=True,
+            pdf=("asic function", "application", "function", "architecture"),
+            role="text",
+        ),
+        _f(
+            "io_count",
+            "I/O count",
+            compare=COMPARE_LIMIT_GE,
+            required=True,
+            pdf=("number of i/o", "i/o count", "input/output count"),
+            role="min",
+        ),
+        _f(
+            "voltage_range",
+            "Voltage domains",
+            compare=COMPARE_EXACT,
+            required=True,
+            unit="V",
+            pdf=("operating supply voltage", "supply voltage", "core voltage"),
+            role="range",
+        ),
+        _f(
+            "pinout",
+            "Pinout / configuration compatibility",
+            compare=COMPARE_EXACT,
+            required=True,
+            pdf=("pinout", "pin configuration", "pin assignment", "configuration"),
+            role="text",
+        ),
     ),
 ))
 
@@ -719,7 +770,7 @@ _register(FamilyProfile(
 ))
 
 _INFERENCE_ORDER: tuple[str, ...] = (
-    "Flash memory", "FPGA / CPLD", "MCU / processor", "Operational amplifier", "Timer IC",
+    "Flash memory", "FPGA / CPLD", "ASIC / custom IC", "MCU / processor", "Operational amplifier", "Timer IC",
     "Logic / interface IC",
     "Regulator", "MOSFET", "Bipolar transistor", "Diode / protection", "Capacitor",
     "Potentiometer / rheostat", "Resistor", "Inductor", "Transformer",
@@ -763,7 +814,17 @@ def infer_family_id(part: Mapping) -> str:
     for family_id in _INFERENCE_ORDER:
         profile = FAMILY_PROFILES[family_id]
         for marker in profile.markers:
-            if not marker or marker not in text:
+            if not marker:
+                continue
+            if family_id == "ASIC / custom IC" and marker == "asic":
+                marker_matches = bool(re.search(r"(?<![a-z0-9])asic(?![a-z0-9])", text))
+            elif family_id == "FPGA / CPLD" and marker in {"pal ", "gal ", "pld"}:
+                marker_matches = bool(
+                    re.search(r"(?<![a-z0-9])(?:pal|gal|pld)(?=$|[\s\-_0-9])", text)
+                )
+            else:
+                marker_matches = marker in text
+            if not marker_matches:
                 continue
             if family_id == "Oscillator / crystal" and (
                 "timer" in text or re.search(r"(?<![a-z0-9])555(?![a-z0-9])", text)

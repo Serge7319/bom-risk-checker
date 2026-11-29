@@ -328,7 +328,7 @@ def build_cost_optimization(
                 else "User-entered price · supplier not independently verified"
             )
             if current_quote and current_quote.get("source_kind") == "user-entered"
-            else "Authorized supplier API snapshot" if current_quote else "Not recorded"
+            else "Supplier Snapshot" if current_quote else "Not recorded"
         )
         suppliers = len({
             str(offer.get("distributor") or "").casefold()
@@ -608,9 +608,9 @@ def build_cost_optimization(
                 "Savings Rate": (baseline_price - float(alternate_quote["unit_price"])) / baseline_price if baseline_price else 0,
                 "Currency": current_currency,
                 "Current Price Retrieved At": source_offer.get("retrieved_at"),
-                "Current Price Evidence": "User-entered price · not independently verified" if manual_current else "Authorized supplier API snapshot",
+                "Current Price Evidence": "User-entered price · not independently verified" if manual_current else "Supplier Snapshot",
                 "Target Price Retrieved At": alternate_quote.get("retrieved_at"),
-                "Target Price Evidence": "Authorized supplier API snapshot",
+                "Target Price Evidence": "Supplier Snapshot",
                 "Price Source URL": alternate_quote.get("product_url"),
                 "Extra Quantity": 0,
                 "Risk Score": risk_score,
@@ -759,9 +759,9 @@ def build_cost_optimization(
                 "Savings Rate": (baseline_price - tier_price) / baseline_price if baseline_price else 0,
                 "Currency": current_currency,
                 "Current Price Retrieved At": source_offer.get("retrieved_at"),
-                "Current Price Evidence": "User-entered price · not independently verified" if manual_current else "Authorized supplier API snapshot",
+                "Current Price Evidence": "User-entered price · not independently verified" if manual_current else "Supplier Snapshot",
                 "Target Price Retrieved At": offer.get("retrieved_at"),
-                "Target Price Evidence": "Authorized supplier API snapshot",
+                "Target Price Evidence": "Supplier Snapshot",
                 "Price Source URL": offer.get("product_url"),
                 "Extra Quantity": purchase_qty - required_qty,
                 "Recommended Purchase Quantity": purchase_qty,
@@ -1040,7 +1040,7 @@ def _opportunity_table_markup(rows: List[Dict[str, Any]]) -> str:
             f"<span class='cv21-savings-rate'>{savings_rate}%</span></div>"
             f"<div class='cv21-progress' role='presentation'><span style='width:{bar_width}%'></span></div></td>"
             "<td class='cv21-review-cell'>"
-            "<span class='cv21-review-pill' title='Calculated from timestamped exact-part supplier API snapshots; confirm the supplier quote and engineering fit before action'>Confirm quote</span>"
+            "<span class='cv21-review-pill' title='Calculated from timestamped supplier snapshots for exact parts; confirm the supplier quote and engineering fit before action'>Confirm quote</span>"
             f"<a class='cv21-row-action' href='{html.escape(alternative_url, quote=True)}' target='_self'>Find alternatives</a></td>"
             "</tr>"
         )
@@ -1156,7 +1156,7 @@ def render_cost_optimization(
             st.info("Upload and analyze a BOM to populate cost optimization with your saved component data.")
         elif pricing_coverage < 100:
             st.caption(
-                f"{pricing_coverage}% of component lines have exact-part, timestamped supplier API price snapshots. "
+                f"{pricing_coverage}% of component lines have exact-part, timestamped supplier price snapshots. "
                 "Catalog snapshots can differ from checkout prices."
             )
 
@@ -1179,7 +1179,7 @@ def render_cost_optimization(
                     <div class="cv21-section-heading">
                       <div>
                         <h2 class="cv21-section-title">Comparable supplier quote spreads</h2>
-                        <p class="cv21-section-subtitle">Differences use exact-MPN saved API snapshots in one currency at a stated quantity; confirm with the supplier before purchasing.</p>
+                        <p class="cv21-section-subtitle">Differences use exact-MPN saved supplier snapshots in one currency at a stated quantity; confirm with the supplier before purchasing.</p>
                       </div>
                     </div>
                     """,

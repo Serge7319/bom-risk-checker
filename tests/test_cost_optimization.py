@@ -119,6 +119,12 @@ class CostOptimizationWorkspaceTests(unittest.TestCase):
         )
         self.assertIn("end_approved_page()", workspace)
 
+class CostOptimizationCustomerCopyTests(unittest.TestCase):
+    def test_customer_price_evidence_uses_supplier_snapshot_wording(self):
+        source = Path("src/cost_optimization.py").read_text(encoding="utf-8")
+        self.assertIn('"Supplier Snapshot"', source)
+        self.assertNotIn("Authorized supplier API snapshot", source)
+        self.assertNotIn("supplier API price snapshots", source)
 
 if __name__ == "__main__":
     unittest.main()
