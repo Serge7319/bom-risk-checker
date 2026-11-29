@@ -2030,7 +2030,7 @@ def _find_hfe_pdf_measurements(pdf_result: Mapping[str, Any] | None) -> list[dic
                 text = candidate.strip()
                 if re.search(r"\bhfe\b", text, re.IGNORECASE):
                     text = re.split(r"\bhfe\b", text, maxsplit=1, flags=re.IGNORECASE)[-1]
-                text = re.sub(r"^\s*(?:min(?:imum)?\\.?\s*)?", "", text, flags=re.IGNORECASE)
+                text = re.sub(r"^\s*(?:min(?:imum)?\.?\s*)?", "", text, flags=re.IGNORECASE)
                 match = re.match(r"^([<>≤≥~≈±]?\s*\d+(?:[.,]\d+)?)(?:\s|$)", text)
                 if match:
                     gains.append(match.group(1).replace(" ", ""))
