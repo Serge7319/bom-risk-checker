@@ -29,6 +29,9 @@ MONITORING_CSS_SOURCE = (ROOT / "src" / "assets" / "css" / "monitoring_home_alig
 WEB_COMPARE_SOURCE = (ROOT / "apps" / "web" / "src" / "app" / "compare-parts" / "page.tsx").read_text(
     encoding="utf-8"
 )
+WEB_COMPARE_CSS_SOURCE = (ROOT / "apps" / "web" / "src" / "app" / "globals.css").read_text(
+    encoding="utf-8"
+)
 
 
 def _load_customer_copy():
@@ -88,7 +91,12 @@ class CompareEvidenceCustomerCopyTests(unittest.TestCase):
         self.assertIn("valueClassBadge(row[\"Part B value class\"], \"B class\")", WEB_COMPARE_SOURCE)
         self.assertIn("Part A condition:", WEB_COMPARE_SOURCE)
         self.assertIn("Part B condition:", WEB_COMPARE_SOURCE)
-        self.assertIn("cv-badge blue", WEB_COMPARE_SOURCE)
+        self.assertIn("cv-compare-evidence-badge is-blue", WEB_COMPARE_SOURCE)
+        self.assertIn("cv-compare-evidence-badge is-neutral", WEB_COMPARE_SOURCE)
+        self.assertIn(".cv-compare-evidence-badge.is-blue", WEB_COMPARE_CSS_SOURCE)
+        self.assertIn("background: #dbeafe;", WEB_COMPARE_CSS_SOURCE)
+        self.assertIn("border-color: #60a5fa;", WEB_COMPARE_CSS_SOURCE)
+        self.assertIn("color: #1e40af;", WEB_COMPARE_CSS_SOURCE)
         self.assertIn("valueClassBadge(row.currentClass, \"Current class\")", WEB_COMPARE_SOURCE)
         self.assertIn("valueClassBadge(candidate.valueClass, \"Candidate class\")", WEB_COMPARE_SOURCE)
         self.assertNotIn("{row.currentClass} · {row.currentCondition}", WEB_COMPARE_SOURCE)
