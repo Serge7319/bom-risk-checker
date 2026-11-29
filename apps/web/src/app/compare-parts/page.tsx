@@ -57,13 +57,17 @@ function valueClassLabel(value: unknown) {
 
 function valueClassBadge(value: unknown, label: string) {
   const raw = text(value, "unknown").trim().toLowerCase();
-  const tone = raw === "unknown" ? "cv-badge" : "cv-badge blue";
+  const tone = raw === "unknown"
+    ? "cv-compare-evidence-badge is-neutral"
+    : "cv-compare-evidence-badge is-blue";
   return <span className={tone}>{label}: {valueClassLabel(value)}</span>;
 }
 
 function conditionBadge(value: unknown) {
   const condition = text(value, "Not stated");
-  const tone = condition === "Not stated" ? "cv-badge" : "cv-badge blue";
+  const tone = condition === "Not stated"
+    ? "cv-compare-evidence-badge is-neutral"
+    : "cv-compare-evidence-badge is-blue";
   return <span className={tone}>Test condition: {condition}</span>;
 }
 
