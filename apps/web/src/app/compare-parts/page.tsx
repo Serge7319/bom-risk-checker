@@ -1433,8 +1433,11 @@ function ComparePartsInner() {
                       {record.manufacturer && !record.side.includes(record.manufacturer)
                         ? ` · ${record.manufacturer}`
                         : ""}
-                      {" · "}
-                      {record.mpn}
+                      {!record.side
+                        .split("·")
+                        .some((segment) => segment.trim().toLowerCase() === record.mpn.toLowerCase())
+                        ? ` · ${record.mpn}`
+                        : ""}
                       {" · "}
                       {record.sourceLabel}
                     </span>
