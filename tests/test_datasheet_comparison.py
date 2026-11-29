@@ -162,6 +162,55 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertIn("test conditions", merged[0]["Evidence"].casefold())
         self.assertNotIn("conflict", merged[0]["Evidence"].casefold())
 
+    def test_hfe_table_selects_measurement_matching_supplier_conditions(self):
+        row = {
+            "Attribute": "hFE",
+            "Key": "dc_current_gain",
+            "Original": "100 @ 10mA, 1V",
+            "Candidate": "",
+            "Status": "Needs data",
+        }
+        pdf = {
+            "available": True,
+            "pages": [
+                {"page": 1, "text": "Diotec Semiconductor 2N3904"},
+                {
+                    "page": 2,
+                    "document": "Diotec 2N3904 datasheet",
+                    "text": (
+                        "DC current gain – Kollektor-Basis-Stromverhältnis 1)\n"
+                        "IC = 0.1 mA, VCE = 1 V\n"
+                        "IC = 1 mA, VCE = 1 V\n"
+                        "IC = 10 mA, VCE = 1 V\n"
+                        "IC = 50 mA, VCE = 1 V\n"
+                        "IC = 100 mA, VCE = 1 V\n"
+                        "hFE\n40\n70\n100\n60\n30\n–\n–\n–\n–\n–"
+                    ),
+                },
+            ],
+        }
+
+        pdf_row = next(
+            item for item in build_pdf_field_evidence(pdf, {}, "Bipolar transistor")
+            if item["Key"] == "dc_current_gain"
+        )
+        self.assertEqual(len(pdf_row["Original PDF measurements"]), 5)
+
+        merged, identity, _warnings = datasheet_comparison.merge_verified_datasheet_rows(
+            [row],
+            family="Bipolar transistor",
+            document_a=pdf,
+            document_b=None,
+            manufacturer_a="Diotec Semiconductor",
+            mpn_a="2N3904",
+        )
+
+        self.assertTrue(identity["part_a"]["verified"])
+        self.assertIn("100 @ Ic=10 mA, VCE=1 V", merged[0]["Original"])
+        self.assertEqual(merged[0]["Part A test condition"], "Ic=10 mA, VCE=1 V")
+        self.assertIn("matching hFE test conditions", merged[0]["Evidence"])
+        self.assertNotIn("conflict", merged[0]["Evidence"].casefold())
+
     def test_pdf_headers_without_values_are_not_mistaken_for_matches(self):
         pdf = {"available": True, "pages": [{"page": 3, "text": "Package\nPin count\nSupply voltage (V)"}]}
         rows = build_pdf_field_evidence(pdf, pdf, "Integrated Circuit")
