@@ -415,6 +415,9 @@ def _safe_supplier_lookup(
                     and result_mfr.casefold() == requested_mfr.casefold()
                 )
             if not brand_ok:
+                mismatch_listing_url = str(
+                    result.get("product_detail_url") or result.get("url") or ""
+                ).strip()
                 result = _empty_supplier_result(
                     source_name,
                     provider_status=PROVIDER_PART_NOT_FOUND,
@@ -423,6 +426,7 @@ def _safe_supplier_lookup(
                     "requested_manufacturer": requested_mfr,
                     "supplier_manufacturer": result_mfr,
                     "mpn": str(part_number or "").strip(),
+                    "listing_url": mismatch_listing_url,
                 }
                 result.pop("error", None)
                 diagnostic = log_supplier_diagnostic(
