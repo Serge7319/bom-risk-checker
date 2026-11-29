@@ -55,6 +55,9 @@ jobs:
             tests.test_saved_bom_cost \
             tests.test_detailed_risk_export -v
 
+      - name: Run DigiKey manufacturer identity regressions
+        run: python -m unittest tests.test_find_replacement_e2e tests.test_legacy_supplier_coverage_display -v
+
       - name: Install Next.js web dependencies
         run: npm ci --prefix apps/web
 
