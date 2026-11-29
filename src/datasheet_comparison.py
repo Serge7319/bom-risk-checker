@@ -556,6 +556,7 @@ def merge_verified_datasheet_rows(
             continue
         current = dict(row)
         spec = specs.get(str(current.get("Key") or ""))
+        field_key = str(getattr(spec, "key", "") or current.get("Key") or "")
         pdf = pdf_by_key.get(str(current.get("Key") or "")) or {}
         catalog_a = cited_compare_value(current.get("Original"))
         catalog_b = cited_compare_value(current.get("Candidate"))
@@ -605,8 +606,6 @@ def merge_verified_datasheet_rows(
         display_b = catalog_b
         source_a = "catalog" if catalog_a else "none"
         source_b = "catalog" if catalog_b else "none"
-        field_key = str(getattr(spec, "key", "") or current.get("Key") or "")
-
         def _prefer_catalog_span_over_pdf_point(*, pdf_value: str, catalog_value: str) -> bool:
             """Keep supplier operating spans when PDF only cites a test-condition magnitude."""
             if field_key != "voltage_range" or not catalog_value or not pdf_value:
