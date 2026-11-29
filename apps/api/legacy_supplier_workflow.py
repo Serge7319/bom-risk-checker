@@ -330,7 +330,7 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         if status == "AVAILABLE":
             label = "Exact MPN and manufacturer match"
         elif status == "PART_NOT_FOUND" and isinstance(provider.get("identity_mismatch"), dict):
-            label = "MPN returned, but manufacturer did not match"
+            label = "Exact MPN found under a different manufacturer"
         elif status == "PART_NOT_FOUND":
             label = "No exact MPN match returned"
         elif status == "NOT_CONFIGURED":
@@ -338,11 +338,31 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         else:
             label = "Supplier unavailable"
         detail = str(provider.get("error") or "").strip()
+        identity_mismatch = provider.get("identity_mismatch")
+        listing_url = ""
+        if isinstance(identity_mismatch, dict):
+            requested_manufacturer = str(
+                identity_mismatch.get("requested_manufacturer") or ""
+            ).strip()
+            supplier_manufacturer = str(
+                identity_mismatch.get("supplier_manufacturer") or ""
+            ).strip()
+            mismatch_mpn = str(
+                identity_mismatch.get("mpn") or mpn
+            ).strip()
+            if requested_manufacturer and supplier_manufacturer:
+                detail = (
+                    f"{mismatch_mpn} is listed by {supplier_manufacturer}; "
+                    f"the BOM specifies {requested_manufacturer}. It was excluded "
+                    "from verified supplier evidence."
+                )
+            listing_url = str(identity_mismatch.get("listing_url") or "").strip()
         supplier_query_details.append({
             "source": source_name,
             "status": status,
             "label": label,
             "detail": detail,
+            "listing_url": listing_url,
         })
     return {
         "MPN": mpn,
