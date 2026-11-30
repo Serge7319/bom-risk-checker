@@ -2331,8 +2331,8 @@ def _is_specific_pdf_field_value(
         # exact orderable package. This occurs in family datasheets that say,
         # for example, "For the MSOP-8 package, two devices can be added...".
         if re.search(
-            r"\\b(?:can|could|may|will|would|should|is|are|was|were|been|be|added|adds|"
-            r"includes?|contains?|supports?|allows?|available|depending)\\b",
+            r"\b(?:can|could|may|will|would|should|is|are|was|were|been|be|added|adds|"
+            r"includes?|contains?|supports?|allows?|available|depending)\b",
             text,
             re.IGNORECASE,
         ):
