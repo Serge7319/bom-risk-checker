@@ -549,6 +549,73 @@ class ComparePartsCoreTests(unittest.TestCase):
         self.assertIn("family datasheet linked from verified exact-MPN product record", row["Evidence"])
         self.assertEqual(row["Assessment"], FINDING_MATERIAL)
 
+    def test_siemens_ertec_asic_codes_use_official_identity_verified_datasheets(self):
+        from src.compare_evidence_search import (
+            PROVIDER_AVAILABLE,
+            _SIEMENS_ERTEC_200P_DATASHEET_URLS,
+            _manufacturer_product_candidates,
+            gather_part_evidence,
+        )
+
+        expected = {
+            "6ES7195-0BH02-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
+            "6ES7195-0BH03-0XA0": "https://support.industry.siemens.com/cs/attachments/109827047/Datasheet_ERTEC200P-3_V1_0.pdf",
+        }
+        for mpn, official_url in expected.items():
+            self.assertEqual(_SIEMENS_ERTEC_200P_DATASHEET_URLS[mpn], official_url)
+            self.assertEqual(
+                _manufacturer_product_candidates(manufacturer="Siemens", mpn=mpn),
+                [("manufacturer_pdf", official_url)],
+            )
+            pdf_doc = {
+                "available": True,
+                "pages": [{
+                    "page": 1,
+                    "text": f"Siemens AG ERTEC 200P Data Sheet {mpn}",
+                }],
+                "final_url": official_url,
+                "source_url": official_url,
+            }
+            with (
+                patch(
+                    "src.compare_evidence_search._fetch_public_https",
+                    return_value=(PROVIDER_AVAILABLE, b"%PDF-1.7 test", official_url),
+                ),
+                patch(
+                    "src.datasheet_comparison._parse_datasheet_pdf",
+                    return_value=pdf_doc,
+                ),
+                patch(
+                    "src.compare_evidence_search._try_digikey_api_exact_mpn",
+                    return_value=(
+                        {
+                            "source": "DigiKey",
+                            "source_type": "authorized_distributor_api_lookup",
+                            "status": "not_configured",
+                            "identity_verified": False,
+                        },
+                        None,
+                    ),
+                ),
+                patch(
+                    "src.compare_evidence_search._aggregator_listing_candidates",
+                    return_value=[],
+                ),
+            ):
+                evidence = gather_part_evidence(
+                    mpn=mpn,
+                    manufacturer="Siemens",
+                    probe_distributor_pages=False,
+                )
+            self.assertTrue(evidence["identity"]["verified"])
+            self.assertEqual(evidence["primary_document"]["source_type"], "manufacturer_pdf")
+            self.assertEqual(evidence["primary_document"]["final_url"], official_url)
+            manufacturer_source = next(
+                source for source in evidence["sources"]
+                if source["source_type"] == "manufacturer_pdf"
+            )
+            self.assertTrue(manufacturer_source["identity_verified"])
+
     def test_atf16v8b_family_datasheet_requires_verified_exact_part_record(self):
         from src.datasheet_comparison import verify_datasheet_identity
 
