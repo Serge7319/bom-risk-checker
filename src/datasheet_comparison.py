@@ -387,6 +387,7 @@ def is_verified_exact_part_record_source(source_type: object) -> bool:
         "manufacturer_product_page",
         "manufacturer_catalog_path",
         "authorized_distributor_api",
+        "authorized_distributor_api_lookup",
         "mouser_product_page",
     } or value.endswith("_authorized_product_page")
 
