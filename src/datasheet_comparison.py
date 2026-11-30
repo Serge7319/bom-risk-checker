@@ -2113,7 +2113,8 @@ def _is_specific_pdf_field_value(
         # A unit appearing later in a label/footnote line does not make that
         # surrounding text a valid measurement. Require the value itself to
         # begin with a number (or a numeric comparator/range sign).
-        if not re.match(r"^(?:[<>≤≥~≈±+\-]\s*)?\d+(?:[.,]\d+)?", text):
+        measured_text = re.sub(r"^(?:dc|ac)\s+(?=\d)", "", text, flags=re.IGNORECASE)
+        if not re.match(r"^(?:[<>≤≥~≈±+\-]\s*)?\d+(?:[.,]\d+)?", measured_text):
             return False
         unit_aliases = {
             "V": r"(?:V|mV|kV)",
@@ -2127,7 +2128,7 @@ def _is_specific_pdf_field_value(
             "s": r"(?:s|ms|us|µs|ns)",
         }
         unit_pattern = unit_aliases.get(unit)
-        if unit_pattern and re.search(rf"\d+(?:\.\d+)?\s*{unit_pattern}\b", text, re.IGNORECASE):
+        if unit_pattern and re.search(rf"\d+(?:[.,]\d+)?\s*{unit_pattern}\b", measured_text, re.IGNORECASE):
             return True
         # Manufacturer/distributor attribute tables often put the unit in the
         # column label (Ohms Value, Resistance Value (Ohm), Watts, Volts) and
@@ -2245,21 +2246,27 @@ def _find_pdf_evidence(
     *,
     require_specific_package: bool = False,
     field_spec: Any = None,
+    allow_rated_value_table_scan: bool = False,
+    orderable_part_number: str = "",
 ) -> tuple[str, str, str]:
     package_matches: dict[str, tuple[str, str, str]] = {}
     generic_package_fallback: tuple[str, str, str] | None = None
     for page in pdf_result.get("pages") or []:
         lines = [" ".join(line.split()) for line in str(page.get("text") or "").splitlines()]
         lines = [line for line in lines if line]
-        for index, compact in enumerate(lines):
-            if not any(
-                re.search(
-                    r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])",
-                    compact,
-                    re.IGNORECASE,
+        rated_value_bounds = _rated_value_section_bounds(lines)
+        page_has_orderable_identity = (
+            allow_rated_value_table_scan
+            and bool(orderable_part_number)
+            and (
+                _pdf_mentions_exact_part({"pages": [page]}, orderable_part_number)
+                or _pdf_mentions_packaged_orderable_variant(
+                    {"pages": [page]}, orderable_part_number
                 )
-                for label in labels
-            ):
+            )
+        )
+        for index, compact in enumerate(lines):
+            if not _pdf_line_matches_label(lines, index, labels):
                 continue
             if field_spec is not None and _pdf_line_is_wrong_rating_context(field_spec, compact):
                 # An absolute-maximum rating row must never be extracted as the
@@ -2294,6 +2301,31 @@ def _find_pdf_evidence(
                 ):
                     value = following
                     excerpt_line = f"{compact} {following}"
+            if (
+                not value
+                and field_spec is not None
+                and page_has_orderable_identity
+                and rated_value_bounds is not None
+                and rated_value_bounds[0] <= index < rated_value_bounds[1]
+                and str(getattr(field_spec, "key", "")) in {
+                    "capacitance", "resistance", "inductance", "tolerance",
+                    "rated_voltage", "temperature_range", "dielectric",
+                    "temperature_coefficient",
+                }
+            ):
+                # Some manufacturer reference sheets put table labels and
+                # values in separate columns that extract several lines apart.
+                # Scan only inside an exact orderable part's Rated Value
+                # section, and accept a nearby token only if it is a complete
+                # value for this field.
+                section_end = rated_value_bounds[1]
+                for following in lines[index + 1:min(section_end, index + 16)]:
+                    if _is_specific_pdf_field_value(
+                        field_spec, following, unit_declared=unit_declared
+                    ):
+                        value = following
+                        excerpt_line = f"{compact} … {following}"
+                        break
             if not value:
                 continue
             if field_spec is not None and str(getattr(field_spec, "key", "")) in {
@@ -2364,6 +2396,72 @@ def _pdf_mentions_exact_part(pdf_result: Mapping[str, Any], part_number: str) ->
     return False
 
 
+def _pdf_line_matches_label(
+    lines: list[str],
+    index: int,
+    labels: tuple[str, ...],
+) -> bool:
+    """Match a field label even when PDF extraction splits it across lines."""
+    for stop in range(index, min(len(lines), index + 4)):
+        joined = " ".join(lines[index:stop + 1])
+        for label in labels:
+            match = re.search(
+                r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])",
+                joined,
+                re.IGNORECASE,
+            )
+            if match and match.start() < len(lines[index]):
+                return True
+    return False
+
+
+def _pdf_mentions_packaged_orderable_variant(
+    pdf_result: Mapping[str, Any],
+    part_number: str,
+) -> bool:
+    """Recognize Murata reference sheets with a package-code placeholder.
+
+    A product reference sheet may print ``BASE_`` in its title and list the
+    orderable packaging code separately. Require both the base code and the
+    requested D/J reel mapping before using its Rated Value table.
+    """
+    key = re.sub(r"[^A-Z0-9]", "", str(part_number or "").upper())
+    if len(key) < 10 or key[-1] not in {"D", "J"}:
+        return False
+    base_key = key[:-1]
+    package_dimension = "180" if key[-1] == "D" else "330"
+    package_code = re.compile(
+        rf"(?m)^\s*{re.escape(key[-1])}\s*\n\s*(?:f|φ|ø)?\s*{package_dimension}\s*mm\b",
+        re.IGNORECASE,
+    )
+    for page in pdf_result.get("pages") or []:
+        text = str(page.get("text") or "")
+        base_and_placeholder = re.search(
+            r"(?<![A-Z0-9])" + re.escape(base_key) + r"(?=[_#])",
+            text,
+            re.IGNORECASE,
+        )
+        if base_and_placeholder and package_code.search(text):
+            return True
+    return False
+
+
+def _rated_value_section_bounds(lines: list[str]) -> tuple[int, int] | None:
+    """Find the start of a numbered ``Rated value`` section in PDF text.
+
+    PDF text extraction can place all section headings before their table
+    contents. The values are therefore scanned locally from each matching
+    field label rather than ending at the next heading in extracted order.
+    """
+    start = next((
+        index for index, line in enumerate(lines)
+        if re.search(r"^\s*\d+\s*\.\s*Rated\s+value\b", line, re.IGNORECASE)
+    ), None)
+    if start is None:
+        return None
+    return start, len(lines)
+
+
 def build_pdf_field_evidence(
     original_pdf: dict,
     candidate_pdf: dict,
@@ -2378,6 +2476,12 @@ def build_pdf_field_evidence(
     rows = []
     original_has_exact_identity = _pdf_mentions_exact_part(original_pdf, original_mpn)
     candidate_has_exact_identity = _pdf_mentions_exact_part(candidate_pdf, candidate_mpn)
+    original_has_orderable_identity = original_has_exact_identity or _pdf_mentions_packaged_orderable_variant(
+        original_pdf, original_mpn
+    )
+    candidate_has_orderable_identity = candidate_has_exact_identity or _pdf_mentions_packaged_orderable_variant(
+        candidate_pdf, candidate_mpn
+    )
     for spec in fields:
         aliases = tuple(alias.casefold() for alias in (spec.pdf_aliases or (spec.label.casefold(),)))
         original_hfe_measurements = (
@@ -2395,12 +2499,16 @@ def build_pdf_field_evidence(
             aliases,
             require_specific_package=spec.key == "package",
             field_spec=spec,
+            allow_rated_value_table_scan=original_has_orderable_identity,
+            orderable_part_number=original_mpn,
         )
         candidate_value, candidate_page, candidate_excerpt = _find_pdf_evidence(
             candidate_pdf,
             aliases,
             require_specific_package=spec.key == "package",
             field_spec=spec,
+            allow_rated_value_table_scan=candidate_has_orderable_identity,
+            orderable_part_number=candidate_mpn,
         )
         if spec.key == "tolerance" and profile.id in PASSIVE_FAMILY_IDS:
             if not original_value:

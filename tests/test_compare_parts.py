@@ -11,6 +11,7 @@ from src.parts_compare import (
     FINDING_COMPATIBLE,
     FINDING_MATERIAL,
     FINDING_NEEDS_DATA,
+    FINDING_NEEDS_VERIFICATION,
     USER_FACING_COMPARE_COLUMNS,
     build_parts_comparison,
     claim_compare_parts_submit,
@@ -504,6 +505,47 @@ class ComparePartsCoreTests(unittest.TestCase):
             all(FINDING_NEEDS_DATA == row["Assessment"] for row in comparison["rows"])
         )
 
+    def test_unresolved_asic_identity_shows_blank_asic_matrix_without_supplier_values(self):
+        unresolved = {
+            "identity_status": "unresolved",
+            "identity_gap": "Could not verify this part as Siemens.",
+            "manufacturer": "",
+            "supplier_data_verified": False,
+        }
+        with patch("src.parts_compare.lookup_part_for_compare", return_value=unresolved):
+            result = run_compare_parts(
+                "6ES7195-0BH02-0XA0",
+                "6ES7195-0BH03-0XA0",
+                manufacturer_a="Siemens",
+                manufacturer_b="Siemens",
+                extract_linked_datasheets=False,
+            )
+
+        comparison = result["comparison"]
+        self.assertEqual(result["status"], "failed")
+        self.assertTrue(result["identity_blocked"])
+        self.assertEqual(comparison["family"], "ASIC / custom IC")
+        self.assertEqual(comparison["finding"], FINDING_NEEDS_VERIFICATION)
+        self.assertGreater(len(comparison["rows"]), 0)
+        self.assertEqual(comparison["counts"]["compatible"], 0)
+        self.assertEqual(comparison["counts"]["needs_data"], len(comparison["rows"]))
+        self.assertIn("Function / implementation", {
+            row["Attribute"] for row in comparison["rows"]
+        })
+        self.assertIn("Pinout / configuration compatibility", {
+            row["Attribute"] for row in comparison["rows"]
+        })
+        self.assertTrue(all(
+            row["Assessment"] == FINDING_NEEDS_VERIFICATION
+            and "Manufacturer identity is unresolved" in row["Evidence"]
+            for row in comparison["rows"]
+        ))
+        self.assertTrue(all(
+            row["Part A"] == "Not stated in retrieved evidence"
+            and row["Part B"] == "Not stated in retrieved evidence"
+            for row in comparison["rows"]
+        ))
+
     def test_run_compare_parts_many_builds_a_third_column_and_retrieves_once(self):
         empty_evidence = {
             "sources": [],
@@ -645,6 +687,11 @@ class ComparePartsCoreTests(unittest.TestCase):
 
 
 class ComparePartsUiWiringTests(unittest.TestCase):
+    def test_next_compare_ui_displays_the_full_family_label(self):
+        root = Path(__file__).resolve().parents[1]
+        page = (root / "apps" / "web" / "src" / "app" / "compare-parts" / "page.tsx").read_text(encoding="utf-8")
+        self.assertIn("result?.family_display_name", page)
+
     def test_authenticated_compare_page_submits_background_job_and_polls_it(self):
         root = Path(__file__).resolve().parents[1]
         page = (root / "src" / "pages" / "compare_parts.py").read_text(encoding="utf-8")

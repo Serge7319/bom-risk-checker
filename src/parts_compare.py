@@ -2114,18 +2114,53 @@ def run_compare_parts(
         warnings = list(comparison.get("review_warnings") or [])
         warnings.append(note)
         comparison["review_warnings"] = warnings
-        # Drop borrowed attribute rows when identity failed closed.
-        comparison["rows"] = []
-        comparison["diagnostic_rows"] = []
-        if isinstance(comparison.get("counts"), dict):
-            comparison["counts"] = {
-                "compatible": 0,
-                "listing_agreement": 0,
-                "material_difference": 0,
-                "needs_data": 0,
-                "conflicting": 0,
-                "breakdown": {"catalog_difference": 0},
-            }
+
+        # When both entered MPN patterns independently identify the same
+        # family, keep a blank family-specific checklist visible. Rebuild it
+        # from the typed identifiers alone so no unresolved supplier values
+        # can leak into the matrix; every field remains unverified until exact
+        # manufacturer evidence is attached.
+        family_a = infer_family_id({"manufacturer_part_number": a})
+        family_b = infer_family_id({"manufacturer_part_number": b})
+        if family_a == family_b and family_a != get_family_profile("General").id:
+            safe_matrix = build_parts_comparison(
+                {"manufacturer_part_number": a},
+                {"manufacturer_part_number": b},
+                part_a_mpn=a,
+                part_b_mpn=b,
+                extract_linked_datasheets=False,
+            )
+            for key in (
+                "family", "family_display_name", "family_mismatch", "finding",
+                "rows", "counts", "count_aliases", "diagnostic_rows",
+                "scoring_mode", "requires_pinout_for_dropin",
+            ):
+                if key in safe_matrix:
+                    comparison[key] = safe_matrix[key]
+            for row in comparison.get("rows") or []:
+                if not isinstance(row, dict):
+                    continue
+                evidence = str(row.get("Evidence") or "").strip()
+                row["Evidence"] = (
+                    f"{evidence} " if evidence else ""
+                ) + (
+                    "Manufacturer identity is unresolved; no supplier attributes "
+                    "were used. Attach the exact manufacturer datasheets to compare this field."
+                )
+        else:
+            # Do not present family fields based on a one-sided or ambiguous
+            # MPN guess, and never reuse rows that came from failed identity.
+            comparison["rows"] = []
+            comparison["diagnostic_rows"] = []
+            if isinstance(comparison.get("counts"), dict):
+                comparison["counts"] = {
+                    "compatible": 0,
+                    "listing_agreement": 0,
+                    "material_difference": 0,
+                    "needs_data": 0,
+                    "conflicting": 0,
+                    "breakdown": {"catalog_difference": 0},
+                }
         comparison["engineering_evidence_summary"] = (
             f"Engineering evidence: incomplete — manufacturer identity unresolved. {note}"
         )

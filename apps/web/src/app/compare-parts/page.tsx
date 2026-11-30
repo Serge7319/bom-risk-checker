@@ -1181,7 +1181,7 @@ function ComparePartsInner() {
                 <div className="cv-eyebrow">Specification comparison</div>
                 <h2 className="cv-card-title">Differences that affect fit</h2>
               <p className="cv-card-subtitle">
-                  {text(result?.family, "Component family")}: the full family-specific matrix is shown below. Missing source data stays unknown; it does not establish drop-in compatibility.
+                  {text(result?.family_display_name, text(result?.family, "Component family"))}: the full family-specific matrix is shown below. Missing source data stays unknown; it does not establish drop-in compatibility.
                 </p>
               </div>
               <div className="cv-compare-counts" aria-label="Comparison attribute counts">
