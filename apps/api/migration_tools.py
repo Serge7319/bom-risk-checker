@@ -941,6 +941,7 @@ def compare_parts_payload(
                 "b": comparison.get("part_b"),
             },
             "evidence_sources": evidence_sources,
+            "datasheet_extraction_coverage": comparison.get("datasheet_extraction_coverage") or {},
             "datasheet_identity": comparison.get("datasheet_identity") or {},
             "review_warnings": comparison.get("review_warnings") or [],
             "comparison": {
@@ -956,6 +957,7 @@ def compare_parts_payload(
                     "engineering_evidence_summary",
                     "engineering_evidence_status",
                     "evidence_sources",
+                    "datasheet_extraction_coverage",
                     "datasheet_identity",
                     "family_mismatch",
                 )
@@ -1060,6 +1062,7 @@ def _comparison_payload_from_engine(
         },
         "evidence_sources": comparison.get("evidence_sources") or {},
         "package_dimension_evidence": comparison.get("package_dimension_evidence") or {},
+        "datasheet_extraction_coverage": comparison.get("datasheet_extraction_coverage") or {},
         "datasheet_identity": comparison.get("datasheet_identity") or {},
         "review_warnings": comparison.get("review_warnings") or [],
         "comparison": {
@@ -1067,7 +1070,7 @@ def _comparison_payload_from_engine(
             for key in (
                 "finding", "family", "family_display_name", "family_mismatch", "counts",
                 "engineering_evidence_summary", "engineering_evidence_status",
-                "datasheet_identity", "evidence_sources", "review_warnings",
+                "datasheet_identity", "evidence_sources", "datasheet_extraction_coverage", "review_warnings",
             )
             if key in comparison
         },

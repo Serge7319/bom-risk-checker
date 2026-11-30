@@ -1522,7 +1522,7 @@ class ComparePartsUiWiringTests(unittest.TestCase):
         self.assertIn("Source label: Mounting style", visible)
         self.assertNotIn("Key", visible_row)
 
-    
+
     def test_parts_comparison_exposes_extraction_coverage_for_each_part(self):
         document = {
             "available": True,

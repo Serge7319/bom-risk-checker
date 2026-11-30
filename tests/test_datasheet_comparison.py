@@ -1253,6 +1253,7 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertIn("no value for this field was extracted", merged[0]["Evidence"].casefold())
         self.assertIn("does not establish that the full document omits it", merged[0]["Evidence"].casefold())
         self.assertNotIn("does not list this field", merged[0]["Evidence"].casefold())
+
     def test_extraction_summary_reports_page_caps_and_unreadable_pages(self):
         summary = datasheet_comparison.datasheet_extraction_summary({
             "available": True,
