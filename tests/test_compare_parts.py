@@ -794,6 +794,134 @@ class ComparePartsCoreTests(unittest.TestCase):
             "authorized_distributor_api",
         )
 
+    def test_microchip_official_atf16v8b_datasheet_supplies_grade_and_conditions(self):
+        from src.compare_evidence_search import _manufacturer_product_candidates
+
+        official_pdf_url = (
+            "https://ww1.microchip.com/downloads/en/DeviceDoc/"
+            "Atmel-0364-PLD-ATF16V8B-8BQ-8BQL-Datasheet.pdf"
+        )
+        mpn_a = "ATF16V8B-15JU"
+        mpn_b = "ATF16V8B-10JU"
+        candidates = _manufacturer_product_candidates(
+            manufacturer="Microchip Technology Inc.",
+            mpn=mpn_a,
+        )
+        self.assertIn(("manufacturer_pdf", official_pdf_url), candidates)
+
+        # These excerpts match pypdf's text extraction from the official PDF.
+        family_pdf = {
+            "available": True,
+            "source_type": "manufacturer_pdf",
+            "source_name": "Microchip ATF16V8B family datasheet",
+            "final_url": official_pdf_url,
+            "pages": [
+                {
+                    "page": 1,
+                    "document": "Microchip ATF16V8B family datasheet",
+                    "text": (
+                        "Atmel-0364K-PLD-ATF16V8B-8BQ-8BQL-Datasheet_072014\\n"
+                        "The Atmel® ATF16V8B(QL) is a high-performance CMOS "
+                        "Electrically-Erasable Programmable Logic Device. All "
+                        "speed ranges are specified over the full 5.0V "
+                        "\\uf0b1 10% range for industrial temperature range."
+                    ),
+                },
+                {
+                    "page": 4,
+                    "document": "Microchip ATF16V8B family datasheet",
+                    "text": (
+                        "3.3 DC and AC Operating Conditions\\n"
+                        "Industrial\\n"
+                        "Operating Temperature (Ambient) -40oC to +85oC\\n"
+                        "VCC Power Supply 5.0V\\uf020\\uf0b1 10%"
+                    ),
+                },
+                {
+                    "page": 6,
+                    "document": "Microchip ATF16V8B family datasheet",
+                    "text": (
+                        "3.5 AC Characteristics\\n"
+                        "Table 3-4. AC Characteristics (1)\\n"
+                        "Symbol Parameter\\n"
+                        "-10 -15\\n"
+                        "UnitsMin Max Min Max\\n"
+                        "tPD\\n"
+                        "Input or Feedback to\\n"
+                        "Non-Registered Output 8 outputs switching 3 10 3 15 ns\\n"
+                        "Note 1. Timing measurement reference is 1.5V. "
+                        "Input AC driving levels are 0.0V 3.0V, unless otherwise specified."
+                    ),
+                },
+            ],
+        }
+
+        def evidence_for(mpn):
+            exact_record = {
+                "available": True,
+                "source_type": "authorized_distributor_api",
+                "source_name": "DigiKey exact product listing",
+                "final_url": (
+                    "https://www.digikey.com/en/products/detail/"
+                    f"microchip-technology/atf16v8b/{mpn}"
+                ),
+                "pages": [
+                    {
+                        "page": "DigiKey product listing",
+                        "document": "DigiKey product listing",
+                        "text": (
+                            "Manufacturer: Microchip Technology Inc.\\n"
+                            f"Model: {mpn}"
+                        ),
+                    }
+                ],
+            }
+            return {
+                "sources": [
+                    {
+                        "source": "Microchip",
+                        "source_type": "manufacturer_pdf",
+                        "status": "available",
+                        "url": official_pdf_url,
+                    }
+                ],
+                "documents": [family_pdf, exact_record],
+                "verified_documents": [exact_record],
+                "primary_document": exact_record,
+            }
+
+        part_a = {
+            "manufacturer_part_number": mpn_a,
+            "manufacturer": "Microchip Technology Inc.",
+            "description": "ATF16V8B electrically erasable programmable logic device",
+            "logic_resources": 8,
+            "package": "20-lead PLCC",
+        }
+        part_b = {**part_a, "manufacturer_part_number": mpn_b}
+        with patch(
+            "src.compare_evidence_search.gather_part_evidence",
+            side_effect=lambda **kwargs: evidence_for(kwargs["mpn"]),
+        ):
+            comparison = build_parts_comparison(
+                part_a,
+                part_b,
+                extract_linked_datasheets=True,
+            )
+
+        self.assertTrue(comparison["datasheet_identity"]["part_a"]["verified"])
+        self.assertTrue(comparison["datasheet_identity"]["part_b"]["verified"])
+        row = next(
+            row for row in comparison["rows"]
+            if row["Attribute"] == "Maximum propagation delay (tPD)"
+        )
+        self.assertIn("Maximum 15 ns", row["Part A"])
+        self.assertIn("Maximum 10 ns", row["Part B"])
+        self.assertIn("8 outputs switching", row["Test condition"])
+        self.assertIn("5.0V ±10%", row["Test condition"])
+        self.assertIn("-40°C to +85°C", row["Test condition"])
+        self.assertIn("timing reference=1.5V", row["Test condition"])
+        self.assertIn("input AC levels=0.0V to 3.0V", row["Test condition"])
+
     def test_compare_parts_fetches_linked_family_pdf_missing_from_gathered_documents(self):
         mpn_a = "ATF16V8B-15JU"
         mpn_b = "ATF16V8B-10JU"
