@@ -569,7 +569,7 @@ _register(FamilyProfile(
 ))
 
 _register(FamilyProfile(
-    id="FPGA / CPLD", display_name="FPGA / CPLD / PAL",
+    id="FPGA / CPLD", display_name="Programmable logic (FPGA / CPLD / PAL / GAL / PLD)",
     markers=("fpga", "cpld", "pal ", "gal ", "pld", "programmable array logic", "artix", "kintex", "virtex", "cyclone", "max ii"),
     scoring_mode="resource_device", requires_pinout_for_dropin=True, architecture_meaningful=True,
     fields=(
@@ -787,6 +787,11 @@ _PROGRAMMABLE_LOGIC_MPN_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SIEMENS_ERTEC_200P_ASIC_MPN_RE = re.compile(
+    r"\b6ES7195-0BH[0-3][0-3]-0XA0\b",
+    re.IGNORECASE,
+)
+
 
 def get_family_profile(family: str | None) -> FamilyProfile:
     name = str(family or "").strip()
@@ -829,6 +834,11 @@ def infer_family_id(part: Mapping) -> str:
     )
     if _PROGRAMMABLE_LOGIC_MPN_RE.search(mpn_text):
         return "FPGA / CPLD"
+    # Siemens ERTEC 200P ASIC order codes are specific enough to identify the
+    # device family even when a distributor has no record. This only selects
+    # the family profile; it does not verify the manufacturer or any values.
+    if _SIEMENS_ERTEC_200P_ASIC_MPN_RE.search(mpn_text):
+        return "ASIC / custom IC"
     for family_id in _INFERENCE_ORDER:
         profile = FAMILY_PROFILES[family_id]
         for marker in profile.markers:

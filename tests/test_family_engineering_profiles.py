@@ -75,9 +75,33 @@ class FamilyProfileRegistryTests(unittest.TestCase):
             {"manufacturer_part_number": "ATF16V8B-10JU"},
         )
         self.assertEqual(comparison["family"], "FPGA / CPLD")
+        self.assertEqual(
+            comparison["family_display_name"],
+            "Programmable logic (FPGA / CPLD / PAL / GAL / PLD)",
+        )
         fields = {row["Attribute"] for row in comparison["rows"]}
         self.assertIn("Logic resources", fields)
         self.assertIn("I/O count", fields)
+
+    def test_siemens_ertec_order_codes_select_the_asic_profile_without_verifying_identity(self):
+        for mpn in (
+            "6ES7195-0BH02-0XA0",
+            "6ES7195-0BH12-0XA0",
+            "6ES7195-0BH03-0XA0",
+            "6ES7195-0BH13-0XA0",
+        ):
+            with self.subTest(mpn=mpn):
+                self.assertEqual(
+                    infer_family_id({"manufacturer_part_number": mpn}),
+                    "ASIC / custom IC",
+                )
+
+        # Similar-looking Siemens order codes outside the ERTEC ASIC pattern
+        # do not receive the ASIC profile.
+        self.assertNotEqual(
+            infer_family_id({"manufacturer_part_number": "6ES7195-3BE00-0YA1"}),
+            "ASIC / custom IC",
+        )
 
     def test_digikey_map_includes_bjt_and_mosfet_keys(self):
         mapping = digikey_parametric_map()

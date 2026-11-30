@@ -198,6 +198,51 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(unit_column_rows["capacitance"]["Original PDF value"], "0.10")
         self.assertEqual(unit_column_rows["tolerance"]["Original PDF value"], "±10%")
 
+    def test_murata_rated_value_table_recovers_split_columns_for_exact_orderable_part(self):
+        pdf = {"pages": [{"page": 1, "document": "Murata Reference Sheet", "text": (
+            "GRM188R71C104KA01_ (0603, X7R:EIA, 0.1uF, DC16V)\n"
+            "_: packaging code\n"
+            "4.Rated value\n"
+            "5.Package\n"
+            "(4)\n"
+            "Rated\n"
+            "Voltage\n"
+            "Packaging Unit\n"
+            "DC 16 V\n"
+            "(6)\n"
+            "Capacitance\n"
+            "Tolerance\n"
+            "0.1 uF\n"
+            "Specifications and Test\n"
+            "Methods\n"
+            "(Operating\n"
+            "Temp. Range)\n"
+            "±10 %\n"
+            "(3) Temperature Characteristics\n"
+            "(Public STD Code):X7R(EIA)\n"
+            "(5) Nominal\n"
+            "Capacitance\n"
+            "D\n"
+            "f180mm Reel\n"
+            "J\n"
+            "f330mm Reel\n"
+            "7.Q or Dissipation Factor\n"
+            "0.125 max (C >= 3.3 µF)\n"
+        )}]}
+
+        rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                pdf, {}, "Capacitor", original_mpn="GRM188R71C104KA01D"
+            )
+        }
+
+        self.assertEqual(rows["capacitance"]["Original PDF value"], "0.1 uF")
+        self.assertEqual(rows["tolerance"]["Original PDF value"], "±10 %")
+        self.assertEqual(rows["rated_voltage"]["Original PDF value"], "DC 16 V")
+        self.assertEqual(rows["dielectric"]["Original PDF value"], "X7R")
+        self.assertEqual(rows["capacitance"]["Original PDF page"], "Murata Reference Sheet p. 1")
+        self.assertNotIn("0.125", rows["capacitance"]["Original PDF value"])
+
     def test_bjt_polarity_and_hfe_do_not_capture_neighboring_text(self):
         pdf = {
             "available": True,
