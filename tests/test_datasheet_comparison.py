@@ -1184,3 +1184,74 @@ class DatasheetComparisonTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_frequency_value_is_bound_to_the_exact_part_row(self):
+        sibling_pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Microchip 24xx256 datasheet",
+                "text": (
+                    "Microchip 24LC256-I/SN\n"
+                    "Maximum Clock Frequency: 24AA256 400 kHz"
+                ),
+            }],
+        }
+        sibling_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                sibling_pdf, {}, "Logic / interface IC",
+                original_mpn="24LC256-I/SN",
+            )
+        }
+        self.assertEqual(sibling_rows["frequency_mhz"]["Original PDF value"], "Not found")
+        self.assertEqual(sibling_rows["frequency_mhz"]["Status"], "Needs data")
+
+        exact_family_row_pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Microchip 24xx256 datasheet",
+                "text": (
+                    "Microchip 24LC256-I/SN\n"
+                    "Maximum Clock Frequency: 24LC256 400 kHz"
+                ),
+            }],
+        }
+        exact_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                exact_family_row_pdf, {}, "Logic / interface IC",
+                original_mpn="24LC256-I/SN",
+            )
+        }
+        self.assertEqual(exact_rows["frequency_mhz"]["Original PDF value"], "400 kHz")
+
+    def test_unextracted_field_is_not_reported_as_absent_from_the_full_datasheet(self):
+        row = {
+            "Attribute": "Key performance limit",
+            "Key": "frequency_mhz",
+            "Original": "400 kHz",
+            "Candidate": "",
+            "Status": "Needs data",
+        }
+        pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Microchip 24LC256-I/SN datasheet",
+                "text": "Microchip 24LC256-I/SN",
+            }],
+        }
+        merged, identity, _warnings = datasheet_comparison.merge_verified_datasheet_rows(
+            [row],
+            family="Logic / interface IC",
+            document_a=pdf,
+            document_b=None,
+            manufacturer_a="Microchip",
+            mpn_a="24LC256-I/SN",
+        )
+
+        self.assertTrue(identity["part_a"]["verified"])
+        self.assertIn("no value for this field was extracted", merged[0]["Evidence"].casefold())
+        self.assertIn("does not establish that the full document omits it", merged[0]["Evidence"].casefold())
+        self.assertNotIn("does not list this field", merged[0]["Evidence"].casefold())
+
