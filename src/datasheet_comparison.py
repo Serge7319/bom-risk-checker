@@ -380,6 +380,58 @@ def cited_compare_value(value: object) -> str:
     return text
 
 
+def atf16v8b_family_identity_binding(
+    document: Mapping[str, Any] | None,
+    *,
+    manufacturer: str,
+    mpn: str,
+) -> dict[str, str] | None:
+    """Describe the verified exact-order-code link to an ATF16V8B family PDF.
+
+    Microchip's exact product page links to a family datasheet that names the
+    ATF16V8B device family but not every orderable package/speed-code suffix.
+    The caller must separately prove that this exact datasheet URL is linked
+    from an identity-verified exact-MPN record before attaching this binding.
+    """
+    order = re.fullmatch(
+        r"\s*(?P<family>ATF16V8B(?:QL)?)-(?P<grade>\d{2})[A-Z]{2}(?:/\d+)?\s*",
+        str(mpn or ""),
+        re.IGNORECASE,
+    )
+    if not order:
+        return None
+    pages = (document or {}).get("pages") or []
+    text = " ".join(
+        str(page.get("text") or "")
+        for page in pages
+        if isinstance(page, Mapping)
+    )
+    family = order.group("family")
+    if not re.search(r"(?<![A-Za-z0-9])" + re.escape(family) + r"(?![A-Za-z0-9])", text, re.IGNORECASE):
+        return None
+    normalized_manufacturer = re.sub(r"[^a-z0-9]+", "", str(manufacturer or "").casefold())
+    if normalized_manufacturer in {"microchip", "microchiptechnology"}:
+        manufacturer_matches = bool(re.search(r"\b(?:Atmel|Microchip)\b", text, re.IGNORECASE))
+    else:
+        manufacturer_matches = bool(
+            manufacturer
+            and re.search(
+                r"(?<![A-Za-z0-9])" + re.escape(str(manufacturer).strip()) + r"(?![A-Za-z0-9])",
+                text,
+                re.IGNORECASE,
+            )
+        )
+    if not manufacturer_matches:
+        return None
+    return {
+        "method": "linked_exact_part_to_family_datasheet",
+        "manufacturer": str(manufacturer or "").strip(),
+        "mpn": str(mpn or "").strip(),
+        "family_code": family,
+        "speed_grade": order.group("grade"),
+    }
+
+
 def verify_datasheet_identity(
     document: Mapping[str, Any] | None,
     *,
@@ -408,6 +460,37 @@ def verify_datasheet_identity(
             "manufacturer_verified": False,
             "reason": str(data.get("reason") or "The datasheet has no extractable text. OCR is not supported."),
         }
+    binding = data.get("identity_binding")
+    if (
+        isinstance(binding, Mapping)
+        and binding.get("method") == "linked_exact_part_to_family_datasheet"
+        and str(binding.get("manufacturer") or "").casefold() == manufacturer_text.casefold()
+        and str(binding.get("mpn") or "").casefold() == mpn_text.casefold()
+        and bool(binding.get("exact_part_source_verified"))
+    ):
+        family_binding = atf16v8b_family_identity_binding(
+            data, manufacturer=manufacturer_text, mpn=mpn_text
+        )
+        if (
+            family_binding
+            and str(binding.get("linked_url") or "").split("#", 1)[0].casefold()
+            == str(data.get("final_url") or data.get("source_url") or "").split("#", 1)[0].casefold()
+            and str(binding.get("family_code") or "").casefold()
+            == family_binding["family_code"].casefold()
+            and str(binding.get("speed_grade") or "") == family_binding["speed_grade"]
+        ):
+            return {
+                "attached": True,
+                "verified": True,
+                "mpn_verified": True,
+                "manufacturer_verified": True,
+                "reason": (
+                    f"A verified exact-part record for {mpn_text} links to this "
+                    f"{manufacturer_text} {family_binding['family_code']} family datasheet; "
+                    f"the order code selects the -{family_binding['speed_grade']} timing grade."
+                ),
+                "identity_method": family_binding["method"],
+            }
     mpn_verified = bool(mpn_text) and _pdf_mentions_exact_part(data, mpn_text)
     manufacturer_verified = True
     if manufacturer_text:
@@ -2482,6 +2565,11 @@ def _find_atf16v8b_max_propagation_delay(
         return "", "", ""
     grade = order.group("grade")
 
+    all_document_text = " ".join(
+        str(page.get("text") or "")
+        for page in pdf_result.get("pages") or []
+        if isinstance(page, Mapping)
+    )
     for page in pdf_result.get("pages") or []:
         if not isinstance(page, Mapping):
             continue
@@ -2552,23 +2640,25 @@ def _find_atf16v8b_max_propagation_delay(
                 continue
 
             conditions = ["8 outputs switching"]
-            if re.search(r"5(?:\.0)?\s*V\s*±\s*10\s*%", page_text, re.IGNORECASE):
+            if re.search(r"5(?:\.0)?\s*V\s*±\s*10\s*%", all_document_text, re.IGNORECASE):
                 conditions.append("VCC=5.0V ±10%")
             if re.search(
                 r"\bIndustrial\b.{0,100}-\s*40\s*(?:o|°)?\s*C.{0,40}\+\s*85\s*(?:o|°)?\s*C",
-                page_text,
+                all_document_text,
                 re.IGNORECASE,
             ):
                 conditions.append("industrial TA=-40°C to +85°C")
-            if re.search(r"timing measurement reference.{0,30}1\.5\s*V", page_text, re.IGNORECASE):
+            if re.search(r"timing measurement reference.{0,30}1\.5\s*V", all_document_text, re.IGNORECASE):
                 conditions.append("timing reference=1.5V")
-            if re.search(r"input AC driving levels.{0,50}0\.0\s*V.{0,30}3\.0\s*V", page_text, re.IGNORECASE):
+            if re.search(r"input AC driving levels.{0,50}0\.0\s*V.{0,30}3\.0\s*V", all_document_text, re.IGNORECASE):
                 conditions.append("input AC levels=0.0V to 3.0V")
 
             condition = ", ".join(conditions)
             value = f"Maximum {selected_max} ns @ {condition}"
             citation = f"{page.get('document')} p. {page.get('page', '?')}" if page.get("document") else f"p. {page.get('page', '?')}"
             excerpt = f"tPD, input or feedback to non-registered output, {output_condition.group(0)}; -{grade} max {selected_max} ns; {condition}"
+            if isinstance(pdf_result.get("identity_binding"), Mapping):
+                excerpt += "; family datasheet linked from verified exact-MPN product record"
             return value, citation, excerpt[:280]
     return "", "", ""
 
