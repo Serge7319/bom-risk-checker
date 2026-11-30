@@ -456,10 +456,10 @@ class ComparePartsCoreTests(unittest.TestCase):
         def evidence_for(mpn, max_ns):
             product_page = {
                 "available": True,
-                "source_type": "manufacturer_product_page",
-                "source_name": "Microchip product page",
-                "final_url": f"https://microchip.example/products/{mpn}",
-                "source_url": f"https://microchip.example/products/{mpn}",
+                "source_type": "mouser_product_page",
+                "source_name": "Mouser exact product page",
+                "final_url": f"https://www.mouser.com/ProductDetail/Microchip-Technology/{mpn}",
+                "source_url": f"https://www.mouser.com/ProductDetail/Microchip-Technology/{mpn}",
                 "pages": [{"page": 1, "text": f"Microchip Technology {mpn}\nProduct overview"}],
             }
             datasheet_pdf = {
