@@ -380,6 +380,16 @@ def cited_compare_value(value: object) -> str:
     return text
 
 
+def is_verified_exact_part_record_source(source_type: object) -> bool:
+    """Return whether a source type can identify an exact catalog part record."""
+    value = str(source_type or "").strip().casefold()
+    return value in {
+        "manufacturer_product_page",
+        "manufacturer_catalog_path",
+        "authorized_distributor_api",
+    } or value.endswith("_authorized_product_page")
+
+
 def atf16v8b_family_identity_binding(
     document: Mapping[str, Any] | None,
     *,
@@ -467,6 +477,8 @@ def verify_datasheet_identity(
         and str(binding.get("manufacturer") or "").casefold() == manufacturer_text.casefold()
         and str(binding.get("mpn") or "").casefold() == mpn_text.casefold()
         and bool(binding.get("exact_part_source_verified"))
+        and is_verified_exact_part_record_source(binding.get("exact_part_source_type"))
+        and bool(str(binding.get("exact_part_source_url") or "").strip())
     ):
         family_binding = atf16v8b_family_identity_binding(
             data, manufacturer=manufacturer_text, mpn=mpn_text
