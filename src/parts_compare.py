@@ -1272,6 +1272,7 @@ def _comparison_document(
                 and source.get("source_type") == "manufacturer_or_supplier_datasheet"
                 and source.get("status") == "available"
             )
+            linked_pdf_document_found = False
             for document in evidence.get("documents") or []:
                 if not isinstance(document, Mapping) or str(document.get("source_type") or "") not in {
                     "manufacturer_pdf", "datasheet_pdf"
@@ -1282,6 +1283,7 @@ def _comparison_document(
                 )
                 if not document_url or document_url not in linked_urls:
                     continue
+                linked_pdf_document_found = True
                 family_binding = atf16v8b_family_identity_binding(
                     document,
                     manufacturer=manufacturer,
@@ -1305,6 +1307,71 @@ def _comparison_document(
                     ),
                 }
                 break
+
+            # Some supplier records expose a linked PDF URL but the evidence
+            # gatherer returns only the exact product record in documents.
+            # Fetch that linked URL so the comparison can parse the source.
+            if linked_family_pdf is None and not linked_pdf_document_found and linked_urls:
+                from src.datasheet_comparison import extract_datasheet_text
+
+                exact_part_record = verified_exact_part_records[0]
+                linked_url_candidates = []
+                if linked_datasheet_url:
+                    linked_url_candidates.append(linked_datasheet_url)
+                linked_url_candidates.extend(
+                    str(source.get("url") or "").strip()
+                    for source in sources
+                    if isinstance(source, Mapping)
+                    and source.get("source_type") == "manufacturer_or_supplier_datasheet"
+                    and source.get("status") == "available"
+                    and source.get("url")
+                )
+                seen_linked_urls: set[str] = set()
+                for linked_url in linked_url_candidates:
+                    linked_key = _comparison_source_url_key(linked_url)
+                    if not linked_key or linked_key not in linked_urls or linked_key in seen_linked_urls:
+                        continue
+                    seen_linked_urls.add(linked_key)
+                    try:
+                        document = extract_datasheet_text(linked_url)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if not isinstance(document, Mapping) or not document.get("available") or not document.get("pages"):
+                        continue
+                    linked_document = dict(document)
+                    linked_document.setdefault("source_name", "Linked manufacturer datasheet")
+                    linked_document["source_type"] = "datasheet_pdf"
+                    linked_document.setdefault("source_url", linked_url)
+                    linked_document.setdefault("final_url", linked_url)
+                    if verify_datasheet_identity(
+                        linked_document, manufacturer=manufacturer, mpn=requested_mpn
+                    ).get("verified"):
+                        linked_family_pdf = linked_document
+                        break
+                    family_binding = atf16v8b_family_identity_binding(
+                        linked_document,
+                        manufacturer=manufacturer,
+                        mpn=requested_mpn,
+                    )
+                    if not family_binding:
+                        continue
+                    linked_family_pdf = linked_document
+                    linked_family_pdf["identity_binding"] = {
+                        **family_binding,
+                        "exact_part_source_verified": True,
+                        "exact_part_source_type": str(exact_part_record.get("source_type") or ""),
+                        "exact_part_source_url": str(
+                            exact_part_record.get("final_url")
+                            or exact_part_record.get("source_url")
+                            or ""
+                        ),
+                        "linked_url": str(
+                            linked_document.get("final_url")
+                            or linked_document.get("source_url")
+                            or linked_url
+                        ),
+                    }
+                    break
         chosen = dict(verified_pdfs[0] if verified_pdfs else linked_family_pdf or verified[0])
         chosen["evidence_sources"] = sources
         chosen["evidence_search"] = {
