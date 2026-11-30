@@ -1255,9 +1255,16 @@ def _comparison_document(
             not verified_pdfs
             and verified_exact_part_records
             and requested_mpn
-            and linked_datasheet_url
         ):
-            linked_urls = {_comparison_source_url_key(linked_datasheet_url)}
+            # A part record may not carry its own datasheet_url even when the
+            # evidence search found a family PDF linked from that exact product
+            # record. Consider only available linked-datasheet source rows from
+            # this exact MPN/manufacturer evidence search.
+            linked_urls = (
+                {_comparison_source_url_key(linked_datasheet_url)}
+                if linked_datasheet_url
+                else set()
+            )
             linked_urls.update(
                 _comparison_source_url_key(source.get("url"))
                 for source in sources
