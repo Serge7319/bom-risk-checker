@@ -1226,7 +1226,19 @@ def _comparison_document(
         sources = list(explicit_doc.get("evidence_sources") or []) + sources
     verified = list(evidence.get("verified_documents") or [])
     if verified:
-        chosen = dict(verified[0])
+        # Exact manufacturer product pages may be preferred for identity and
+        # lifecycle metadata, but they often omit engineering limits present in
+        # the linked datasheet PDF. Compare Parts needs the exact verified PDF
+        # for page-cited field extraction when one is available.
+        verified_pdfs = [
+            document
+            for document in verified
+            if str(document.get("source_type") or "") in {
+                "manufacturer_pdf", "datasheet_pdf", "uploaded_datasheet"
+            }
+            and bool(document.get("pages"))
+        ]
+        chosen = dict(verified_pdfs[0] if verified_pdfs else verified[0])
         chosen["evidence_sources"] = sources
         chosen["evidence_search"] = {
             "verified_document_count": len(verified),
