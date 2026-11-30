@@ -45,6 +45,18 @@ _DIGIKEY_INDEXED_LISTING_LEADS: dict[tuple[str, str], str] = {
     ("ohmite", "RES10K"): "https://www.digikey.com/en/products/detail/ohmite/RES10K/258353",
 }
 
+# Siemens ERTEC 200P order codes linked to the official step-specific datasheets.
+# The PDF text must still independently name Siemens and the exact order code.
+_SIEMENS_ERTEC_200P_DATASHEET_URLS: dict[str, str] = {
+    "6ES7195-0BH02-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
+    "6ES7195-0BH12-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
+    "6ES7195-0BH22-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
+    "6ES7195-0BH32-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
+    "6ES7195-0BH03-0XA0": "https://support.industry.siemens.com/cs/attachments/109827047/Datasheet_ERTEC200P-3_V1_0.pdf",
+    "6ES7195-0BH13-0XA0": "https://support.industry.siemens.com/cs/attachments/109827047/Datasheet_ERTEC200P-3_V1_0.pdf",
+    "6ES7195-0BH33-0XA0": "https://support.industry.siemens.com/cs/attachments/109827047/Datasheet_ERTEC200P-3_V1_0.pdf",
+}
+
 # Ohmite-authorized distributor product pages for exact-MPN probes. A URL slug
 # alone is never identity proof; retrieved extractable text must name Ohmite and
 # the exact MPN before any attribute values are taken. HTTP 403 bodies and
@@ -485,6 +497,12 @@ def _manufacturer_product_candidates(
         candidates.append(
             ("manufacturer_catalog_path", f"https://www.ohmite.com/catalog/rheostats/{code}")
         )
+    if maker == "siemens":
+        official_ertec_pdf = _SIEMENS_ERTEC_200P_DATASHEET_URLS.get(
+            str(mpn or "").strip().upper()
+        )
+        if official_ertec_pdf:
+            candidates.append(("manufacturer_pdf", official_ertec_pdf))
     # Deduplicate while preserving order.
     seen: set[str] = set()
     unique: list[tuple[str, str]] = []
