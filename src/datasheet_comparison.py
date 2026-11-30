@@ -1739,6 +1739,66 @@ def _expected_package_family(expected_package: str) -> str:
     return matches[0] if len(matches) == 1 else ""
 
 
+_PACKAGE_DIMENSION_SYMBOL_RE = re.compile(
+    r"^(D2\s*/\s*E2|A1|A2|D1|E1|B1|[A-Z])\s*(?:[:=]\s*|\s+)(.*)$",
+    re.IGNORECASE,
+)
+_PACKAGE_DIMENSION_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?|[–—-]")
+
+
+def _extract_package_dimension_table(
+    page_text: str,
+    *,
+    expected_family: str,
+    page_package_families: set[str],
+) -> str:
+    """Read a unit-declared package dimension table without borrowing other variants."""
+    if not expected_family:
+        return ""
+    lines = [" ".join(str(line).split()) for line in str(page_text or "").splitlines()]
+    for index, line in enumerate(lines):
+        if not re.search(r"\b(?:common|package)\s+dimensions?\b", line, re.IGNORECASE):
+            continue
+        header_context = " ".join(lines[max(0, index - 5):index + 4])
+        context_families = _package_families_in_text(header_context)
+        if len(page_package_families) > 1 and context_families != {expected_family}:
+            continue
+        header = " ".join(lines[index:index + 4])
+        unit_match = re.search(
+            r"\b(?:unit\s+of\s+measure|dimensions?\s+in)\s*[:=]?\s*"
+            r"(mm|millimeters?|millimetres?|cm|inches|inch|in|mils?|µm|um)\b",
+            header,
+            re.IGNORECASE,
+        )
+        if not unit_match:
+            continue
+        unit = unit_match.group(1)
+        rows: list[str] = []
+        for raw_line in lines[index + 1:index + 45]:
+            if re.match(r"^(?:notes?\b|title\b|drawing\s+no\.?\b|rev\.?\b)", raw_line, re.IGNORECASE):
+                break
+            clean_line = re.sub(r"</?\w+[^>]*>|[|]", " ", raw_line)
+            clean_line = " ".join(clean_line.split())
+            row_match = _PACKAGE_DIMENSION_SYMBOL_RE.match(clean_line)
+            if not row_match:
+                continue
+            symbol = re.sub(r"\s+", "", row_match.group(1)).upper()
+            values = row_match.group(2).strip()
+            number_matches = list(_PACKAGE_DIMENSION_NUMBER_RE.finditer(values))
+            if not number_matches:
+                continue
+            if len(number_matches) > 3:
+                # A fourth numeric cell is commonly the table's note number,
+                # not another physical measurement.
+                values = values[:number_matches[2].end()].strip()
+            rows.append(f"{symbol} {values} {unit}")
+            if len(rows) >= 12:
+                break
+        if rows:
+            return f"Package outline table ({unit}): " + "; ".join(rows)
+    return ""
+
+
 def extract_datasheet_dimension_evidence(
     pdf_result: Mapping[str, Any] | None,
     *,
@@ -1785,6 +1845,20 @@ def extract_datasheet_dimension_evidence(
         lines = [" ".join(str(line).split()) for line in page_text.splitlines()]
         lines = [line for line in lines if line]
         seen: set[str] = set()
+        table_excerpt = _extract_package_dimension_table(
+            page_text,
+            expected_family=expected_family,
+            page_package_families=page_package_families,
+        )
+        if table_excerpt:
+            output.append({
+                "document": str(page.get("document") or document.get("document") or "Manufacturer datasheet").strip(),
+                "page": page.get("page", "?"),
+                "excerpt": table_excerpt[:420],
+                "source_url": str(page.get("source_url") or source_url).strip(),
+                "retrieved_at": str(page.get("retrieved_at") or default_retrieved_at).strip(),
+            })
+            seen.add(table_excerpt.casefold())
         for index, line in enumerate(lines):
             if not _DATASHEET_DIMENSION_TOPIC_RE.search(line):
                 continue
