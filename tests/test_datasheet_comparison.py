@@ -723,6 +723,38 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertTrue(all("10.033 mm" in item["excerpt"] for item in excerpts))
         self.assertTrue(all("4.4 mm" not in item["excerpt"] for item in excerpts))
 
+    def test_dimension_evidence_drops_wrong_package_excerpt_from_mixed_family_page(self):
+        pdf = {
+            "pages": [
+                {
+                    "page": 20,
+                    "text": (
+                        "Ordering code ATF16V8B-15JU package 20J\n"
+                        "Package type 20X 20-lead, 4.4mm wide, "
+                        "Plastic Thin Shrink Small Outline (TSSOP)\n"
+                    ),
+                },
+                {
+                    "page": 23,
+                    "text": (
+                        "20J — 20-lead Plastic J-leaded Chip Carrier (PLCC)\n"
+                        "Package outline dimensions\n"
+                        "Body width 10.033 mm\n"
+                        "Lead pitch 1.270 mm"
+                    ),
+                },
+            ]
+        }
+
+        excerpts = extract_datasheet_dimension_evidence(
+            pdf, expected_package="20-LCC (J-Lead)"
+        )
+
+        self.assertTrue(excerpts)
+        self.assertTrue(all(item["page"] == 23 for item in excerpts))
+        self.assertTrue(all("TSSOP" not in item["excerpt"] for item in excerpts))
+        self.assertTrue(any("10.033 mm" in item["excerpt"] for item in excerpts))
+
     def test_dimension_evidence_deduplicates_repeated_geometry_lines(self):
         excerpts = extract_datasheet_dimension_evidence(
             {
