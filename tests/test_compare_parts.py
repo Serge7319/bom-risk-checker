@@ -558,8 +558,8 @@ class ComparePartsCoreTests(unittest.TestCase):
         )
 
         expected = {
-            "6ES7195-0BH02-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
-            "6ES7195-0BH03-0XA0": "https://support.industry.siemens.com/cs/attachments/109827047/Datasheet_ERTEC200P-3_V1_0.pdf",
+            "6ES7195-0BH02-0XA0": "https://cache.industry.siemens.com/dl/files/249/109782249/att_1033708/v1/DataSheet_ERTEC200P-2_V1_0.pdf",
+            "6ES7195-0BH03-0XA0": "https://cache.industry.siemens.com/dl/files/047/109827047/att_1164660/v1/Datasheet_ERTEC200P-3_V1_0.pdf",
         }
         for mpn, official_url in expected.items():
             self.assertEqual(_SIEMENS_ERTEC_200P_DATASHEET_URLS[mpn], official_url)
@@ -615,6 +615,85 @@ class ComparePartsCoreTests(unittest.TestCase):
                 if source["source_type"] == "manufacturer_pdf"
             )
             self.assertTrue(manufacturer_source["identity_verified"])
+
+    def test_unresolved_supplier_lookup_can_use_exact_manufacturer_asic_datasheets(self):
+        urls = {
+            "6ES7195-0BH02-0XA0": "https://cache.industry.siemens.com/dl/files/249/109782249/att_1033708/v1/DataSheet_ERTEC200P-2_V1_0.pdf",
+            "6ES7195-0BH03-0XA0": "https://cache.industry.siemens.com/dl/files/047/109827047/att_1164660/v1/Datasheet_ERTEC200P-3_V1_0.pdf",
+        }
+        lookup_record = {
+            "identity_status": "unresolved",
+            "identity_verified": False,
+            "identity_gap": "Could not verify the supplier record as Siemens.",
+            "manufacturer": "",
+            "description": "Unverified supplier description",
+            "package": "Unverified package",
+            "voltage_range": "Unverified voltage",
+            "supplier_data_verified": False,
+        }
+        evidence_queries = []
+
+        def evidence_for(**kwargs):
+            evidence_queries.append(kwargs)
+            mpn = kwargs["mpn"]
+            step = "2" if mpn.endswith("BH02-0XA0") else "3"
+            pdf = {
+                "available": True,
+                "source_type": "manufacturer_pdf",
+                "source_name": "Siemens official datasheet",
+                "final_url": urls[mpn],
+                "pages": [{
+                    "page": 1,
+                    "text": (
+                        f"Siemens AG {mpn}\\n"
+                        "Application-Specific Integrated Circuit\\n"
+                        f"ASIC function: PROFINET IO ERTEC 200P-{step}"
+                    ),
+                }],
+            }
+            return {
+                "sources": [{
+                    "source": "Siemens",
+                    "source_type": "manufacturer_pdf",
+                    "status": "available",
+                    "identity_verified": True,
+                    "url": urls[mpn],
+                }],
+                "documents": [pdf],
+                "verified_documents": [pdf],
+                "primary_document": pdf,
+            }
+
+        with (
+            patch("src.parts_compare.lookup_part_for_compare", return_value=lookup_record),
+            patch("src.compare_evidence_search.gather_part_evidence", side_effect=evidence_for),
+        ):
+            result = run_compare_parts(
+                "6ES7195-0BH02-0XA0",
+                "6ES7195-0BH03-0XA0",
+                manufacturer_a="Siemens",
+                manufacturer_b="Siemens",
+            )
+
+        comparison = result["comparison"]
+        self.assertEqual(result["status"], "completed")
+        self.assertFalse(result["identity_blocked"])
+        self.assertEqual(comparison["family"], "ASIC / custom IC")
+        self.assertTrue(comparison["datasheet_identity"]["part_a"]["verified"])
+        self.assertTrue(comparison["datasheet_identity"]["part_b"]["verified"])
+        function_row = next(
+            row for row in comparison["rows"]
+            if row["Attribute"] == "Function / implementation"
+        )
+        self.assertIn("PROFINET IO ERTEC 200P-2", function_row["Part A"])
+        self.assertIn("PROFINET IO ERTEC 200P-3", function_row["Part B"])
+        self.assertTrue(all(query["manufacturer"] == "Siemens" for query in evidence_queries))
+        self.assertTrue(all(not query["datasheet_url"] for query in evidence_queries))
+        self.assertTrue(all(
+            "package" not in query["supplier_record"]
+            and "voltage_range" not in query["supplier_record"]
+            for query in evidence_queries
+        ))
 
     def test_digikey_api_lookup_binds_linked_atf16v8b_family_datasheet(self):
         from src.parts_compare import _comparison_document
