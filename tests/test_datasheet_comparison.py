@@ -692,6 +692,37 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(excerpts[0]["source_url"], "https://manufacturer.example/datasheet.pdf")
         self.assertEqual(excerpts[0]["retrieved_at"], "2026-11-20T12:00:00Z")
 
+    def test_dimension_evidence_only_shows_expected_package_drawings(self):
+        pdf = {
+            "pages": [
+                {
+                    "page": 22,
+                    "text": (
+                        "20X — 20-lead TSSOP\\n"
+                        "Package outline dimensions\\n"
+                        "Body width 4.4 mm\\nLead pitch 0.65 mm"
+                    ),
+                },
+                {
+                    "page": 24,
+                    "text": (
+                        "20J — 20-lead Plastic J-leaded Chip Carrier (PLCC)\\n"
+                        "Package outline dimensions\\n"
+                        "Body width 10.033 mm\\nLead pitch 1.270 mm"
+                    ),
+                },
+            ]
+        }
+
+        excerpts = extract_datasheet_dimension_evidence(
+            pdf, expected_package="20-LCC (J-Lead)"
+        )
+
+        self.assertTrue(excerpts)
+        self.assertTrue(all(item["page"] == 24 for item in excerpts))
+        self.assertTrue(all("10.033 mm" in item["excerpt"] for item in excerpts))
+        self.assertTrue(all("4.4 mm" not in item["excerpt"] for item in excerpts))
+
     def test_dimension_evidence_deduplicates_repeated_geometry_lines(self):
         excerpts = extract_datasheet_dimension_evidence(
             {

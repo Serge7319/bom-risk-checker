@@ -1696,7 +1696,36 @@ _DATASHEET_DIMENSION_VALUE_RE = re.compile(
 )
 
 
-def extract_datasheet_dimension_evidence(pdf_result: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+_PACKAGE_DRAWING_FAMILY_MARKERS = (
+    ("plcc", re.compile(r"\b(?:plcc|j\s*[- ]?\s*lead(?:ed)?|20\s*j)\b", re.IGNORECASE)),
+    ("tssop", re.compile(r"\b(?:tssop|20\s*x)\b", re.IGNORECASE)),
+    ("soic", re.compile(r"\b(?:soic|20\s*s2)\b", re.IGNORECASE)),
+    ("pdip", re.compile(r"\b(?:pdip|dip|20\s*p3)\b", re.IGNORECASE)),
+    ("lqfp", re.compile(r"\blqfp\b", re.IGNORECASE)),
+    ("tqfp", re.compile(r"\btqfp\b", re.IGNORECASE)),
+    ("qfn", re.compile(r"\bqfn\b", re.IGNORECASE)),
+    ("dfn", re.compile(r"\bdfn\b", re.IGNORECASE)),
+    ("bga", re.compile(r"\bbga\b", re.IGNORECASE)),
+    ("qfp", re.compile(r"\bqfp\b", re.IGNORECASE)),
+)
+
+
+def _package_page_matches_expected(page_text: str, expected_package: str) -> bool:
+    """Keep family-datasheet dimensions tied to the package on the exact part record."""
+    expected = " ".join(str(expected_package or "").split())
+    if not expected:
+        return True
+    for _family, marker in _PACKAGE_DRAWING_FAMILY_MARKERS:
+        if marker.search(expected):
+            return bool(marker.search(str(page_text or "")))
+    return True
+
+
+def extract_datasheet_dimension_evidence(
+    pdf_result: Mapping[str, Any] | None,
+    *,
+    expected_package: str = "",
+) -> list[dict[str, Any]]:
     """Return page-cited text around package and mechanical-dimension labels.
 
     This intentionally does not infer a footprint match from snippets. Many
@@ -1730,7 +1759,10 @@ def extract_datasheet_dimension_evidence(pdf_result: Mapping[str, Any] | None) -
     for page in document.get("pages") or []:
         if not isinstance(page, Mapping):
             continue
-        lines = [" ".join(str(line).split()) for line in str(page.get("text") or "").splitlines()]
+        page_text = str(page.get("text") or "")
+        if not _package_page_matches_expected(page_text, expected_package):
+            continue
+        lines = [" ".join(str(line).split()) for line in page_text.splitlines()]
         lines = [line for line in lines if line]
         seen: set[str] = set()
         for index, line in enumerate(lines):
