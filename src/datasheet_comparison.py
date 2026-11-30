@@ -2462,6 +2462,117 @@ def _rated_value_section_bounds(lines: list[str]) -> tuple[int, int] | None:
     return start, len(lines)
 
 
+def _find_atf16v8b_max_propagation_delay(
+    pdf_result: Mapping[str, Any],
+    part_number: str,
+) -> tuple[str, str, str]:
+    """Select the exact ATF16V8B speed-grade tPD limit and its shared conditions.
+
+    The family datasheet has separate -10 and -15 columns. Reading the first
+    number near ``tPD`` would silently give the wrong limit to one of the two
+    orderable parts, so this parser requires the speed grade encoded in the
+    entered MPN and the table's ``8 outputs switching`` test row.
+    """
+    order = re.fullmatch(
+        r"\s*ATF16V8B(?:QL)?-(?P<grade>\d{2})[A-Z]{2}(?:/\d+)?\s*",
+        str(part_number or ""),
+        re.IGNORECASE,
+    )
+    if not order:
+        return "", "", ""
+    grade = order.group("grade")
+
+    for page in pdf_result.get("pages") or []:
+        if not isinstance(page, Mapping):
+            continue
+        raw_text = str(page.get("text") or "")
+        lines = [" ".join(line.split()) for line in raw_text.splitlines()]
+        lines = [line for line in lines if line]
+        page_text = " ".join(lines)
+        for index, line in enumerate(lines):
+            if not re.search(
+                r"\b(?:t\s*P\s*D|maximum\s+pin[- ]to[- ]pin\s+delay|"
+                r"(?:max(?:imum)?\s+)?propagation\s+delay)\b",
+                line,
+                re.IGNORECASE,
+            ):
+                continue
+
+            row_lines = [line]
+            for following in lines[index + 1:index + 12]:
+                if re.search(
+                    r"\bt\s*(?:CF|CO|S|H|P|W|EA|ER|PZX|PXZ)\b|"
+                    r"timing measurement reference|input AC driving levels|\bNote\s+\d",
+                    following,
+                    re.IGNORECASE,
+                ):
+                    break
+                row_lines.append(following)
+            row_text = " ".join(row_lines)
+            output_condition = re.search(r"\b8\s+outputs?\s+switching\b", row_text, re.IGNORECASE)
+            if not output_condition:
+                continue
+
+            selected_max = ""
+            grade_marker = re.search(
+                rf"(?<![A-Za-z0-9])[-–]\s*{re.escape(grade)}(?!\d)",
+                row_text,
+            )
+            if grade_marker:
+                grade_tail = row_text[grade_marker.end():]
+                next_grade = re.search(r"[-–]\s*\d{2}(?!\d)", grade_tail)
+                if next_grade:
+                    grade_tail = grade_tail[:next_grade.start()]
+                values = re.findall(r"(?<![A-Za-z])\d+(?:[.,]\d+)?", grade_tail)
+                if len(values) >= 2:
+                    selected_max = values[1].replace(",", ".")
+
+            if not selected_max:
+                # Some PDF text extractors put grade headers above the timing
+                # row and flatten only the four Min/Max values into this row.
+                row_prefix = page_text[:page_text.find(row_text)] if row_text in page_text else page_text
+                grade_headers = [
+                    match.group(1)
+                    for match in re.finditer(
+                        r"(?<![A-Za-z0-9])[-–]\s*(\d{2})\s+Min(?:imum)?\s+Max(?:imum)?",
+                        row_prefix,
+                        re.IGNORECASE,
+                    )
+                ]
+                if grade in grade_headers:
+                    value_text = row_text[output_condition.end():]
+                    value_text = re.sub(r"[-–]\s*\d{2}(?!\d)", " ", value_text)
+                    values = re.findall(r"(?<![A-Za-z])\d+(?:[.,]\d+)?", value_text)
+                    grade_index = grade_headers.index(grade)
+                    if len(values) == len(grade_headers) * 2:
+                        selected_max = values[grade_index * 2 + 1].replace(",", ".")
+                    elif len(values) == len(grade_headers):
+                        selected_max = values[grade_index].replace(",", ".")
+            if not selected_max:
+                continue
+
+            conditions = ["8 outputs switching"]
+            if re.search(r"5(?:\.0)?\s*V\s*±\s*10\s*%", page_text, re.IGNORECASE):
+                conditions.append("VCC=5.0V ±10%")
+            if re.search(
+                r"\bIndustrial\b.{0,100}-\s*40\s*(?:o|°)?\s*C.{0,40}\+\s*85\s*(?:o|°)?\s*C",
+                page_text,
+                re.IGNORECASE,
+            ):
+                conditions.append("industrial TA=-40°C to +85°C")
+            if re.search(r"timing measurement reference.{0,30}1\.5\s*V", page_text, re.IGNORECASE):
+                conditions.append("timing reference=1.5V")
+            if re.search(r"input AC driving levels.{0,50}0\.0\s*V.{0,30}3\.0\s*V", page_text, re.IGNORECASE):
+                conditions.append("input AC levels=0.0V to 3.0V")
+
+            condition = ", ".join(conditions)
+            value = f"Maximum {selected_max} ns @ {condition}"
+            citation = f"{page.get('document')} p. {page.get('page', '?')}" if page.get("document") else f"p. {page.get('page', '?')}"
+            excerpt = f"tPD, input or feedback to non-registered output, {output_condition.group(0)}; -{grade} max {selected_max} ns; {condition}"
+            return value, citation, excerpt[:280]
+    return "", "", ""
+
+
 def build_pdf_field_evidence(
     original_pdf: dict,
     candidate_pdf: dict,
@@ -2510,6 +2621,15 @@ def build_pdf_field_evidence(
             allow_rated_value_table_scan=candidate_has_orderable_identity,
             orderable_part_number=candidate_mpn,
         )
+        if spec.key == "max_propagation_delay":
+            # Prefer the exact orderable speed-grade column over a generic
+            # tPD label/value extracted from the family table.
+            exact_original = _find_atf16v8b_max_propagation_delay(original_pdf, original_mpn)
+            exact_candidate = _find_atf16v8b_max_propagation_delay(candidate_pdf, candidate_mpn)
+            if exact_original[0]:
+                original_value, original_page, original_excerpt = exact_original
+            if exact_candidate[0]:
+                candidate_value, candidate_page, candidate_excerpt = exact_candidate
         if spec.key == "tolerance" and profile.id in PASSIVE_FAMILY_IDS:
             if not original_value:
                 original_value, original_page, original_excerpt = _find_inline_passive_tolerance(
