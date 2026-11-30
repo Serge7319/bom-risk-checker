@@ -782,7 +782,7 @@ class ComparePartsCoreTests(unittest.TestCase):
         self.assertEqual(document["source_type"], "datasheet_pdf")
         self.assertEqual(
             document["identity_binding"]["exact_part_source_type"],
-            "authorized_distributor_api_lookup",
+            "authorized_distributor_api",
         )
 
     def test_atf16v8b_family_datasheet_requires_verified_exact_part_record(self):
