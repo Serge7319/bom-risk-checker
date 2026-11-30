@@ -638,7 +638,7 @@ class ComparePartsCoreTests(unittest.TestCase):
             "final_url": "https://www.digikey.com/en/products/detail/microchip-technology/ATF16V8B-15JU/1118925",
             "pages": [{
                 "page": 1,
-                "text": f"Manufacturer: Microchip Technology\\nModel: {mpn}",
+                "text": f"Manufacturer: Microchip Technology\nModel: {mpn}",
             }],
         }
         evidence = {
