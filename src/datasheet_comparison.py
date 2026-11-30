@@ -45,7 +45,7 @@ from src.parametric_compare import (
 
 
 MAX_DATASHEET_BYTES = 8 * 1024 * 1024
-MAX_DATASHEET_PAGES = 100
+MAX_DATASHEET_PAGES = 150
 MAX_DATASHEET_REDIRECTS = 5
 MAX_DATASHEET_PAGE_BYTES = 2 * 1024 * 1024
 MAX_DATASHEET_URL_ATTEMPTS = 4
@@ -2580,7 +2580,12 @@ def _find_atf16v8b_max_propagation_delay(
     grade = order.group("grade")
 
     all_document_text = " ".join(
-        str(page.get("text") or "")
+        " ".join(
+            str(page.get("text") or "")
+            .replace("\uf020", " ")
+            .replace("\uf0b1", "±")
+            .split()
+        )
         for page in pdf_result.get("pages") or []
         if isinstance(page, Mapping)
     )
@@ -2641,6 +2646,42 @@ def _find_atf16v8b_max_propagation_delay(
                         re.IGNORECASE,
                     )
                 ]
+                if not grade_headers:
+                    # Some extracted tables place the speed grades on their own
+                    # line and the repeated Min/Max headings on the next line.
+                    # Read only a short window immediately before this timing row.
+                    for header_index in range(index - 1, max(-1, index - 9), -1):
+                        header_grades = [
+                            match.group(1)
+                            for match in re.finditer(
+                                r"(?<![A-Za-z0-9])[-–]\s*(\d{2})(?!\d)",
+                                lines[header_index],
+                            )
+                        ]
+                        if len(header_grades) < 2:
+                            continue
+                        header_context = " ".join(
+                            lines[header_index:min(index, header_index + 5)]
+                        )
+                        header_context = re.sub(
+                            r"Units(?=Min(?:imum)?\b)",
+                            "Units ",
+                            header_context,
+                            flags=re.IGNORECASE,
+                        )
+                        min_count = len(re.findall(
+                            r"\bMin(?:imum)?\b",
+                            header_context,
+                            re.IGNORECASE,
+                        ))
+                        max_count = len(re.findall(
+                            r"\bMax(?:imum)?\b",
+                            header_context,
+                            re.IGNORECASE,
+                        ))
+                        if min_count >= len(header_grades) and max_count >= len(header_grades):
+                            grade_headers = header_grades
+                            break
                 if grade in grade_headers:
                     value_text = row_text[output_condition.end():]
                     value_text = re.sub(r"[-–]\s*\d{2}(?!\d)", " ", value_text)
