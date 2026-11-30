@@ -645,8 +645,8 @@ class ComparePartsCoreTests(unittest.TestCase):
                 "pages": [{
                     "page": 1,
                     "text": (
-                        f"Siemens AG {mpn}\\n"
-                        "Application-Specific Integrated Circuit\\n"
+                        f"Siemens AG {mpn}\n"
+                        "Application-Specific Integrated Circuit\n"
                         f"ASIC function: PROFINET IO ERTEC 200P-{step}"
                     ),
                 }],
