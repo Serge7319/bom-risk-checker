@@ -1691,7 +1691,7 @@ _DATASHEET_DIMENSION_TOPIC_RE = re.compile(
     re.IGNORECASE,
 )
 _DATASHEET_DIMENSION_VALUE_RE = re.compile(
-    r"\d+(?:\.\d+)?\s*(?:mm|millimet(?:er|re)s?|cm|in(?:ch(?:es)?)?|mil|µm|um)\b",
+    r"\d+(?:[.,]\d+)?\s*(?:mm|millimet(?:er|re)s?|cm|in(?:ch(?:es)?)?|mil|µm|um)\b",
     re.IGNORECASE,
 )
 
@@ -1768,7 +1768,7 @@ def extract_datasheet_dimension_evidence(pdf_result: Mapping[str, Any] | None) -
 
 
 _DIMENSION_MEASURE_RE = re.compile(
-    r"(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>millimeters?|millimetres?|mm|cm|inches|inch|in|mils?|µm|um)\b",
+    r"(?P<value>\d+(?:[.,]\d+)?)\s*(?P<unit>millimeters?|millimetres?|mm|cm|inches|inch|in|mils?|µm|um)\b",
     re.IGNORECASE,
 )
 _PHYSICAL_DIMENSION_LABELS = frozenset(
@@ -1821,7 +1821,7 @@ def compare_datasheet_dimension_evidence(
                     continue
                 key = " ".join(meaningful)
                 unit = match.group("unit").casefold()
-                number = float(match.group("value")) * unit_to_mm[unit]
+                number = float(match.group("value").replace(",", ".")) * unit_to_mm[unit]
                 # Keep the first occurrence for a repeated label within a PDF;
                 # later repeated headings can come from a different package option.
                 result.setdefault(key, number)
@@ -1909,14 +1909,16 @@ def _pdf_value_after_label(
     if not matches:
         return ""
     match = min(matches, key=lambda item: item.start())
-    after = compact[match.end():].strip(" \t:;=|–—-")
+    # A leading ASCII hyphen can be a unary minus in values such as -40°C.
+    # Strip field separators without consuming that sign.
+    after = re.sub(r"^[ \t:;=|–—]+", "", compact[match.end():])
     # Distributor labels often keep the unit in parentheses on the label side,
     # e.g. "Resistance Value (Ohm): 10K" or "Maximum Voltage Rating (V): 305".
     # Strip that marker so the value stays "10K" / "305" without inventing units.
     unit_marker = re.match(r"^\(([^)]{1,16})\)\s*[:|=]?\s*(.*)$", after)
     if unit_marker:
         after = unit_marker.group(2).strip()
-    after = after.strip(" \t:;=|–—-()[]")
+    after = re.sub(r"^[ \t:;=|–—()\[\]]+", "", after)
     before = compact[:match.start()].strip(" \t:;=|–—-()[]")
     value = after or before
     # A heading such as "Package dimensions (mm)" is not a measured value.
@@ -2124,7 +2126,8 @@ def _is_specific_pdf_field_value(
     unit_declared: bool = False,
 ) -> bool:
     """Reject narrative fragments that happen to contain a field label."""
-    text = " ".join(str(value or "").split()).strip(" :;,.—–-")
+    # Keep a leading minus: it is part of negative temperature and voltage values.
+    text = " ".join(str(value or "").split()).strip(" :;,.—–")
     if not text or len(text) > 140:
         return False
     if re.search(r"\b(?:depending|delivering|implementation|consumption|selecting|described|provides)\b", text, re.IGNORECASE):
@@ -2134,6 +2137,17 @@ def _is_specific_pdf_field_value(
         return _is_specific_package_designation(text)
     if key == "pin_count":
         return bool(re.fullmatch(r"\d{1,3}(?:\s*[- ]?\s*(?:pins?|balls?))?", text, re.IGNORECASE))
+    if key == "pinout":
+        # Require actual pin/ball identifiers or explicit signal assignments.
+        # A page number, memory size, or generic "configuration" paragraph is
+        # not evidence of a pinout.
+        return bool(re.search(
+            r"\b(?:pin|ball)\s*(?:no\.?\s*)?\d+\b"
+            r"|\b[A-Z]{1,2}\d{1,2}\s*(?:=|:|→)\s*[A-Z][A-Z0-9_/-]*\b"
+            r"|\b\d{1,3}\s*(?:=|:)\s*(?:[A-Z]{1,2}\d{1,2}|GND|VCC|VDD|VSS|NC|RESET|CLK)\b",
+            text,
+            re.IGNORECASE,
+        ))
     if key == "mounting_style":
         return bool(re.search(
             r"\b(?:surface[- ]mount|smd|smt|through[- ]hole|tht|axial|radial|panel[- ]mount|chassis[- ]mount)\b",
@@ -2175,21 +2189,27 @@ def _is_specific_pdf_field_value(
             key, text, unit_declared=unit_declared
         )
     if key == "temperature_range":
-        return bool(re.search(r"-?\d+(?:\.\d+)?\s*(?:°\s*[CF]|deg(?:rees?)?\s*[CF])", text, re.IGNORECASE))
+        return bool(re.search(r"[+\-−]?\d+(?:[.,]\d+)?\s*(?:°\s*[CF]|deg(?:rees?)?\s*[CF])", text, re.IGNORECASE))
     if key == "voltage_range":
         # Reject electrical-characteristic *test conditions* such as "VS = ±14 V"
         # that are not the device's operating / absolute supply rating.
         if _looks_like_supply_test_condition(text):
             return False
+        number = r"(?:[±+\-−]\s*)?\d+(?:[.,]\d+)?"
+        voltage_unit = r"(?:mV|kV|V)"
+        value_or_range = (
+            rf"{number}\s*(?:{voltage_unit})?"
+            rf"(?:\s*(?:to|[-–])\s*{number}\s*(?:{voltage_unit})?)?"
+            rf"(?:\s*(?:±|\+/-)\s*\d+(?:[.,]\d+)?\s*%)?"
+        )
+        if not re.fullmatch(value_or_range, text, re.IGNORECASE):
+            return False
+        # An explicit voltage unit in the value, or a unit printed beside the
+        # field label, is required. This rejects fractions such as 1/16W and
+        # unrelated prose that happens to contain two numbers.
         return bool(
-            re.search(
-                r"(?:\d+(?:\.\d+)?\s*(?:V)?\s*(?:to|[-–~/])\s*\d+(?:\.\d+)?\s*V?)"
-                r"|(?:[±+]\s*\d+(?:\.\d+)?\s*(?:to|[-–~/])\s*[±+]?\s*\d+(?:\.\d+)?\s*V?)"
-                r"|(?:\b(?:min|max|operating|absolute)\b.+\d+(?:\.\d+)?\s*V)"
-                r"|(?:\d+(?:\.\d+)?\s*V(?:dc)?\s*(?:to|[-–~/])\s*\d+(?:\.\d+)?\s*V)",
-                text,
-                re.IGNORECASE,
-            )
+            re.search(rf"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*{voltage_unit}\b", text, re.IGNORECASE)
+            or unit_declared
         )
     if key in {"architecture", "device_type"}:
         return bool(re.search(

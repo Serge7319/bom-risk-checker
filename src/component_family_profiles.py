@@ -616,7 +616,10 @@ _register(FamilyProfile(
             "Function / implementation",
             compare=COMPARE_TYPE,
             required=True,
-            pdf=("asic function", "application", "function", "architecture"),
+            # ASIC datasheets contain broad application and architecture prose.
+            # Use explicit functional labels so unrelated body text cannot be
+            # promoted into a material difference.
+            pdf=("asic function", "device function", "asic type", "device type"),
             role="text",
         ),
         _f(
@@ -641,7 +644,7 @@ _register(FamilyProfile(
             "Pinout / configuration compatibility",
             compare=COMPARE_EXACT,
             required=True,
-            pdf=("pinout", "pin configuration", "pin assignment", "configuration"),
+            pdf=("pinout", "pin configuration", "pin assignment"),
             role="text",
         ),
     ),
