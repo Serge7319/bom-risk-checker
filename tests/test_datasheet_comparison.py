@@ -171,6 +171,33 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(inductor_rows["inductance"]["Original PDF value"], "10 µH")
         self.assertEqual(inductor_rows["tolerance"]["Original PDF value"], "±10%")
 
+    def test_capacitor_pdf_table_conditions_and_footnote_numbers_are_not_values(self):
+        pdf = {"pages": [{"page": 1, "document": "Murata", "text": (
+            "(3) Temperature Characteristics (Public STD Code)\n"
+            "X7R(EIA)\n"
+            "Nominal Capacitance (pF): 0.125 max (C >= 3.3 µF)\n"
+        )}]}
+        rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                pdf, {}, "Capacitor"
+            )
+        }
+        self.assertEqual(rows["dielectric"]["Original PDF value"], "X7R")
+        self.assertEqual(rows["temperature_coefficient"]["Original PDF value"], "X7R")
+        self.assertEqual(rows["capacitance"]["Original PDF value"], "Not found")
+        self.assertNotEqual(rows["temperature_coefficient"]["Original PDF value"], "3")
+
+        unit_column_pdf = {"pages": [{"page": 1, "text": (
+            "Capacitance (µF): 0.10 ±10%\n"
+        )}]}
+        unit_column_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                unit_column_pdf, {}, "Capacitor"
+            )
+        }
+        self.assertEqual(unit_column_rows["capacitance"]["Original PDF value"], "0.10")
+        self.assertEqual(unit_column_rows["tolerance"]["Original PDF value"], "±10%")
+
     def test_bjt_polarity_and_hfe_do_not_capture_neighboring_text(self):
         pdf = {
             "available": True,
