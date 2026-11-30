@@ -1752,18 +1752,19 @@ def _extract_package_dimension_table(
     expected_family: str,
     page_package_families: set[str],
 ) -> str:
-    """Read a unit-declared package dimension table without borrowing other variants."""
+    """Read a unit-declared package dimension table without borrowing other variants.
+
+    Native PDF text order is not always the visual order. In the ATF16V8B
+    datasheet, pypdf emits the 20J dimension rows before the COMMON DIMENSIONS
+    heading, so search a bounded section on both sides of that heading.
+    """
     if not expected_family:
         return ""
     lines = [" ".join(str(line).split()) for line in str(page_text or "").splitlines()]
     for index, line in enumerate(lines):
         if not re.search(r"\b(?:common|package)\s+dimensions?\b", line, re.IGNORECASE):
             continue
-        header_context = " ".join(lines[max(0, index - 5):index + 4])
-        context_families = _package_families_in_text(header_context)
-        if len(page_package_families) > 1 and context_families != {expected_family}:
-            continue
-        header = " ".join(lines[index:index + 4])
+        header = " ".join(lines[max(0, index - 2):index + 5])
         unit_match = re.search(
             r"\b(?:unit\s+of\s+measure|dimensions?\s+in)\s*[:=]?\s*"
             r"(mm|millimeters?|millimetres?|cm|inches|inch|in|mils?|µm|um)\b",
@@ -1772,17 +1773,72 @@ def _extract_package_dimension_table(
         )
         if not unit_match:
             continue
+
+        # Keep each table inside the nearest page section. Datasheets may put
+        # several package drawings on one PDF page, and some extract table rows
+        # before their heading. The closest preceding family marker identifies
+        # which package drawing those rows belong to.
+        previous_table_headers = [
+            prior_index
+            for prior_index, prior_line in enumerate(lines[:index])
+            if re.search(r"\b(?:common|package)\s+dimensions?\b", prior_line, re.IGNORECASE)
+        ]
+        section_start = max(0, index - 45)
+        if previous_table_headers:
+            section_start = max(section_start, previous_table_headers[-1] + 1)
+
+        family_markers = [
+            (line_index, _package_families_in_text(candidate_line))
+            for line_index, candidate_line in enumerate(lines[:index])
+            if _package_families_in_text(candidate_line)
+        ]
+        if len(page_package_families) > 1:
+            nearest_marker = next(
+                ((line_index, families) for line_index, families in reversed(family_markers)
+                 if line_index >= section_start),
+                None,
+            )
+            if not nearest_marker or nearest_marker[1] != {expected_family}:
+                continue
+            section_start = max(section_start, nearest_marker[0])
+            local_families = {
+                family
+                for candidate_line in lines[section_start:index + 1]
+                for family in _package_families_in_text(candidate_line)
+            }
+            if local_families != {expected_family}:
+                continue
+
         unit = unit_match.group(1)
         rows: list[str] = []
-        for raw_line in lines[index + 1:index + 45]:
-            if re.match(r"^(?:notes?\b|title\b|drawing\s+no\.?\b|rev\.?\b)", raw_line, re.IGNORECASE):
+        next_table_header = next(
+            (
+                next_index
+                for next_index in range(index + 1, min(len(lines), index + 46))
+                if re.search(r"\b(?:common|package)\s+dimensions?\b", lines[next_index], re.IGNORECASE)
+            ),
+            min(len(lines), index + 46),
+        )
+        section_end = next_table_header
+        for line_index in range(index + 1, next_table_header):
+            candidate_families = _package_families_in_text(lines[line_index])
+            if candidate_families and candidate_families != {expected_family}:
+                section_end = line_index
                 break
+
+        row_lines = [*lines[section_start:index], *lines[index + 1:section_end]]
+        for raw_line in row_lines:
             clean_line = re.sub(r"</?\w+[^>]*>|[|]", " ", raw_line)
             clean_line = " ".join(clean_line.split())
             row_match = _PACKAGE_DIMENSION_SYMBOL_RE.match(clean_line)
             if not row_match:
                 continue
-            symbol = re.sub(r"\s+", "", row_match.group(1)).upper()
+            # Package drawing symbols are case-sensitive: uppercase E is the
+            # body width, while lowercase e is lead pitch. Preserve the source
+            # case so both measurements survive extraction.
+            symbol = re.sub(r"\s+", "", row_match.group(1))
+            if any(existing.startswith(f"{symbol} ") for existing in rows):
+                continue
             values = row_match.group(2).strip()
             number_matches = list(_PACKAGE_DIMENSION_NUMBER_RE.finditer(values))
             if not number_matches:
