@@ -15,6 +15,7 @@ from src.component_family_profiles import get_family_profile, infer_family_id
 from src.datasheet_comparison import (
     build_datasheet_comparison,
     atf16v8b_family_identity_binding,
+    is_verified_exact_part_record_source,
     build_engineering_evidence_assessment,
     customer_facing_evidence_text,
     diagnostic_comparison_rows,
@@ -1244,8 +1245,18 @@ def _comparison_document(
             }
             and bool(document.get("pages"))
         ]
+        verified_exact_part_records = [
+            document
+            for document in verified
+            if is_verified_exact_part_record_source(document.get("source_type"))
+        ]
         linked_family_pdf = None
-        if not verified_pdfs and requested_mpn and linked_datasheet_url:
+        if (
+            not verified_pdfs
+            and verified_exact_part_records
+            and requested_mpn
+            and linked_datasheet_url
+        ):
             linked_urls = {_comparison_source_url_key(linked_datasheet_url)}
             linked_urls.update(
                 _comparison_source_url_key(source.get("url"))
@@ -1271,10 +1282,17 @@ def _comparison_document(
                 )
                 if not family_binding:
                     continue
+                exact_part_record = verified_exact_part_records[0]
                 linked_family_pdf = dict(document)
                 linked_family_pdf["identity_binding"] = {
                     **family_binding,
                     "exact_part_source_verified": True,
+                    "exact_part_source_type": str(exact_part_record.get("source_type") or ""),
+                    "exact_part_source_url": str(
+                        exact_part_record.get("final_url")
+                        or exact_part_record.get("source_url")
+                        or ""
+                    ),
                     "linked_url": str(
                         document.get("final_url") or document.get("source_url") or ""
                     ),
