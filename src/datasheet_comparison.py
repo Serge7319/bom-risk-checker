@@ -2188,7 +2188,7 @@ def _strip_expected_part_prefix(value: str, part_number: str) -> str:
     if not expected:
         return value
     match = re.match(
-        r"^\s*(?P<code>[A-Za-z0-9][A-Za-z0-9._/+\\-]{4,})(?=\s|[:;,])\s*",
+        r"^\s*(?P<code>[A-Za-z0-9][A-Za-z0-9._/+\-]{4,})(?=\s|[:;,])\s*",
         str(value or ""),
     )
     if not match:
@@ -2206,17 +2206,17 @@ def _line_contains_sibling_part_number(text: str, part_number: str) -> bool:
         return False
 
     unit_like = re.compile(
-        r"\\d+(?:[.,]\\d+)?(?:[KMG])?(?:BITS?|BYTES?|HZ|V|A|W|OHMS?|"
+        r"\d+(?:[.,]\d+)?(?:[KMG])?(?:BITS?|BYTES?|HZ|V|A|W|OHMS?|"
         r"PF|NF|UF|MF|F|NH|UH|MH|H|S|MS|US|NS|C|PINS?)$",
         re.IGNORECASE,
     )
     for raw_token in re.findall(
-        r"(?<![A-Za-z0-9])([A-Za-z0-9][A-Za-z0-9._/+\\-]{4,})(?![A-Za-z0-9])",
+        r"(?<![A-Za-z0-9])([A-Za-z0-9][A-Za-z0-9._/+\-]{4,})(?![A-Za-z0-9])",
         str(text or ""),
     ):
         token = raw_token.strip(".,;:")
         normalized = re.sub(r"[^A-Z0-9]", "", token.upper())
-        if len(normalized) < 5 or not re.search(r"[A-Z]", normalized) or not re.search(r"\\d", normalized):
+        if len(normalized) < 5 or not re.search(r"[A-Z]", normalized) or not re.search(r"\d", normalized):
             continue
         if _PACKAGE_FAMILY_RE.fullmatch(token) or unit_like.fullmatch(normalized):
             continue
