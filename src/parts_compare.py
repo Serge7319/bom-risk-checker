@@ -1193,7 +1193,7 @@ def _comparison_document(
         or part.get("Manufacturer Part Number")
         or ""
     ).strip()
-    manufacturer = str(part.get("manufacturer") or "").strip()
+    manufacturer = str(part.get("manufacturer") or part.get("requested_manufacturer") or "").strip()
     linked_datasheet_url = str(part.get("datasheet_url") or "").strip()
 
     explicit_doc: dict[str, Any] | None = None
@@ -1354,7 +1354,7 @@ def _part_for_verified_datasheet(
         return updated
     identity = verify_datasheet_identity(
         document,
-        manufacturer=str(updated.get("manufacturer") or ""),
+        manufacturer=str(updated.get("manufacturer") or updated.get("requested_manufacturer") or ""),
         mpn=mpn or str(updated.get("manufacturer_part_number") or ""),
     )
     if not identity["verified"]:
@@ -1515,8 +1515,8 @@ def build_parts_comparison(
         family=str(comparison.get("family") or family),
         document_a=document_a,
         document_b=document_b,
-        manufacturer_a=str(part_a.get("manufacturer") or ""),
-        manufacturer_b=str(part_b.get("manufacturer") or ""),
+        manufacturer_a=str(part_a.get("manufacturer") or part_a.get("requested_manufacturer") or ""),
+        manufacturer_b=str(part_b.get("manufacturer") or part_b.get("requested_manufacturer") or ""),
         mpn_a=mpn_a,
         mpn_b=mpn_b,
     )
@@ -1693,8 +1693,8 @@ def build_parts_comparison(
         datasheet_identity=datasheet_identity,
         mpn_a=mpn_a,
         mpn_b=mpn_b,
-        manufacturer_a=str(part_a.get("manufacturer") or ""),
-        manufacturer_b=str(part_b.get("manufacturer") or ""),
+        manufacturer_a=str(part_a.get("manufacturer") or part_a.get("requested_manufacturer") or ""),
+        manufacturer_b=str(part_b.get("manufacturer") or part_b.get("requested_manufacturer") or ""),
     )
     if access_blockers.get("unverified_mpns"):
         notes.append(
@@ -2135,16 +2135,39 @@ def run_compare_parts(
         )
         if built is not None:
             supplied["b"] = built
-    # Unresolved identity must not pull linked datasheets or catalog attributes.
-    extract_a = extract_linked_datasheets and str(
-        data_a.get("identity_status") or ""
-    ) not in {"unresolved", "ambiguous"}
-    extract_b = extract_linked_datasheets and str(
-        data_b.get("identity_status") or ""
-    ) not in {"unresolved", "ambiguous"}
+    def _comparison_query_part(
+        part: Mapping[str, Any],
+        mpn: str,
+        requested_manufacturer: str,
+    ) -> dict[str, Any] | Mapping[str, Any]:
+        if not _identity_blocks_compare(part):
+            return part
+        # Do not carry any supplier fields or linked URLs from an unresolved
+        # record. The entered manufacturer is only a source-search constraint;
+        # the retrieved document must still verify both exact MPN and brand.
+        return {
+            "manufacturer_part_number": mpn,
+            "requested_manufacturer": requested_manufacturer,
+            "identity_status": str(part.get("identity_status") or "unresolved"),
+            "identity_verified": False,
+            "identity_gap": str(part.get("identity_gap") or ""),
+        }
+
+    compare_data_a = _comparison_query_part(data_a, a, mfr_a)
+    compare_data_b = _comparison_query_part(data_b, b, mfr_b)
+    # If supplier identity is unresolved, an explicit manufacturer lets us
+    # search that manufacturer's exact-MPN sources. Without the constraint,
+    # do not search from a guessed brand. User-uploaded exact-MPN evidence can
+    # still be checked by _comparison_document.
+    extract_a = extract_linked_datasheets and (
+        not _identity_blocks_compare(data_a) or bool(mfr_a)
+    )
+    extract_b = extract_linked_datasheets and (
+        not _identity_blocks_compare(data_b) or bool(mfr_b)
+    )
     document_inputs = (
-        (data_a, supplied.get("a"), a, extract_a),
-        (data_b, supplied.get("b"), b, extract_b),
+        (compare_data_a, supplied.get("a"), a, extract_a),
+        (compare_data_b, supplied.get("b"), b, extract_b),
     )
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="compare-part-document") as executor:
         documents = list(
@@ -2159,17 +2182,29 @@ def run_compare_parts(
             )
         )
     comparison = build_parts_comparison(
-        data_a,
-        data_b,
+        compare_data_a,
+        compare_data_b,
         part_a_mpn=a,
         part_b_mpn=b,
         datasheet_a=documents[0],
         datasheet_b=documents[1],
         extract_linked_datasheets=False,
     )
-    identity_blocked = _identity_blocks_compare(data_a) or _identity_blocks_compare(
+    supplier_identity_blocked = _identity_blocks_compare(data_a) or _identity_blocks_compare(
         data_b
     )
+    datasheet_identity = comparison.get("datasheet_identity")
+    if not isinstance(datasheet_identity, Mapping):
+        datasheet_identity = {}
+    has_verified_datasheet = any(
+        bool((datasheet_identity.get(side) or {}).get("verified"))
+        for side in ("part_a", "part_b")
+        if isinstance(datasheet_identity.get(side), Mapping)
+    )
+    # A manufacturer PDF can independently verify an exact part when no
+    # distributor catalog has it. Keep the unresolved side fail-closed unless
+    # such a document actually passes the exact-MPN and manufacturer checks.
+    identity_blocked = supplier_identity_blocked and not has_verified_datasheet
     if identity_blocked:
         # Never allow Compatible when either side's manufacturer identity failed.
         comparison["finding"] = FINDING_NEEDS_VERIFICATION
@@ -2237,7 +2272,11 @@ def run_compare_parts(
             f"Engineering evidence: incomplete — manufacturer identity unresolved. {note}"
         )
         comparison["engineering_evidence_status"] = "incomplete"
-    supplier_data_missing = not comparison["part_a"]["found"] and not comparison["part_b"]["found"]
+    supplier_data_missing = (
+        not comparison["part_a"]["found"]
+        and not comparison["part_b"]["found"]
+        and not has_verified_datasheet
+    )
     error = ""
     if identity_blocked:
         error = str(

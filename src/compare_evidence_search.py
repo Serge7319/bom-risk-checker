@@ -48,13 +48,13 @@ _DIGIKEY_INDEXED_LISTING_LEADS: dict[tuple[str, str], str] = {
 # Siemens ERTEC 200P order codes linked to the official step-specific datasheets.
 # The PDF text must still independently name Siemens and the exact order code.
 _SIEMENS_ERTEC_200P_DATASHEET_URLS: dict[str, str] = {
-    "6ES7195-0BH02-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
-    "6ES7195-0BH12-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
-    "6ES7195-0BH22-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
-    "6ES7195-0BH32-0XA0": "https://support.industry.siemens.com/cs/attachments/109782249/DataSheet_ERTEC200P-2_V1_0.pdf",
-    "6ES7195-0BH03-0XA0": "https://support.industry.siemens.com/cs/attachments/109827047/Datasheet_ERTEC200P-3_V1_0.pdf",
-    "6ES7195-0BH13-0XA0": "https://support.industry.siemens.com/cs/attachments/109827047/Datasheet_ERTEC200P-3_V1_0.pdf",
-    "6ES7195-0BH33-0XA0": "https://support.industry.siemens.com/cs/attachments/109827047/Datasheet_ERTEC200P-3_V1_0.pdf",
+    "6ES7195-0BH02-0XA0": "https://cache.industry.siemens.com/dl/files/249/109782249/att_1033708/v1/DataSheet_ERTEC200P-2_V1_0.pdf",
+    "6ES7195-0BH12-0XA0": "https://cache.industry.siemens.com/dl/files/249/109782249/att_1033708/v1/DataSheet_ERTEC200P-2_V1_0.pdf",
+    "6ES7195-0BH22-0XA0": "https://cache.industry.siemens.com/dl/files/249/109782249/att_1033708/v1/DataSheet_ERTEC200P-2_V1_0.pdf",
+    "6ES7195-0BH32-0XA0": "https://cache.industry.siemens.com/dl/files/249/109782249/att_1033708/v1/DataSheet_ERTEC200P-2_V1_0.pdf",
+    "6ES7195-0BH03-0XA0": "https://cache.industry.siemens.com/dl/files/047/109827047/att_1164660/v1/Datasheet_ERTEC200P-3_V1_0.pdf",
+    "6ES7195-0BH13-0XA0": "https://cache.industry.siemens.com/dl/files/047/109827047/att_1164660/v1/Datasheet_ERTEC200P-3_V1_0.pdf",
+    "6ES7195-0BH33-0XA0": "https://cache.industry.siemens.com/dl/files/047/109827047/att_1164660/v1/Datasheet_ERTEC200P-3_V1_0.pdf",
 }
 
 # Ohmite-authorized distributor product pages for exact-MPN probes. A URL slug

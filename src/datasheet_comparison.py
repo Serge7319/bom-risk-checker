@@ -387,6 +387,7 @@ def is_verified_exact_part_record_source(source_type: object) -> bool:
         "manufacturer_product_page",
         "manufacturer_catalog_path",
         "authorized_distributor_api",
+        "authorized_distributor_api_lookup",
         "mouser_product_page",
     } or value.endswith("_authorized_product_page")
 
@@ -2192,7 +2193,7 @@ def _is_specific_pdf_field_value(
         )
     if key in {"architecture", "device_type"}:
         return bool(re.search(
-            r"\b(?:arm|cortex|8051|hc11|avr|pic\d*|risc[- ]?v|mips|powerpc|fpga|cpld|microcontroller|microprocessor|amplifier|comparator|regulator|transceiver|mosfet|npn|pnp|logic|diode|schottky|tvs)\b",
+            r"\b(?:arm|cortex|8051|hc11|avr|pic\d*|risc[- ]?v|mips|powerpc|fpga|cpld|microcontroller|microprocessor|amplifier|comparator|regulator|transceiver|mosfet|npn|pnp|logic|asic|profinet|ethernet|diode|schottky|tvs)\b",
             text,
             re.IGNORECASE,
         ))
