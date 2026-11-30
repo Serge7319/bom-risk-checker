@@ -1182,8 +1182,7 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertIn("incomplete", assessment["engineering_evidence_summary"])
 
 
-if __name__ == "__main__":
-    unittest.main()
+
 
     def test_frequency_value_is_bound_to_the_exact_part_row(self):
         sibling_pdf = {
@@ -1254,4 +1253,5 @@ if __name__ == "__main__":
         self.assertIn("no value for this field was extracted", merged[0]["Evidence"].casefold())
         self.assertIn("does not establish that the full document omits it", merged[0]["Evidence"].casefold())
         self.assertNotIn("does not list this field", merged[0]["Evidence"].casefold())
-
+if __name__ == "__main__":
+    unittest.main()
