@@ -769,9 +769,14 @@ def merge_verified_datasheet_rows(
                 elif catalog_a:
                     notes.append(f"Supplier listing also reports {catalog_a}.")
         elif identity["part_a"]["attached"] and identity["part_a"]["verified"]:
-            notes.append(f"Part A: {label_a} does not list this field.")
+            notes.append(
+                f"Part A: no value for this field was extracted from the readable text of {label_a}; "
+                "this does not establish that the full document omits it."
+            )
             if catalog_a:
-                notes.append(f"Supplier listing reports {catalog_a}; the document does not confirm it.")
+                notes.append(
+                    f"Supplier listing reports {catalog_a}; the extracted text does not independently confirm it."
+                )
         elif identity["part_a"]["attached"]:
             notes.append(
                 f"Part A: {_identity_gap(identity['part_a'], manufacturer=manufacturer_a, mpn=mpn_a)}"
@@ -827,9 +832,14 @@ def merge_verified_datasheet_rows(
                 elif catalog_b:
                     notes.append(f"Supplier listing also reports {catalog_b}.")
         elif identity["part_b"]["attached"] and identity["part_b"]["verified"]:
-            notes.append(f"Part B: {label_b} does not list this field.")
+            notes.append(
+                f"Part B: no value for this field was extracted from the readable text of {label_b}; "
+                "this does not establish that the full document omits it."
+            )
             if catalog_b:
-                notes.append(f"Supplier listing reports {catalog_b}; the document does not confirm it.")
+                notes.append(
+                    f"Supplier listing reports {catalog_b}; the extracted text does not independently confirm it."
+                )
         elif identity["part_b"]["attached"]:
             notes.append(
                 f"Part B: {_identity_gap(identity['part_b'], manufacturer=manufacturer_b, mpn=mpn_b)}"
@@ -2172,6 +2182,53 @@ def _is_specific_package_designation(value: str) -> bool:
     return bool(_PACKAGE_FAMILY_RE.search(" ".join(str(value or "").split())))
 
 
+def _strip_expected_part_prefix(value: str, part_number: str) -> str:
+    """Remove the exact or family-prefix MPN when a PDF table puts it in a value cell."""
+    expected = re.sub(r"[^A-Z0-9]", "", str(part_number or "").upper())
+    if not expected:
+        return value
+    match = re.match(
+        r"^\s*(?P<code>[A-Za-z0-9][A-Za-z0-9._/+\\-]{4,})(?=\s|[:;,])\s*",
+        str(value or ""),
+    )
+    if not match:
+        return value
+    code = re.sub(r"[^A-Z0-9]", "", match.group("code").upper())
+    if len(code) >= 5 and expected.startswith(code):
+        return str(value)[match.end():].lstrip(" :;=|,–—-")
+    return value
+
+
+def _line_contains_sibling_part_number(text: str, part_number: str) -> bool:
+    """Reject a field value whose cited row explicitly names a different order code."""
+    expected = re.sub(r"[^A-Z0-9]", "", str(part_number or "").upper())
+    if not expected:
+        return False
+
+    unit_like = re.compile(
+        r"\\d+(?:[.,]\\d+)?(?:[KMG])?(?:BITS?|BYTES?|HZ|V|A|W|OHMS?|"
+        r"PF|NF|UF|MF|F|NH|UH|MH|H|S|MS|US|NS|C|PINS?)$",
+        re.IGNORECASE,
+    )
+    for raw_token in re.findall(
+        r"(?<![A-Za-z0-9])([A-Za-z0-9][A-Za-z0-9._/+\\-]{4,})(?![A-Za-z0-9])",
+        str(text or ""),
+    ):
+        token = raw_token.strip(".,;:")
+        normalized = re.sub(r"[^A-Z0-9]", "", token.upper())
+        if len(normalized) < 5 or not re.search(r"[A-Z]", normalized) or not re.search(r"\\d", normalized):
+            continue
+        if _PACKAGE_FAMILY_RE.fullmatch(token) or unit_like.fullmatch(normalized):
+            continue
+        # A short family code such as 24LC256 may be printed where the entered
+        # order code is 24LC256-I/SN. Keep that prefix; reject sibling codes
+        # such as 24AA256 so their values cannot be attributed to the wrong MPN.
+        if expected.startswith(normalized):
+            continue
+        return True
+    return False
+
+
 def _pdf_label_declares_unit(field_spec: Any, line: str, labels: tuple[str, ...]) -> bool:
     """Return whether a unit is explicitly attached to a PDF field label.
 
@@ -2618,6 +2675,8 @@ def _find_pdf_evidence(
                 # operating property (and vice versa).
                 continue
             value = _pdf_value_after_label(compact, labels, field_spec=field_spec)
+            if orderable_part_number:
+                value = _strip_expected_part_prefix(value, orderable_part_number)
             excerpt_line = compact
             unit_declared = (
                 field_spec is not None
@@ -2644,10 +2703,15 @@ def _find_pdf_evidence(
                 # the next line. Accept that line only when it is itself a
                 # specific field value, not surrounding prose.
                 following = lines[index + 1]
+                following_value = (
+                    _strip_expected_part_prefix(following, orderable_part_number)
+                    if orderable_part_number
+                    else following
+                )
                 if field_spec is not None and _is_specific_pdf_field_value(
-                    field_spec, following, unit_declared=unit_declared
+                    field_spec, following_value, unit_declared=unit_declared
                 ):
-                    value = following
+                    value = following_value
                     excerpt_line = f"{compact} {following}"
             if (
                 not value
@@ -2699,6 +2763,14 @@ def _find_pdf_evidence(
             page_number = str(page.get("page", "?") or "?")
             document = str(page.get("document") or "").strip()
             citation = f"{document} p. {page_number}" if document else f"p. {page_number}"
+            if (
+                orderable_part_number
+                and _line_contains_sibling_part_number(excerpt_line, orderable_part_number)
+            ):
+                # A family datasheet may put values for several order codes in
+                # one row. Keep this value unknown unless its row names this MPN
+                # or an unambiguous family-code prefix.
+                continue
             if require_specific_package and not _is_specific_package_designation(value):
                 if generic_package_fallback is None:
                     generic_package_fallback = (value, citation, excerpt_line[:280])
