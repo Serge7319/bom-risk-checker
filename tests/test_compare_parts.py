@@ -14,6 +14,7 @@ from src.parts_compare import (
     FINDING_NEEDS_VERIFICATION,
     USER_FACING_COMPARE_COLUMNS,
     build_parts_comparison,
+    _expected_package_for_dimension_evidence,
     claim_compare_parts_submit,
     derive_overall_finding,
     generate_parts_comparison_pdf,
@@ -342,6 +343,19 @@ class ComparePartsCoreTests(unittest.TestCase):
         self.assertNotEqual(comparison["finding"], FINDING_MATERIAL)
         self.assertFalse(any(row["Attribute"] == "Component family" for row in comparison["rows"]))
         self.assertGreater(comparison["counts"]["needs_data"], 0)
+
+    def test_package_dimension_filter_uses_comparison_row_when_lookup_omits_package(self):
+        package = _expected_package_for_dimension_evidence(
+            {},
+            [{
+                "Key": "package",
+                "Original": "20-LCC (J-Lead)",
+                "Candidate": "20-LCC (J-Lead)",
+            }],
+            value_column="Original",
+        )
+
+        self.assertEqual(package, "20-LCC (J-Lead)")
 
     def test_verified_datasheets_expose_package_dimension_excerpts(self):
         part_a = {
