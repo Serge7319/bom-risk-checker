@@ -203,7 +203,7 @@ def test_compare_endpoint_accepts_optional_pdf_datasheets():
     assert body["family"] == "Flash memory"
     coverage = body["datasheet_extraction_coverage"]["part_a"]
     assert coverage["text_available"] is False
-    assert "OCR is not supported" in coverage["summary"]
+    assert "OCR-only datasheets are not supported yet" in coverage["summary"]
 
 
 def test_decision_records_round_trip_and_are_workspace_scoped():

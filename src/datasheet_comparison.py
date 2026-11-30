@@ -2408,6 +2408,8 @@ def _is_specific_passive_nominal_value(
 def _find_inline_passive_tolerance(
     pdf_result: dict,
     profile: Any,
+    *,
+    orderable_part_number: str = "",
 ) -> tuple[str, str, str]:
     """Use tolerance only when it is printed with a passive nominal value."""
     nominal_key = {
@@ -2422,10 +2424,15 @@ def _find_inline_passive_tolerance(
         return "", "", ""
     labels = tuple(str(alias).casefold() for alias in (nominal_spec.pdf_aliases or (nominal_spec.label,)))
     for page in pdf_result.get("pages") or []:
-        for raw_line in str(page.get("text") or "").splitlines():
-            line = " ".join(raw_line.split())
+        lines = [" ".join(str(line).split()) for line in str(page.get("text") or "").splitlines()]
+        lines = [line for line in lines if line]
+        for index, line in enumerate(lines):
             if not line or _pdf_line_is_wrong_rating_context(nominal_spec, line):
                 continue
+            if orderable_part_number:
+                context = " ".join(lines[max(0, index - 1):min(len(lines), index + 2)])
+                if _line_contains_sibling_part_number(context, orderable_part_number):
+                    continue
             if not any(re.search(
                 r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])",
                 line,
@@ -2444,7 +2451,6 @@ def _find_inline_passive_tolerance(
             citation = f"{document} p. {page_number}" if document else f"p. {page_number}"
             return tolerance, citation, line[:280]
     return "", "", ""
-
 
 def _is_specific_pdf_field_value(
     field_spec: Any,
@@ -2644,7 +2650,33 @@ _HFE_TABLE_CONDITION_RE = re.compile(
 )
 
 
-def _find_hfe_pdf_measurements(pdf_result: Mapping[str, Any] | None) -> list[dict[str, str]]:
+def _hfe_pdf_table_has_sibling_part_number(
+    pdf_result: Mapping[str, Any] | None,
+    orderable_part_number: str,
+) -> bool:
+    """Detect a sibling MPN inside the local hFE table so its values stay unassigned."""
+    if not orderable_part_number:
+        return False
+    document = pdf_result if isinstance(pdf_result, Mapping) else {}
+    for page in document.get("pages") or []:
+        if not isinstance(page, Mapping):
+            continue
+        lines = [" ".join(str(line).split()) for line in str(page.get("text") or "").splitlines()]
+        lines = [line for line in lines if line]
+        for heading_index, line in enumerate(lines):
+            if not re.search(r"\bdc\s+current\s+gain\b", line, re.IGNORECASE):
+                continue
+            table_text = " ".join(lines[heading_index:min(len(lines), heading_index + 24)])
+            if _line_contains_sibling_part_number(table_text, orderable_part_number):
+                return True
+    return False
+
+
+def _find_hfe_pdf_measurements(
+    pdf_result: Mapping[str, Any] | None,
+    *,
+    orderable_part_number: str = "",
+) -> list[dict[str, str]]:
     """Pair minimum hFE values with the Ic/VCE rows immediately above their table."""
     document = pdf_result if isinstance(pdf_result, Mapping) else {}
     measurements: list[dict[str, str]] = []
@@ -2658,6 +2690,12 @@ def _find_hfe_pdf_measurements(pdf_result: Mapping[str, Any] | None) -> list[dic
             if not re.search(r"\bdc\s+current\s+gain\b", line, re.IGNORECASE):
                 continue
             stop = min(len(lines), heading_index + 24)
+            if orderable_part_number and _line_contains_sibling_part_number(
+                " ".join(lines[heading_index:stop]), orderable_part_number
+            ):
+                # The table names another orderable device; its conditions and
+                # values cannot be transferred to the requested MPN.
+                continue
             conditions = []
             marker_index = None
             for index in range(heading_index + 1, stop):
@@ -2717,7 +2755,6 @@ def _find_hfe_pdf_measurements(pdf_result: Mapping[str, Any] | None) -> list[dic
                 })
             break
     return measurements
-
 
 def _find_pdf_evidence(
     pdf_result: dict,
@@ -2840,9 +2877,12 @@ def _find_pdf_evidence(
             page_number = str(page.get("page", "?") or "?")
             document = str(page.get("document") or "").strip()
             citation = f"{document} p. {page_number}" if document else f"p. {page_number}"
+            field_context = " ".join(
+                lines[max(0, index - 1):min(len(lines), index + 2)] + [excerpt_line]
+            )
             if (
                 orderable_part_number
-                and _line_contains_sibling_part_number(excerpt_line, orderable_part_number)
+                and _line_contains_sibling_part_number(field_context, orderable_part_number)
             ):
                 # A family datasheet may put values for several order codes in
                 # one row. Keep this value unknown unless its row names this MPN
@@ -3144,13 +3184,29 @@ def build_pdf_field_evidence(
     )
     for spec in fields:
         aliases = tuple(alias.casefold() for alias in (spec.pdf_aliases or (spec.label.casefold(),)))
+        original_hfe_sibling_mpn = (
+            _hfe_pdf_table_has_sibling_part_number(original_pdf, original_mpn)
+            if spec.key == "dc_current_gain"
+            else False
+        )
+        candidate_hfe_sibling_mpn = (
+            _hfe_pdf_table_has_sibling_part_number(candidate_pdf, candidate_mpn)
+            if spec.key == "dc_current_gain"
+            else False
+        )
         original_hfe_measurements = (
-            _find_hfe_pdf_measurements(original_pdf)
+            _find_hfe_pdf_measurements(
+                original_pdf,
+                orderable_part_number=original_mpn,
+            )
             if spec.key == "dc_current_gain"
             else []
         )
         candidate_hfe_measurements = (
-            _find_hfe_pdf_measurements(candidate_pdf)
+            _find_hfe_pdf_measurements(
+                candidate_pdf,
+                orderable_part_number=candidate_mpn,
+            )
             if spec.key == "dc_current_gain"
             else []
         )
@@ -3182,16 +3238,24 @@ def build_pdf_field_evidence(
         if spec.key == "tolerance" and profile.id in PASSIVE_FAMILY_IDS:
             if not original_value:
                 original_value, original_page, original_excerpt = _find_inline_passive_tolerance(
-                    original_pdf, profile
+                    original_pdf,
+                    profile,
+                    orderable_part_number=original_mpn,
                 )
             if not candidate_value:
                 candidate_value, candidate_page, candidate_excerpt = _find_inline_passive_tolerance(
-                    candidate_pdf, profile
+                    candidate_pdf,
+                    profile,
+                    orderable_part_number=candidate_mpn,
                 )
-        if original_hfe_measurements:
+        if original_hfe_sibling_mpn:
+            original_value = original_page = original_excerpt = ""
+        elif original_hfe_measurements:
             first = original_hfe_measurements[0]
             original_value, original_page, original_excerpt = first["value"], first["page"], first["excerpt"]
-        if candidate_hfe_measurements:
+        if candidate_hfe_sibling_mpn:
+            candidate_value = candidate_page = candidate_excerpt = ""
+        elif candidate_hfe_measurements:
             first = candidate_hfe_measurements[0]
             candidate_value, candidate_page, candidate_excerpt = first["value"], first["page"], first["excerpt"]
         if spec.key == "package":

@@ -346,6 +346,36 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(values["power_dissipation"]["Original PDF value"], "Not found")
         self.assertEqual(values["transition_frequency"]["Original PDF value"], "300 MHz")
 
+    def test_hfe_table_does_not_transfer_a_sibling_part_measurement(self):
+        pdf = {
+            "available": True,
+            "pages": [
+                {"page": 1, "text": "Diotec Semiconductor 2N3904"},
+                {
+                    "page": 2,
+                    "document": "Diotec transistor datasheet",
+                    "text": (
+                        "DC current gain (hFE)\n"
+                        "2N3906\n"
+                        "IC = 0.1 mA, VCE = 1 V\n"
+                        "IC = 1 mA, VCE = 1 V\n"
+                        "hFE\n40\n70"
+                    ),
+                },
+            ],
+        }
+        hfe = next(
+            row for row in build_pdf_field_evidence(
+                pdf,
+                {},
+                "Bipolar transistor",
+                original_mpn="2N3904",
+            )
+            if row["Key"] == "dc_current_gain"
+        )
+        self.assertEqual(hfe["Original PDF value"], "Not found")
+        self.assertEqual(hfe["Original PDF measurements"], [])
+
     def test_hfe_values_with_missing_or_different_conditions_need_verification(self):
         profile = datasheet_comparison.get_family_profile("Bipolar transistor")
         hfe_spec = next(
@@ -1184,6 +1214,24 @@ class DatasheetComparisonTests(unittest.TestCase):
 
 
 
+    def test_inline_passive_tolerance_ignores_sibling_mpn_rows(self):
+        profile = datasheet_comparison.get_family_profile("Resistor")
+        pdf = {
+            "pages": [{
+                "page": 1,
+                "text": (
+                    "Yageo RC0603FR-0710KL\n"
+                    "Resistance: RC0603FR-0710KM 10k Ohm ±1%"
+                ),
+            }],
+        }
+        value, _citation, _excerpt = datasheet_comparison._find_inline_passive_tolerance(
+            pdf,
+            profile,
+            orderable_part_number="RC0603FR-0710KL",
+        )
+        self.assertEqual(value, "")
+
     def test_frequency_value_is_bound_to_the_exact_part_row(self):
         sibling_pdf = {
             "available": True,
@@ -1223,6 +1271,30 @@ class DatasheetComparisonTests(unittest.TestCase):
             )
         }
         self.assertEqual(exact_rows["frequency_mhz"]["Original PDF value"], "400 kHz")
+
+        wrapped_sibling_pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Microchip 24xx256 datasheet",
+                "text": (
+                    "Microchip 24LC256-I/SN\n"
+                    "24AA256\n"
+                    "Maximum Clock Frequency\n"
+                    "400 kHz"
+                ),
+            }],
+        }
+        wrapped_sibling_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                wrapped_sibling_pdf, {}, "Logic / interface IC",
+                original_mpn="24LC256-I/SN",
+            )
+        }
+        self.assertEqual(
+            wrapped_sibling_rows["frequency_mhz"]["Original PDF value"],
+            "Not found",
+        )
 
     def test_unextracted_field_is_not_reported_as_absent_from_the_full_datasheet(self):
         row = {
