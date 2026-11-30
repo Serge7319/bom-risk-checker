@@ -2203,6 +2203,14 @@ def _is_specific_pdf_field_value(
         # that are not the device's operating / absolute supply rating.
         if _looks_like_supply_test_condition(text):
             return False
+        # Preserve established wording used after otherwise numeric ratings,
+        # such as "3 V to 32 V single supply".
+        voltage_text = re.sub(
+            r"\s+(?:single|dual)[- ]supply\s*$",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
         number = r"(?:[±+\-−]\s*)?\d+(?:[.,]\d+)?"
         voltage_unit = r"(?:mV|kV|V)"
         value_or_range = (
@@ -2210,13 +2218,13 @@ def _is_specific_pdf_field_value(
             rf"(?:\s*(?:to|[-–])\s*{number}\s*(?:{voltage_unit})?)?"
             rf"(?:\s*(?:±|\+/-)\s*\d+(?:[.,]\d+)?\s*%)?"
         )
-        if not re.fullmatch(value_or_range, text, re.IGNORECASE):
+        if not re.fullmatch(value_or_range, voltage_text, re.IGNORECASE):
             return False
         # An explicit voltage unit in the value, or a unit printed beside the
         # field label, is required. This rejects fractions such as 1/16W and
         # unrelated prose that happens to contain two numbers.
         return bool(
-            re.search(rf"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*{voltage_unit}\b", text, re.IGNORECASE)
+            re.search(rf"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*{voltage_unit}\b", voltage_text, re.IGNORECASE)
             or unit_declared
         )
     if key == "architecture" and str(getattr(field_spec, "label", "")).casefold() == "device family":
