@@ -453,7 +453,7 @@ class ComparePartsCoreTests(unittest.TestCase):
         mpn_a = "ATF16V8B-15JU"
         mpn_b = "ATF16V8B-10JU"
 
-        def evidence_for(mpn, max_ns):
+        def evidence_for(mpn):
             product_page = {
                 "available": True,
                 "source_type": "authorized_distributor_api",
@@ -476,17 +476,25 @@ class ComparePartsCoreTests(unittest.TestCase):
                         "page": 1,
                         "text": (
                             "Atmel ATF16V8B, ATF16V8BQ, and ATF16V8BQL\n"
-                            "Operating Temperature Ambient Industrial -40oC to +85oC\n"
-                            "All speed ranges use the full 5.0V ±10% range."
+                            "Industrial\n"
+                            "Operating Temperature (Ambient) -40oC to +85oC\n"
+                            "VCC Power Supply 5.0V\uf020\uf0b1 10%"
                         ),
                     },
                     {
                         "page": 6,
                         "text": (
-                            "AC Characteristics\n"
-                            "Symbol Parameter Condition -10 Min Max -15 Min Max Units\n"
-                            f"tPD Input or Feedback to Non-Registered Output 8 outputs switching 3 10 3 {max_ns} ns\n"
-                            "Timing measurement reference is 1.5V. Input AC driving levels are 0.0V 3.0V."
+                            "3.5 AC Characteristics\n"
+                            "Table 3-4. AC Characteristics\n"
+                            "Symbol Parameter\n"
+                            "-10 -15\n"
+                            "UnitsMin Max Min Max\n"
+                            "tPD\n"
+                            "Input or Feedback to\n"
+                            "Non-Registered Output 8 outputs switching 3 10 3 15 ns\n"
+                            "tCF Clock to Feedback 6 8 ns\n"
+                            "Note 1. Timing measurement reference is 1.5V. "
+                            "Input AC driving levels are 0.0V 3.0V."
                         ),
                     },
                 ],
@@ -507,10 +515,7 @@ class ComparePartsCoreTests(unittest.TestCase):
                 ),
             }
 
-        evidence = {
-            mpn_a: evidence_for(mpn_a, "15"),
-            mpn_b: evidence_for(mpn_b, "10"),
-        }
+        evidence = {mpn: evidence_for(mpn) for mpn in (mpn_a, mpn_b)}
         self.assertFalse(evidence[mpn_a]["identity"]["verified"])
         self.assertFalse(evidence[mpn_b]["identity"]["verified"])
         part_a = {
@@ -543,13 +548,17 @@ class ComparePartsCoreTests(unittest.TestCase):
             "links to this Microchip Technology ATF16V8B family datasheet",
             comparison["datasheet_identity"]["part_a"]["reason"],
         )
-        self.assertIn("Maximum 15 ns", row["Part A"])
-        self.assertIn("Maximum 10 ns", row["Part B"])
-        self.assertIn("8 outputs switching", row["Part A"])
-        self.assertIn("8 outputs switching", row["Part B"])
-        self.assertIn("VCC=5.0V ±10%", row["Part A"])
-        self.assertIn("VCC=5.0V ±10%", row["Part B"])
-        self.assertIn("family datasheet linked from verified exact-MPN product record", row["Evidence"])
+        for part_key, expected_max in (("Part A", "15"), ("Part B", "10")):
+            self.assertIn(f"Maximum {expected_max} ns", row[part_key])
+            self.assertIn("8 outputs switching", row[part_key])
+            self.assertIn("VCC=5.0V ±10%", row[part_key])
+            self.assertIn("industrial TA=-40°C to +85°C", row[part_key])
+            self.assertIn("timing reference=1.5V", row[part_key])
+            self.assertIn("input AC levels=0.0V to 3.0V", row[part_key])
+        self.assertIn(
+            "family datasheet linked from verified exact-MPN product record",
+            row["Evidence"],
+        )
         self.assertEqual(row["Assessment"], FINDING_MATERIAL)
 
     def test_siemens_ertec_asic_codes_use_official_identity_verified_datasheets(self):
@@ -619,12 +628,12 @@ class ComparePartsCoreTests(unittest.TestCase):
             )
             self.assertTrue(manufacturer_source["identity_verified"])
 
-    def test_parser_scans_siemens_mpn_beyond_old_page_cap(self):
+    def test_parser_scans_138_page_siemens_datasheet_order_code_at_page_129(self):
         from types import SimpleNamespace
 
         from src.datasheet_comparison import _parse_datasheet_pdf, verify_datasheet_identity
 
-        mpn = "6ES7195-0BH02-0XA0"
+        mpn = "6ES7195-0BH03-0XA0"
 
         class FakePage:
             def __init__(self, text):
@@ -633,16 +642,16 @@ class ComparePartsCoreTests(unittest.TestCase):
             def extract_text(self):
                 return self.text
 
-        page_texts = ["General technical information"] * 74
+        page_texts = ["General technical information"] * 128
         page_texts.append(f"Ordering information\nSiemens AG\nOrder code {mpn}")
-        page_texts.extend(["Additional notes"] * 5)
+        page_texts.extend(["Additional notes"] * 9)
         reader = SimpleNamespace(pages=[FakePage(text) for text in page_texts])
 
         with patch("pypdf.PdfReader", return_value=reader):
             document = _parse_datasheet_pdf(b"%PDF-1.7 test", "https://example.com/siemens.pdf")
 
-        self.assertEqual(document["document_page_count"], 80)
-        self.assertEqual(document["pages_examined"], 80)
+        self.assertEqual(document["document_page_count"], 138)
+        self.assertEqual(document["pages_examined"], 138)
         self.assertFalse(document["page_cap_applied"])
         self.assertTrue(document["search_complete"])
         self.assertTrue(
