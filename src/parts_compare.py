@@ -1659,10 +1659,16 @@ def build_parts_comparison(
     verified_a = bool((datasheet_identity.get("part_a") or {}).get("verified"))
     verified_b = bool((datasheet_identity.get("part_b") or {}).get("verified"))
     package_dimension_a = (
-        extract_datasheet_dimension_evidence(document_a) if verified_a else []
+        extract_datasheet_dimension_evidence(
+            document_a, expected_package=str(part_a.get("package") or "")
+        )
+        if verified_a else []
     )
     package_dimension_b = (
-        extract_datasheet_dimension_evidence(document_b) if verified_b else []
+        extract_datasheet_dimension_evidence(
+            document_b, expected_package=str(part_b.get("package") or "")
+        )
+        if verified_b else []
     )
     package_dimension_conflicts = compare_datasheet_dimension_evidence(
         package_dimension_a, package_dimension_b
