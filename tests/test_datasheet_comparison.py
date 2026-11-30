@@ -738,9 +738,16 @@ class DatasheetComparisonTests(unittest.TestCase):
                     "page": 23,
                     "text": (
                         "20J — 20-lead Plastic J-leaded Chip Carrier (PLCC)\n"
-                        "Package outline dimensions\n"
-                        "Body width 10.033 mm\n"
-                        "Lead pitch 1.270 mm"
+                        "COMMON DIMENSIONS\n"
+                        "(Unit of Measure = mm)\n"
+                        "SYMBOL MIN NOM MAX NOTE\n"
+                        "A 4.191 – 4.572\n"
+                        "A1 2.286 – 3.048\n"
+                        "D 9.779 – 10.033\n"
+                        "D1 8.890 – 9.042 Note 2\n"
+                        "e 1.270 TYP\n"
+                        "Notes:\n"
+                        "Lead coplanarity is 0.102 mm maximum"
                     ),
                 },
             ]
@@ -753,7 +760,8 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertTrue(excerpts)
         self.assertTrue(all(item["page"] == 23 for item in excerpts))
         self.assertTrue(all("TSSOP" not in item["excerpt"] for item in excerpts))
-        self.assertTrue(any("10.033 mm" in item["excerpt"] for item in excerpts))
+        self.assertTrue(any("D 9.779 – 10.033 mm" in item["excerpt"] for item in excerpts))
+        self.assertTrue(any("D1 8.890 – 9.042 mm" in item["excerpt"] for item in excerpts))
 
     def test_dimension_evidence_deduplicates_repeated_geometry_lines(self):
         excerpts = extract_datasheet_dimension_evidence(
