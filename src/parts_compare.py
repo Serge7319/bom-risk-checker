@@ -14,6 +14,8 @@ from typing import Any, Mapping, MutableMapping
 from src.component_family_profiles import get_family_profile, infer_family_id
 from src.datasheet_comparison import (
     build_datasheet_comparison,
+    atf16v8b_family_identity_binding,
+    is_verified_exact_part_record_source,
     build_engineering_evidence_assessment,
     customer_facing_evidence_text,
     diagnostic_comparison_rows,
@@ -1173,6 +1175,10 @@ def summarize_exact_mpn_access_blockers(
     }
 
 
+def _comparison_source_url_key(value: Any) -> str:
+    return str(value or "").strip().split("#", 1)[0].casefold()
+
+
 def _comparison_document(
     part: Mapping[str, Any],
     explicit: Mapping[str, Any] | None,
@@ -1188,6 +1194,7 @@ def _comparison_document(
         or ""
     ).strip()
     manufacturer = str(part.get("manufacturer") or "").strip()
+    linked_datasheet_url = str(part.get("datasheet_url") or "").strip()
 
     explicit_doc: dict[str, Any] | None = None
     if isinstance(explicit, Mapping):
@@ -1211,7 +1218,7 @@ def _comparison_document(
     evidence = gather_part_evidence(
         mpn=requested_mpn,
         manufacturer=manufacturer,
-        datasheet_url=str(part.get("datasheet_url") or "").strip(),
+        datasheet_url=linked_datasheet_url,
         product_detail_url=str(
             part.get("product_detail_url")
             or part.get("supplier_url")
@@ -1226,10 +1233,10 @@ def _comparison_document(
         sources = list(explicit_doc.get("evidence_sources") or []) + sources
     verified = list(evidence.get("verified_documents") or [])
     if verified:
-        # Exact manufacturer product pages may be preferred for identity and
-        # lifecycle metadata, but they often omit engineering limits present in
-        # the linked datasheet PDF. Compare Parts needs the exact verified PDF
-        # for page-cited field extraction when one is available.
+        # Prefer an exact-MPN verified PDF when one exists. For the ATF16V8B
+        # family only, a verified exact-part product record may bind its own
+        # linked family datasheet when that PDF names the series but omits the
+        # orderable package/speed suffix.
         verified_pdfs = [
             document
             for document in verified
@@ -1238,7 +1245,60 @@ def _comparison_document(
             }
             and bool(document.get("pages"))
         ]
-        chosen = dict(verified_pdfs[0] if verified_pdfs else verified[0])
+        verified_exact_part_records = [
+            document
+            for document in verified
+            if is_verified_exact_part_record_source(document.get("source_type"))
+        ]
+        linked_family_pdf = None
+        if (
+            not verified_pdfs
+            and verified_exact_part_records
+            and requested_mpn
+            and linked_datasheet_url
+        ):
+            linked_urls = {_comparison_source_url_key(linked_datasheet_url)}
+            linked_urls.update(
+                _comparison_source_url_key(source.get("url"))
+                for source in sources
+                if isinstance(source, Mapping)
+                and source.get("source_type") == "manufacturer_or_supplier_datasheet"
+                and source.get("status") == "available"
+            )
+            for document in evidence.get("documents") or []:
+                if not isinstance(document, Mapping) or str(document.get("source_type") or "") not in {
+                    "manufacturer_pdf", "datasheet_pdf"
+                }:
+                    continue
+                document_url = _comparison_source_url_key(
+                    document.get("final_url") or document.get("source_url")
+                )
+                if not document_url or document_url not in linked_urls:
+                    continue
+                family_binding = atf16v8b_family_identity_binding(
+                    document,
+                    manufacturer=manufacturer,
+                    mpn=requested_mpn,
+                )
+                if not family_binding:
+                    continue
+                exact_part_record = verified_exact_part_records[0]
+                linked_family_pdf = dict(document)
+                linked_family_pdf["identity_binding"] = {
+                    **family_binding,
+                    "exact_part_source_verified": True,
+                    "exact_part_source_type": str(exact_part_record.get("source_type") or ""),
+                    "exact_part_source_url": str(
+                        exact_part_record.get("final_url")
+                        or exact_part_record.get("source_url")
+                        or ""
+                    ),
+                    "linked_url": str(
+                        document.get("final_url") or document.get("source_url") or ""
+                    ),
+                }
+                break
+        chosen = dict(verified_pdfs[0] if verified_pdfs else linked_family_pdf or verified[0])
         chosen["evidence_sources"] = sources
         chosen["evidence_search"] = {
             "verified_document_count": len(verified),
