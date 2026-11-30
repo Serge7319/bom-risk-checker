@@ -65,6 +65,7 @@ class DatasheetComparisonTests(unittest.TestCase):
             "page": 4,
             "text": (
                 "Operating Temperature (Ambient) -40oC to +85oC\n"
+                "VCC Power Supply 5.0V ±10%\n"
                 "ATF16V8B Device Family\n"
                 "Macrocells can be configured as a registered output, combinatorial I/O, "
                 "combinatorial output, or dedicated input.\n"
@@ -79,6 +80,7 @@ class DatasheetComparisonTests(unittest.TestCase):
             rows["temperature_range"]["Original PDF value"],
             "-40°C to +85°C",
         )
+        self.assertEqual(rows["voltage_range"]["Original PDF value"], "5.0V ±10%")
         self.assertEqual(rows["architecture"]["Original PDF value"], "ATF16V8B")
         self.assertEqual(rows["logic_resources"]["Original PDF value"], "Not found")
         self.assertEqual(rows["pinout"]["Original PDF value"], "Not found")

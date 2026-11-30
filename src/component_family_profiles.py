@@ -590,7 +590,7 @@ _register(FamilyProfile(
         _f("io_count", "I/O count", compare=COMPARE_LIMIT_GE, required=True,
            pdf=("number of i/o",), role="min", digikey=("Number of I/O",), mouser=("Number of I/Os",)),
         _f("voltage_range", "Voltage domains", compare=COMPARE_EXACT, required=True, unit="V",
-           pdf=("voltage - supply",), role="range",
+           pdf=("voltage - supply", "vcc power supply"), role="range",
            digikey=("Voltage - Supply",), mouser=("Supply Voltage",)),
         _f("pinout", "Pinout / configuration compatibility", compare=COMPARE_EXACT, required=True,
            pdf=("pinout", "pin configuration", "pin assignment"), role="text"),
