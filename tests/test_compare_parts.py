@@ -447,6 +447,89 @@ class ComparePartsCoreTests(unittest.TestCase):
         self.assertNotIn("CompareMode", text)
         self.assertNotIn("ValueRole", text)
 
+    def test_compare_parts_uses_verified_datasheet_pdf_over_product_page_for_fields(self):
+        from src.datasheet_comparison import verify_datasheet_identity
+
+        mpn_a = "ATF16V8B-15JU"
+        mpn_b = "ATF16V8B-10JU"
+
+        def evidence_for(mpn, max_ns):
+            product_page = {
+                "available": True,
+                "source_type": "manufacturer_product_page",
+                "source_name": "Microchip product page",
+                "pages": [{"page": 1, "text": f"Microchip Technology {mpn}\nProduct overview"}],
+            }
+            datasheet_pdf = {
+                "available": True,
+                "source_type": "datasheet_pdf",
+                "source_name": "Microchip ATF16V8B datasheet",
+                "pages": [{
+                    "page": 6,
+                    "text": (
+                        f"Microchip Technology {mpn}\n"
+                        "DC and AC Operating Conditions\n"
+                        "Operating Temperature Ambient Industrial -40oC to +85oC\n"
+                        "Power Supply VCC Industrial 5.0V ±10%\n"
+                        "AC Characteristics\n"
+                        "Symbol Parameter Condition -10 Min Max -15 Min Max Units\n"
+                        f"tPD Input or Feedback to Non-Registered Output 8 outputs switching 3 10 3 {max_ns} ns\n"
+                        "Timing measurement reference is 1.5V. Input AC driving levels are 0.0V 3.0V."
+                    ),
+                }],
+            }
+            return {
+                "sources": [{
+                    "source": "linked_datasheet",
+                    "source_type": "manufacturer_or_supplier_datasheet",
+                    "status": "available",
+                    "identity_verified": True,
+                    "url": "https://example.com/atf16v8b.pdf",
+                }],
+                "documents": [product_page, datasheet_pdf],
+                "verified_documents": [product_page, datasheet_pdf],
+                "primary_document": product_page,
+                "identity": verify_datasheet_identity(
+                    datasheet_pdf, manufacturer="Microchip Technology", mpn=mpn
+                ),
+            }
+
+        evidence = {
+            mpn_a: evidence_for(mpn_a, "15"),
+            mpn_b: evidence_for(mpn_b, "10"),
+        }
+        part_a = {
+            "manufacturer_part_number": mpn_a,
+            "manufacturer": "Microchip Technology",
+            "description": "ATF16V8B programmable logic device",
+            "package": "20-LCC (J-Lead)",
+            "pin_count": 20,
+            "logic_resources": 8,
+        }
+        part_b = {**part_a, "manufacturer_part_number": mpn_b}
+
+        with patch(
+            "src.compare_evidence_search.gather_part_evidence",
+            side_effect=lambda **kwargs: evidence[kwargs["mpn"]],
+        ):
+            comparison = build_parts_comparison(
+                part_a,
+                part_b,
+                extract_linked_datasheets=True,
+            )
+
+        row = next(
+            row for row in comparison["rows"]
+            if row["Attribute"] == "Maximum propagation delay (tPD)"
+        )
+        self.assertTrue(comparison["datasheet_identity"]["part_a"]["verified"])
+        self.assertTrue(comparison["datasheet_identity"]["part_b"]["verified"])
+        self.assertIn("Maximum 15 ns", row["Part A"])
+        self.assertIn("Maximum 10 ns", row["Part B"])
+        self.assertIn("8 outputs switching", row["Part A"])
+        self.assertIn("8 outputs switching", row["Part B"])
+        self.assertEqual(row["Assessment"], FINDING_MATERIAL)
+
     def test_run_compare_parts_uses_lookup(self):
         empty_evidence = {
             "sources": [],
