@@ -1443,6 +1443,30 @@ def _part_for_verified_datasheet(
     return updated
 
 
+def _expected_package_for_dimension_evidence(
+    part: Mapping[str, Any],
+    rows: list[Mapping[str, Any]],
+    *,
+    value_column: str,
+) -> str:
+    """Use the resolved Package comparison value when the lookup record omits it."""
+    for row in rows:
+        if not isinstance(row, Mapping) or str(row.get("Key") or "").casefold() != "package":
+            continue
+        value = str(row.get(value_column) or "").strip()
+        if value.casefold() not in {
+            "",
+            "not available",
+            "not stated",
+            "not stated in this datasheet",
+            "not stated in retrieved evidence",
+            "unknown",
+            "n/a",
+        }:
+            return value
+    return str(part.get("package") or "").strip()
+
+
 def build_parts_comparison(
     part_a: Mapping[str, Any],
     part_b: Mapping[str, Any],
@@ -1660,13 +1684,19 @@ def build_parts_comparison(
     verified_b = bool((datasheet_identity.get("part_b") or {}).get("verified"))
     package_dimension_a = (
         extract_datasheet_dimension_evidence(
-            document_a, expected_package=str(part_a.get("package") or "")
+            document_a,
+            expected_package=_expected_package_for_dimension_evidence(
+                part_a, rows, value_column="Original"
+            ),
         )
         if verified_a else []
     )
     package_dimension_b = (
         extract_datasheet_dimension_evidence(
-            document_b, expected_package=str(part_b.get("package") or "")
+            document_b,
+            expected_package=_expected_package_for_dimension_evidence(
+                part_b, rows, value_column="Candidate"
+            ),
         )
         if verified_b else []
     )
