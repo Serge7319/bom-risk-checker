@@ -18,6 +18,32 @@ from tests.fixtures.sandbox_auth_accounts import (
 FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/synthetic_bom_25parts.csv"
 
 
+def test_live_compare_payload_exposes_the_family_display_name():
+    from apps.api.migration_tools import _comparison_payload_from_engine
+
+    label = "Programmable logic (FPGA / CPLD / PAL / GAL / PLD)"
+    payload = _comparison_payload_from_engine(
+        workspace_id="workspace",
+        part_a="ATF16V8B-15JU",
+        part_b="ATF16V8B-10JU",
+        analysis_id=None,
+        mode="legacy-supplier-engine",
+        engine_result={
+            "comparison": {
+                "family": "FPGA / CPLD",
+                "family_display_name": label,
+                "rows": [],
+                "counts": {},
+                "part_a": {"mpn": "ATF16V8B-15JU"},
+                "part_b": {"mpn": "ATF16V8B-10JU"},
+            }
+        },
+    )
+
+    assert payload["family_display_name"] == label
+    assert payload["comparison"]["family_display_name"] == label
+
+
 @pytest.fixture(autouse=True)
 def _sandbox_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CADIVOR_SANDBOX_AUTH_SECRET", "test-sandbox-auth-secret-key")

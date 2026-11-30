@@ -22,6 +22,44 @@ from src.plans import get_plan
 
 
 class DatasheetComparisonTests(unittest.TestCase):
+    def test_atf16v8b_speed_grade_uses_matching_tpd_columns_and_conditions(self):
+        pdf = {"pages": [{
+            "page": 5,
+            "document": "Microchip ATF16V8B datasheet",
+            "text": (
+                "DC and AC Operating Conditions\n"
+                "Operating Temperature Ambient Industrial -40oC to +85oC\n"
+                "Power Supply VCC Industrial 5.0V ±10%\n"
+                "AC Characteristics\n"
+                "Symbol Parameter Condition -10 Min Max -15 Min Max Units\n"
+                "tPD Input or Feedback to Non-Registered Output 8 outputs switching "
+                "3 10 3 15 ns\n"
+                "Timing measurement reference is 1.5V. Input AC driving levels are "
+                "0.0V 3.0V, unless otherwise specified."
+            ),
+        }]}
+        rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(
+                pdf,
+                pdf,
+                "FPGA / CPLD",
+                original_mpn="ATF16V8B-15JU",
+                candidate_mpn="ATF16V8B-10JU",
+            )
+        }
+        row = rows["max_propagation_delay"]
+        self.assertIn("Maximum 15 ns", row["Original PDF value"])
+        self.assertIn("Maximum 10 ns", row["Candidate PDF value"])
+        self.assertEqual(row["Status"], "Different")
+        condition_a = datasheet_comparison.extract_test_condition(row["Original PDF value"])
+        condition_b = datasheet_comparison.extract_test_condition(row["Candidate PDF value"])
+        self.assertEqual(condition_a, condition_b)
+        self.assertIn("8 outputs switching", condition_a)
+        self.assertIn("VCC=5.0V ±10%", condition_a)
+        self.assertIn("-40°C to +85°C", condition_a)
+        self.assertIn("timing reference=1.5V", condition_a)
+
     def test_capacitor_comparison_is_family_aware_and_marks_differences(self):
         original = {
             "description": "0.1 uF 50V X7R Ceramic Capacitor",

@@ -929,6 +929,7 @@ def compare_parts_payload(
             "gap": gap,
             "finding": finding,
             "family": (comparison.get("family") or comparison.get("family_meta") or {}),
+            "family_display_name": comparison.get("family_display_name") or "General electronic component",
             "family_mismatch": family_mismatch,
             "engineering_evidence_summary": comparison.get("engineering_evidence_summary") or "",
             "engineering_evidence_status": comparison.get("engineering_evidence_status") or "unverified",
@@ -945,6 +946,8 @@ def compare_parts_payload(
             "comparison": {
                 k: comparison.get(k)
                 for k in (
+                    "family",
+                    "family_display_name",
                     "overall_finding",
                     "finding",
                     "summary",
@@ -1042,6 +1045,9 @@ def _comparison_payload_from_engine(
         "gap": gap,
         "finding": finding,
         "family": comparison.get("family") or "General electronic component",
+        "family_display_name": comparison.get("family_display_name")
+        or comparison.get("family")
+        or "General electronic component",
         "family_mismatch": bool(comparison.get("family_mismatch")),
         "engineering_evidence_summary": comparison.get("engineering_evidence_summary") or "",
         "engineering_evidence_status": comparison.get("engineering_evidence_status") or "unverified",
