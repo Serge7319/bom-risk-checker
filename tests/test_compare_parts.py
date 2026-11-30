@@ -820,35 +820,35 @@ class ComparePartsCoreTests(unittest.TestCase):
                     "page": 1,
                     "document": "Microchip ATF16V8B family datasheet",
                     "text": (
-                        "Atmel-0364K-PLD-ATF16V8B-8BQ-8BQL-Datasheet_072014\\n"
+                        "Atmel-0364K-PLD-ATF16V8B-8BQ-8BQL-Datasheet_072014\n"
                         "The Atmel® ATF16V8B(QL) is a high-performance CMOS "
                         "Electrically-Erasable Programmable Logic Device. All "
                         "speed ranges are specified over the full 5.0V "
-                        "\\uf0b1 10% range for industrial temperature range."
+                        "\uf0b1 10% range for industrial temperature range."
                     ),
                 },
                 {
                     "page": 4,
                     "document": "Microchip ATF16V8B family datasheet",
                     "text": (
-                        "3.3 DC and AC Operating Conditions\\n"
-                        "Industrial\\n"
-                        "Operating Temperature (Ambient) -40oC to +85oC\\n"
-                        "VCC Power Supply 5.0V\\uf020\\uf0b1 10%"
+                        "3.3 DC and AC Operating Conditions\n"
+                        "Industrial\n"
+                        "Operating Temperature (Ambient) -40oC to +85oC\n"
+                        "VCC Power Supply 5.0V\uf020\uf0b1 10%"
                     ),
                 },
                 {
                     "page": 6,
                     "document": "Microchip ATF16V8B family datasheet",
                     "text": (
-                        "3.5 AC Characteristics\\n"
-                        "Table 3-4. AC Characteristics (1)\\n"
-                        "Symbol Parameter\\n"
-                        "-10 -15\\n"
-                        "UnitsMin Max Min Max\\n"
-                        "tPD\\n"
-                        "Input or Feedback to\\n"
-                        "Non-Registered Output 8 outputs switching 3 10 3 15 ns\\n"
+                        "3.5 AC Characteristics\n"
+                        "Table 3-4. AC Characteristics (1)\n"
+                        "Symbol Parameter\n"
+                        "-10 -15\n"
+                        "UnitsMin Max Min Max\n"
+                        "tPD\n"
+                        "Input or Feedback to\n"
+                        "Non-Registered Output 8 outputs switching 3 10 3 15 ns\n"
                         "Note 1. Timing measurement reference is 1.5V. "
                         "Input AC driving levels are 0.0V 3.0V, unless otherwise specified."
                     ),
@@ -870,7 +870,7 @@ class ComparePartsCoreTests(unittest.TestCase):
                         "page": "DigiKey product listing",
                         "document": "DigiKey product listing",
                         "text": (
-                            "Manufacturer: Microchip Technology Inc.\\n"
+                            "Manufacturer: Microchip Technology Inc.\n"
                             f"Model: {mpn}"
                         ),
                     }
