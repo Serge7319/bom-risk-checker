@@ -2137,6 +2137,14 @@ def _is_specific_pdf_field_value(
         return _is_specific_package_designation(text)
     if key == "pin_count":
         return bool(re.fullmatch(r"\d{1,3}(?:\s*[- ]?\s*(?:pins?|balls?))?", text, re.IGNORECASE))
+    if key == "logic_resources":
+        resource_count = (
+            r"\d+(?:[.,]\d+)?(?:\s*(?:logic elements?|logic cells?|macrocells?|"
+            r"LUTs?|look[- ]?up tables?|system gates?))?"
+        )
+        if not re.fullmatch(resource_count, text, re.IGNORECASE):
+            return False
+        return bool(re.search(r"\b(?:logic elements?|logic cells?|macrocells?|LUTs?|look[- ]?up tables?|system gates?)\b", text, re.IGNORECASE) or unit_declared)
     if key == "pinout":
         # Require actual pin/ball identifiers or explicit signal assignments.
         # A page number, memory size, or generic "configuration" paragraph is
@@ -2189,7 +2197,7 @@ def _is_specific_pdf_field_value(
             key, text, unit_declared=unit_declared
         )
     if key == "temperature_range":
-        return bool(re.search(r"[+\-−]?\d+(?:[.,]\d+)?\s*(?:°\s*[CF]|deg(?:rees?)?\s*[CF])", text, re.IGNORECASE))
+        return bool(re.search(r"[+\-−]?\d+(?:[.,]\d+)?\s*(?:(?:°|º|o)\s*[CF]|deg(?:rees?)?\s*[CF])", text, re.IGNORECASE))
     if key == "voltage_range":
         # Reject electrical-characteristic *test conditions* such as "VS = ±14 V"
         # that are not the device's operating / absolute supply rating.
@@ -2210,6 +2218,15 @@ def _is_specific_pdf_field_value(
         return bool(
             re.search(rf"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?\s*{voltage_unit}\b", text, re.IGNORECASE)
             or unit_declared
+        )
+    if key == "architecture" and str(getattr(field_spec, "label", "")).casefold() == "device family":
+        # Family prose can contain technology words such as "logic" or
+        # "device". Accept only a short identifier-like value, with a digit,
+        # uppercase family token, or Roman-numeral generation marker.
+        identifier = r"[A-Za-z0-9][A-Za-z0-9.+/_-]*(?:\s+[A-Za-z0-9][A-Za-z0-9.+/_-]*){0,4}"
+        return bool(
+            re.fullmatch(identifier, text)
+            and re.search(r"\d|\b[A-Z]{2,}\b|\b(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\b", text)
         )
     if key in {"architecture", "device_type"}:
         return bool(re.search(
@@ -2393,7 +2410,10 @@ def _find_pdf_evidence(
             excerpt_line = compact
             unit_declared = (
                 field_spec is not None
-                and _pdf_label_declares_unit(field_spec, compact, labels)
+                and (
+                    _pdf_label_declares_unit(field_spec, compact, labels)
+                    or str(getattr(field_spec, "key", "")) == "logic_resources"
+                )
             )
             if field_spec is not None and str(getattr(field_spec, "key", "")) in {
                 "capacitance", "resistance", "inductance",
@@ -2455,6 +2475,10 @@ def _find_pdf_evidence(
                 field_spec, value, unit_declared=unit_declared
             ):
                 continue
+            if field_spec is not None and str(getattr(field_spec, "key", "")) == "temperature_range":
+                # Normalize OCR/PDF text variants such as "-40oC" for display
+                # and comparison while retaining the sign and numeric value.
+                value = re.sub(r"(?<=\d)\s*[oº]\s*(?=[CF]\b)", "°", value, flags=re.IGNORECASE)
             if field_spec is not None and str(getattr(field_spec, "key", "")) in {
                 "dielectric", "temperature_coefficient",
             }:

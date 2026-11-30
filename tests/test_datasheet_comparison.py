@@ -60,6 +60,40 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertIn("-40°C to +85°C", condition_a)
         self.assertIn("timing reference=1.5V", condition_a)
 
+    def test_pal_extraction_keeps_ocr_temperature_sign_and_rejects_prose_as_resources(self):
+        pdf = {"pages": [{
+            "page": 4,
+            "text": (
+                "Operating Temperature (Ambient) -40oC to +85oC\n"
+                "ATF16V8B Device Family\n"
+                "Macrocells can be configured as a registered output, combinatorial I/O, "
+                "combinatorial output, or dedicated input.\n"
+                "Ground During Programming -2.0V to +14.0V (1)\n"
+            ),
+        }]}
+        rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(pdf, {}, "FPGA / CPLD")
+        }
+        self.assertEqual(
+            rows["temperature_range"]["Original PDF value"],
+            "-40°C to +85°C",
+        )
+        self.assertEqual(rows["architecture"]["Original PDF value"], "ATF16V8B")
+        self.assertEqual(rows["logic_resources"]["Original PDF value"], "Not found")
+        self.assertEqual(rows["pinout"]["Original PDF value"], "Not found")
+
+    def test_pal_logic_resource_count_requires_a_numeric_value_next_to_resource_label(self):
+        pdf = {"pages": [{
+            "page": 2,
+            "text": "Number of Macrocells: 8",
+        }]}
+        rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(pdf, {}, "FPGA / CPLD")
+        }
+        self.assertEqual(rows["logic_resources"]["Original PDF value"], "8")
+
     def test_capacitor_comparison_is_family_aware_and_marks_differences(self):
         original = {
             "description": "0.1 uF 50V X7R Ceramic Capacitor",

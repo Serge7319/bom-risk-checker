@@ -574,7 +574,8 @@ _register(FamilyProfile(
     scoring_mode="resource_device", requires_pinout_for_dropin=True, architecture_meaningful=True,
     fields=(
         _f("architecture", "Device family", compare=COMPARE_TYPE, required=True,
-           pdf=("family", "series", "device"), digikey=("Series", "Family"), mouser=("Product Type", "Series")),
+           pdf=("device family", "product family", "device series", "product series"),
+           digikey=("Series", "Family"), mouser=("Product Type", "Series")),
         _f("logic_resources", "Logic resources", compare=COMPARE_LIMIT_GE, required=True,
            pdf=("logic elements", "lut", "macrocells", "system gates"), role="min",
            digikey=("Number of Logic Elements/Cells", "Number of LABs/CLBs", "Number of Macrocells"),
@@ -592,7 +593,7 @@ _register(FamilyProfile(
            pdf=("voltage - supply",), role="range",
            digikey=("Voltage - Supply",), mouser=("Supply Voltage",)),
         _f("pinout", "Pinout / configuration compatibility", compare=COMPARE_EXACT, required=True,
-           pdf=("pinout", "configuration", "programming"), role="text"),
+           pdf=("pinout", "pin configuration", "pin assignment"), role="text"),
     ),
 ))
 
