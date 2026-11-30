@@ -464,19 +464,26 @@ class ComparePartsCoreTests(unittest.TestCase):
                 "available": True,
                 "source_type": "datasheet_pdf",
                 "source_name": "Microchip ATF16V8B datasheet",
-                "pages": [{
-                    "page": 6,
-                    "text": (
-                        f"Microchip Technology {mpn}\n"
-                        "DC and AC Operating Conditions\n"
-                        "Operating Temperature Ambient Industrial -40oC to +85oC\n"
-                        "Power Supply VCC Industrial 5.0V ±10%\n"
-                        "AC Characteristics\n"
-                        "Symbol Parameter Condition -10 Min Max -15 Min Max Units\n"
-                        f"tPD Input or Feedback to Non-Registered Output 8 outputs switching 3 10 3 {max_ns} ns\n"
-                        "Timing measurement reference is 1.5V. Input AC driving levels are 0.0V 3.0V."
-                    ),
-                }],
+                "final_url": "https://example.com/atf16v8b.pdf",
+                "pages": [
+                    {
+                        "page": 1,
+                        "text": (
+                            "Atmel ATF16V8B, ATF16V8BQ, and ATF16V8BQL\n"
+                            "Operating Temperature Ambient Industrial -40oC to +85oC\n"
+                            "All speed ranges use the full 5.0V ±10% range."
+                        ),
+                    },
+                    {
+                        "page": 6,
+                        "text": (
+                            "AC Characteristics\n"
+                            "Symbol Parameter Condition -10 Min Max -15 Min Max Units\n"
+                            f"tPD Input or Feedback to Non-Registered Output 8 outputs switching 3 10 3 {max_ns} ns\n"
+                            "Timing measurement reference is 1.5V. Input AC driving levels are 0.0V 3.0V."
+                        ),
+                    },
+                ],
             }
             return {
                 "sources": [{
@@ -487,7 +494,7 @@ class ComparePartsCoreTests(unittest.TestCase):
                     "url": "https://example.com/atf16v8b.pdf",
                 }],
                 "documents": [product_page, datasheet_pdf],
-                "verified_documents": [product_page, datasheet_pdf],
+                "verified_documents": [product_page],
                 "primary_document": product_page,
                 "identity": verify_datasheet_identity(
                     datasheet_pdf, manufacturer="Microchip Technology", mpn=mpn
@@ -498,6 +505,8 @@ class ComparePartsCoreTests(unittest.TestCase):
             mpn_a: evidence_for(mpn_a, "15"),
             mpn_b: evidence_for(mpn_b, "10"),
         }
+        self.assertFalse(evidence[mpn_a]["identity"]["verified"])
+        self.assertFalse(evidence[mpn_b]["identity"]["verified"])
         part_a = {
             "manufacturer_part_number": mpn_a,
             "manufacturer": "Microchip Technology",
@@ -505,6 +514,7 @@ class ComparePartsCoreTests(unittest.TestCase):
             "package": "20-LCC (J-Lead)",
             "pin_count": 20,
             "logic_resources": 8,
+            "datasheet_url": "https://example.com/atf16v8b.pdf",
         }
         part_b = {**part_a, "manufacturer_part_number": mpn_b}
 
@@ -524,10 +534,17 @@ class ComparePartsCoreTests(unittest.TestCase):
         )
         self.assertTrue(comparison["datasheet_identity"]["part_a"]["verified"])
         self.assertTrue(comparison["datasheet_identity"]["part_b"]["verified"])
+        self.assertIn(
+            "links to this Microchip Technology ATF16V8B family datasheet",
+            comparison["datasheet_identity"]["part_a"]["reason"],
+        )
         self.assertIn("Maximum 15 ns", row["Part A"])
         self.assertIn("Maximum 10 ns", row["Part B"])
         self.assertIn("8 outputs switching", row["Part A"])
         self.assertIn("8 outputs switching", row["Part B"])
+        self.assertIn("VCC=5.0V ±10%", row["Part A"])
+        self.assertIn("VCC=5.0V ±10%", row["Part B"])
+        self.assertIn("family datasheet linked from verified exact-MPN product record", row["Evidence"])
         self.assertEqual(row["Assessment"], FINDING_MATERIAL)
 
     def test_run_compare_parts_uses_lookup(self):
