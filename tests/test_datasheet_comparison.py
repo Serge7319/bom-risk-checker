@@ -532,6 +532,31 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(values["package"]["Status"], "Needs data")
         self.assertEqual(values["pin_count"]["Status"], "Needs data")
 
+    def test_package_extraction_rejects_narrative_after_split_package_label(self):
+        pdf = {
+            "available": True,
+            "pages": [{
+                "page": 10,
+                "document": "Microchip EEPROM datasheet",
+                "text": (
+                    "24LC256-I/SN\n"
+                    "Package\n"
+                    "For the MSOP-8 package, up to two 24XX256 devices can be added "
+                    "for up to 512-Kbit of address space."
+                ),
+            }],
+        }
+
+        row = next(
+            row for row in build_pdf_field_evidence(
+                pdf, {}, "Regulator", original_mpn="24LC256-I/SN"
+            )
+            if row["Key"] == "package"
+        )
+
+        self.assertEqual(row["Original PDF value"], "Not found")
+        self.assertEqual(row["Status"], "Needs data")
+
     def test_explicit_hsoic_package_designation_is_preserved(self):
         pdf = {
             "available": True,

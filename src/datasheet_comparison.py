@@ -2327,6 +2327,16 @@ def _is_specific_pdf_field_value(
         return False
     key = str(getattr(field_spec, "key", "") or "")
     if key == "package":
+        # A package code inside a narrative sentence does not identify the
+        # exact orderable package. This occurs in family datasheets that say,
+        # for example, "For the MSOP-8 package, two devices can be added...".
+        if re.search(
+            r"\b(?:can|could|may|will|would|should|is|are|was|were|been|be|added|adds|"
+            r"includes?|contains?|supports?|allows?|available|depending)\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return False
         return _is_specific_package_designation(text)
     if key == "pin_count":
         return bool(re.fullmatch(r"\d{1,3}(?:\s*[- ]?\s*(?:pins?|balls?))?", text, re.IGNORECASE))
