@@ -1253,5 +1253,36 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertIn("no value for this field was extracted", merged[0]["Evidence"].casefold())
         self.assertIn("does not establish that the full document omits it", merged[0]["Evidence"].casefold())
         self.assertNotIn("does not list this field", merged[0]["Evidence"].casefold())
+    def test_extraction_summary_reports_page_caps_and_unreadable_pages(self):
+        summary = datasheet_comparison.datasheet_extraction_summary({
+            "available": True,
+            "pages": [{"page": 1, "text": "readable"}, {"page": 2, "text": "readable"}],
+            "text_page_count": 2,
+            "document_page_count": 200,
+            "pages_examined": 150,
+            "page_cap_applied": True,
+            "text_truncated": True,
+            "image_only_page_count": 148,
+            "search_complete": False,
+            "extraction_method": "native_pdf_text",
+            "ocr_supported": False,
+        })
+        self.assertIn("2 of 200 PDF page(s)", summary)
+        self.assertIn("Only the first 150 pages were examined", summary)
+        self.assertIn("not a full-document search", summary)
+        self.assertIn("truncated", summary)
+        self.assertIn("148 examined page(s) had no extractable text", summary)
+        self.assertIn("OCR is not supported", summary)
+
+    def test_extraction_summary_marks_unreported_limits_as_unknown(self):
+        summary = datasheet_comparison.datasheet_extraction_summary({
+            "available": True,
+            "pages": [{"page": 1, "text": "readable"}],
+        })
+        self.assertIn("full-document coverage cannot be confirmed", summary)
+        self.assertIn("text truncation", summary)
+        self.assertIn("image-only pages", summary)
+
+
 if __name__ == "__main__":
     unittest.main()

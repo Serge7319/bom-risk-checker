@@ -12,6 +12,7 @@ uploads are parsed in the reviewer session.
 """
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from io import BytesIO
 import ipaddress
@@ -949,42 +950,96 @@ def classify_distributor_cross_reference(record: Mapping[str, Any] | None) -> di
 
 
 def datasheet_extraction_summary(document: Mapping[str, Any] | None) -> str:
-    """Describe what was actually extracted, including any page limit."""
+    """Describe extracted PDF coverage without implying that unknown text is absent."""
     data = dict(document or {})
+    if not data:
+        return "No datasheet document was retrieved for this part."
     if not data.get("available"):
         reason = str(
             data.get("reason")
-            or "No readable PDF text was extracted. Open the linked PDF and review its drawings directly."
+            or "The PDF did not yield readable native text. Review it directly; OCR is not supported."
         )
         if data.get("page_cap_applied"):
             examined = int(data.get("pages_examined") or MAX_DATASHEET_PAGES)
             document_pages = int(data.get("document_page_count") or examined)
             reason = (
                 f"{reason} Only the first {examined} of {document_pages} pages were examined "
-                f"(limit {MAX_DATASHEET_PAGES}). This is not a full-document search."
+                f"(limit {MAX_DATASHEET_PAGES}); this is not a full-document search."
             )
         return reason
-    text_pages = int(data.get("text_page_count") or data.get("page_count") or 0)
-    sentences = [f"Readable text extracted from {text_pages} PDF page(s)."]
-    document_pages = data.get("document_page_count")
-    if document_pages not in (None, "") and int(document_pages) != text_pages:
-        sentences.append(f"The PDF has {int(document_pages)} page(s).")
+
+    pages = data.get("pages")
+    if not isinstance(pages, (list, tuple)):
+        pages = []
+
+    def coverage_int(value: Any) -> int | None:
+        if value in (None, ""):
+            return None
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return None
+
+    text_pages = coverage_int(data.get("text_page_count"))
+    if text_pages is None:
+        text_pages = coverage_int(data.get("page_count"))
+    if text_pages is None:
+        text_pages = len(pages)
+    document_pages = coverage_int(data.get("document_page_count"))
+
+    if document_pages is not None and text_pages < document_pages:
+        sentences = [
+            f"Readable text was extracted from {text_pages} of {document_pages} PDF page(s)."
+        ]
+    else:
+        sentences = [f"Readable text extracted from {text_pages} PDF page(s)."]
+
     if data.get("page_cap_applied"):
-        examined = int(data.get("pages_examined") or MAX_DATASHEET_PAGES)
+        examined = coverage_int(data.get("pages_examined")) or MAX_DATASHEET_PAGES
         sentences.append(
             f"Only the first {examined} pages were examined "
-            f"(limit {MAX_DATASHEET_PAGES}). This is not a full-document search."
+            f"(limit {MAX_DATASHEET_PAGES}); this is not a full-document search."
         )
+    elif data.get("search_complete") is False:
+        sentences.append("The source did not confirm complete PDF text coverage.")
+    elif (
+        "search_complete" not in data
+        and ("page_cap_applied" not in data or document_pages is None)
+    ):
+        sentences.append(
+            "The PDF page limit or total page count was not reported; "
+            "full-document coverage cannot be confirmed."
+        )
+
     if data.get("text_truncated"):
         sentences.append("Some page text was truncated at 5,000 characters.")
-    image_only = int(data.get("image_only_page_count") or 0)
+
+    image_only = coverage_int(data.get("image_only_page_count"))
     if image_only:
         sentences.append(
             f"{image_only} examined page(s) had no extractable text. OCR is not supported."
         )
+
+    missing_metadata = []
+    if "document_page_count" not in data:
+        missing_metadata.append("the total PDF page count")
+    if "pages_examined" not in data:
+        missing_metadata.append("the number of pages examined")
+    if "page_cap_applied" not in data:
+        missing_metadata.append("the page-limit status")
+    if "text_truncated" not in data:
+        missing_metadata.append("text truncation")
+    if "image_only_page_count" not in data:
+        missing_metadata.append("image-only pages")
+    if missing_metadata:
+        sentences.append(
+            "Extraction coverage metadata did not report "
+            + ", ".join(missing_metadata)
+            + "; full text coverage cannot be confirmed."
+        )
+
     sentences.append("Extraction method: native PDF text. OCR is not supported.")
     return " ".join(sentences)
-
 
 def _display_pin_count(part: dict) -> str:
     from integrations.pin_count import effective_footprint_pad_count
@@ -2200,8 +2255,9 @@ def _strip_expected_part_prefix(value: str, part_number: str) -> str:
 
 
 def _line_contains_sibling_part_number(text: str, part_number: str) -> bool:
-    """Reject a field value whose cited row explicitly names a different order code."""
-    expected = re.sub(r"[^A-Z0-9]", "", str(part_number or "").upper())
+    """Reject a cited field row only when it contains a plausible sibling MPN."""
+    raw_expected = str(part_number or "").strip().upper()
+    expected = re.sub(r"[^A-Z0-9]", "", raw_expected)
     if not expected:
         return False
 
@@ -2210,6 +2266,20 @@ def _line_contains_sibling_part_number(text: str, part_number: str) -> bool:
         r"PF|NF|UF|MF|F|NH|UH|MH|H|S|MS|US|NS|C|PINS?)$",
         re.IGNORECASE,
     )
+
+    target_codes = {expected}
+    for separator in ("-", "/"):
+        prefix = raw_expected.split(separator, 1)[0]
+        normalized_prefix = re.sub(r"[^A-Z0-9]", "", prefix)
+        if len(normalized_prefix) >= 5:
+            target_codes.add(normalized_prefix)
+
+    def code_shape(value: str) -> tuple[tuple[bool, int], ...]:
+        return tuple(
+            (match.group(0)[0].isdigit(), len(match.group(0)))
+            for match in re.finditer(r"\d+|[A-Z]+", value)
+        )
+
     for raw_token in re.findall(
         r"(?<![A-Za-z0-9])([A-Za-z0-9][A-Za-z0-9._/+\-]{4,})(?![A-Za-z0-9])",
         str(text or ""),
@@ -2220,14 +2290,21 @@ def _line_contains_sibling_part_number(text: str, part_number: str) -> bool:
             continue
         if _PACKAGE_FAMILY_RE.fullmatch(token) or unit_like.fullmatch(normalized):
             continue
-        # A short family code such as 24LC256 may be printed where the entered
-        # order code is 24LC256-I/SN. Keep that prefix; reject sibling codes
-        # such as 24AA256 so their values cannot be attributed to the wrong MPN.
+        # Family/base codes are allowed when they are an exact prefix of the
+        # entered MPN. A sibling must also have the same digit/letter structure
+        # and be close in spelling; this avoids treating names like ERTEC 200P-2
+        # as order codes for Siemens MPNs such as 6ES7195-0BH02-0XA0.
         if expected.startswith(normalized):
             continue
-        return True
+        candidate_shape = code_shape(normalized)
+        for target in target_codes:
+            if abs(len(normalized) - len(target)) > 2:
+                continue
+            if candidate_shape != code_shape(target):
+                continue
+            if SequenceMatcher(None, target, normalized, autojunk=False).ratio() >= 0.70:
+                return True
     return False
-
 
 def _pdf_label_declares_unit(field_spec: Any, line: str, labels: tuple[str, ...]) -> bool:
     """Return whether a unit is explicitly attached to a PDF field label.

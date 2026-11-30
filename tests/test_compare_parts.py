@@ -1399,6 +1399,15 @@ class ComparePartsUiWiringTests(unittest.TestCase):
         self.assertIn("datasheet_uploads=", page)
         self.assertIn("access_blockers", page)
 
+    def test_compare_page_discloses_pdf_extraction_coverage_in_both_modes(self):
+        root = Path(__file__).resolve().parents[1]
+        page = (root / "apps" / "web" / "src" / "app" / "compare-parts" / "page.tsx").read_text(encoding="utf-8")
+        helper = (root / "apps" / "web" / "src" / "lib" / "multiCompare.ts").read_text(encoding="utf-8")
+        self.assertIn("datasheet_extraction_coverage", page)
+        self.assertIn("coverage?.summary", page)
+        self.assertIn("record.extractionCoverage", page)
+        self.assertIn("datasheet_extraction_coverage", helper)
+
     def test_approved_compare_page_wires_the_add_part_slot(self):
         root = Path(__file__).resolve().parents[1]
         pages = (root / "src" / "ui" / "approved_pages.py").read_text(encoding="utf-8")
@@ -1512,6 +1521,43 @@ class ComparePartsUiWiringTests(unittest.TestCase):
         self.assertIn("p. 3", visible)
         self.assertIn("Source label: Mounting style", visible)
         self.assertNotIn("Key", visible_row)
+
+    
+    def test_parts_comparison_exposes_extraction_coverage_for_each_part(self):
+        document = {
+            "available": True,
+            "source_type": "manufacturer_pdf",
+            "pages": [{"page": 1, "text": "KEMET C0603C104K5RACTU"}],
+            "text_page_count": 2,
+            "document_page_count": 200,
+            "pages_examined": 150,
+            "page_cap_applied": True,
+            "text_truncated": True,
+            "image_only_page_count": 148,
+            "search_complete": False,
+            "extraction_method": "native_pdf_text",
+            "ocr_supported": False,
+        }
+        comparison = build_parts_comparison(
+            _cap(mpn="C0603C104K5RACTU"),
+            _cap(mpn="C0603C104K5RACUU"),
+            part_a_mpn="C0603C104K5RACTU",
+            part_b_mpn="C0603C104K5RACUU",
+            datasheet_a=document,
+        )
+
+        coverage = comparison["datasheet_extraction_coverage"]
+        self.assertEqual(coverage["part_a"]["text_page_count"], 2)
+        self.assertEqual(coverage["part_a"]["document_page_count"], 200)
+        self.assertEqual(coverage["part_a"]["pages_examined"], 150)
+        self.assertTrue(coverage["part_a"]["page_cap_applied"])
+        self.assertFalse(coverage["part_a"]["search_complete"])
+        self.assertIn("Only the first 150 pages were examined", coverage["part_a"]["summary"])
+        self.assertIn(
+            "No datasheet document was retrieved",
+            coverage["part_b"]["summary"],
+        )
+
 
 class ComparePartsFamilyCoverageTests(unittest.TestCase):
     def test_asic_and_pal_use_family_specific_comparison_without_drop_in_claims(self):
