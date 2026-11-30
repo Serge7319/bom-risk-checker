@@ -2193,7 +2193,9 @@ def run_compare_parts(
     supplier_identity_blocked = _identity_blocks_compare(data_a) or _identity_blocks_compare(
         data_b
     )
-    datasheet_identity = comparison.get("datasheet_identity") or {}
+    datasheet_identity = comparison.get("datasheet_identity")
+    if not isinstance(datasheet_identity, Mapping):
+        datasheet_identity = {}
     has_verified_datasheet = any(
         bool((datasheet_identity.get(side) or {}).get("verified"))
         for side in ("part_a", "part_b")
