@@ -58,6 +58,27 @@ class FamilyProfileRegistryTests(unittest.TestCase):
             self.assertEqual(infer_family_id(part), family)
             self.assertEqual(infer_component_family(part), family)
 
+    def test_inference_recognizes_pal_gal_and_atf_programmable_logic_order_codes(self):
+        for mpn in (
+            "PALCE16V8H-15JC/4",
+            "GAL16V8D-15LJ",
+            "ATF16V8B-15JU",
+            "ATF16V8B-10JU",
+        ):
+            with self.subTest(mpn=mpn):
+                part = {"manufacturer_part_number": mpn}
+                self.assertEqual(infer_family_id(part), "FPGA / CPLD")
+                self.assertEqual(infer_component_family(part), "FPGA / CPLD")
+
+        comparison = build_datasheet_comparison(
+            {"manufacturer_part_number": "ATF16V8B-15JU"},
+            {"manufacturer_part_number": "ATF16V8B-10JU"},
+        )
+        self.assertEqual(comparison["family"], "FPGA / CPLD")
+        fields = {row["Attribute"] for row in comparison["rows"]}
+        self.assertIn("Logic resources", fields)
+        self.assertIn("I/O count", fields)
+
     def test_digikey_map_includes_bjt_and_mosfet_keys(self):
         mapping = digikey_parametric_map()
         self.assertIn("collector_emitter_voltage", mapping)
