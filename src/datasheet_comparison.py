@@ -1721,6 +1721,24 @@ def _package_page_matches_expected(page_text: str, expected_package: str) -> boo
     return True
 
 
+def _package_families_in_text(text: str) -> set[str]:
+    return {
+        family
+        for family, marker in _PACKAGE_DRAWING_FAMILY_MARKERS
+        if marker.search(str(text or ""))
+    }
+
+
+def _expected_package_family(expected_package: str) -> str:
+    expected = " ".join(str(expected_package or "").split())
+    matches = [
+        family
+        for family, marker in _PACKAGE_DRAWING_FAMILY_MARKERS
+        if marker.search(expected)
+    ]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def extract_datasheet_dimension_evidence(
     pdf_result: Mapping[str, Any] | None,
     *,
@@ -1762,6 +1780,8 @@ def extract_datasheet_dimension_evidence(
         page_text = str(page.get("text") or "")
         if not _package_page_matches_expected(page_text, expected_package):
             continue
+        expected_family = _expected_package_family(expected_package)
+        page_package_families = _package_families_in_text(page_text)
         lines = [" ".join(str(line).split()) for line in page_text.splitlines()]
         lines = [line for line in lines if line]
         seen: set[str] = set()
@@ -1784,6 +1804,17 @@ def extract_datasheet_dimension_evidence(
             if not excerpt_lines:
                 continue
             excerpt = " · ".join(excerpt_lines)[:420]
+            excerpt_package_families = _package_families_in_text(excerpt)
+            if expected_family and excerpt_package_families and excerpt_package_families != {expected_family}:
+                # A family datasheet may put several package descriptions on one
+                # page. A package-specific excerpt naming another package must
+                # not be shown as evidence for the selected order code.
+                continue
+            if expected_family and len(page_package_families) > 1 and excerpt_package_families != {expected_family}:
+                # Generic dimensions on a page containing multiple package
+                # variants are ambiguous unless the excerpt identifies the
+                # expected package itself.
+                continue
             if not excerpt or excerpt.casefold() in seen:
                 continue
             seen.add(excerpt.casefold())
