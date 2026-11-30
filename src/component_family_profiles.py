@@ -574,7 +574,8 @@ _register(FamilyProfile(
     scoring_mode="resource_device", requires_pinout_for_dropin=True, architecture_meaningful=True,
     fields=(
         _f("architecture", "Device family", compare=COMPARE_TYPE, required=True,
-           pdf=("family", "series", "device"), digikey=("Series", "Family"), mouser=("Product Type", "Series")),
+           pdf=("device family", "product family", "device series", "product series"),
+           digikey=("Series", "Family"), mouser=("Product Type", "Series")),
         _f("logic_resources", "Logic resources", compare=COMPARE_LIMIT_GE, required=True,
            pdf=("logic elements", "lut", "macrocells", "system gates"), role="min",
            digikey=("Number of Logic Elements/Cells", "Number of LABs/CLBs", "Number of Macrocells"),
@@ -589,10 +590,10 @@ _register(FamilyProfile(
         _f("io_count", "I/O count", compare=COMPARE_LIMIT_GE, required=True,
            pdf=("number of i/o",), role="min", digikey=("Number of I/O",), mouser=("Number of I/Os",)),
         _f("voltage_range", "Voltage domains", compare=COMPARE_EXACT, required=True, unit="V",
-           pdf=("voltage - supply",), role="range",
+           pdf=("voltage - supply", "vcc power supply"), role="range",
            digikey=("Voltage - Supply",), mouser=("Supply Voltage",)),
         _f("pinout", "Pinout / configuration compatibility", compare=COMPARE_EXACT, required=True,
-           pdf=("pinout", "configuration", "programming"), role="text"),
+           pdf=("pinout", "pin configuration", "pin assignment"), role="text"),
     ),
 ))
 
@@ -616,7 +617,10 @@ _register(FamilyProfile(
             "Function / implementation",
             compare=COMPARE_TYPE,
             required=True,
-            pdf=("asic function", "application", "function", "architecture"),
+            # ASIC datasheets contain broad application and architecture prose.
+            # Use explicit functional labels so unrelated body text cannot be
+            # promoted into a material difference.
+            pdf=("asic function", "device function", "asic type", "device type"),
             role="text",
         ),
         _f(
@@ -641,7 +645,7 @@ _register(FamilyProfile(
             "Pinout / configuration compatibility",
             compare=COMPARE_EXACT,
             required=True,
-            pdf=("pinout", "pin configuration", "pin assignment", "configuration"),
+            pdf=("pinout", "pin configuration", "pin assignment"),
             role="text",
         ),
     ),

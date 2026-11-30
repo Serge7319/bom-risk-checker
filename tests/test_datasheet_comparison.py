@@ -60,6 +60,42 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertIn("-40°C to +85°C", condition_a)
         self.assertIn("timing reference=1.5V", condition_a)
 
+    def test_pal_extraction_keeps_ocr_temperature_sign_and_rejects_prose_as_resources(self):
+        pdf = {"pages": [{
+            "page": 4,
+            "text": (
+                "Operating Temperature (Ambient) -40oC to +85oC\n"
+                "VCC Power Supply 5.0V ±10%\n"
+                "ATF16V8B Device Family\n"
+                "Macrocells can be configured as a registered output, combinatorial I/O, "
+                "combinatorial output, or dedicated input.\n"
+                "Ground During Programming -2.0V to +14.0V (1)\n"
+            ),
+        }]}
+        rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(pdf, {}, "FPGA / CPLD")
+        }
+        self.assertEqual(
+            rows["temperature_range"]["Original PDF value"],
+            "-40°C to +85°C",
+        )
+        self.assertEqual(rows["voltage_range"]["Original PDF value"], "5.0V ±10%")
+        self.assertEqual(rows["architecture"]["Original PDF value"], "ATF16V8B")
+        self.assertEqual(rows["logic_resources"]["Original PDF value"], "Not found")
+        self.assertEqual(rows["pinout"]["Original PDF value"], "Not found")
+
+    def test_pal_logic_resource_count_requires_a_numeric_value_next_to_resource_label(self):
+        pdf = {"pages": [{
+            "page": 2,
+            "text": "Number of Macrocells: 8",
+        }]}
+        rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(pdf, {}, "FPGA / CPLD")
+        }
+        self.assertEqual(rows["logic_resources"]["Original PDF value"], "8")
+
     def test_capacitor_comparison_is_family_aware_and_marks_differences(self):
         original = {
             "description": "0.1 uF 50V X7R Ceramic Capacitor",
@@ -766,6 +802,90 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertIn("body length", findings[0])
         self.assertIn("10 mm vs 12 mm", findings[0])
+
+    def test_dimension_comparison_normalizes_decimal_comma(self):
+        comma_pdf_excerpts = extract_datasheet_dimension_evidence({
+            "pages": [{
+                "page": 6,
+                "text": "Package outline dimensions\nBall pitch 0,8 mm",
+            }],
+        })
+        dot_pdf_excerpts = extract_datasheet_dimension_evidence({
+            "pages": [{
+                "page": 6,
+                "text": "Package outline dimensions\nBall pitch 0.8 mm",
+            }],
+        })
+        matching = compare_datasheet_dimension_evidence(
+            comma_pdf_excerpts,
+            dot_pdf_excerpts,
+        )
+        different = compare_datasheet_dimension_evidence(
+            [{"excerpt": "Package outline · Ball pitch 0,8 mm"}],
+            [{"excerpt": "Package outline · Ball pitch 0.6 mm"}],
+        )
+        self.assertEqual(matching, [])
+        self.assertIn("0,8 mm", comma_pdf_excerpts[0]["excerpt"])
+        self.assertEqual(len(different), 1)
+        self.assertIn("0.8 mm vs 0.6 mm", different[0])
+
+    def test_asic_live_shaped_pdf_values_keep_temperature_sign_and_reject_unrelated_text(self):
+        pdf = {"pages": [{
+            "page": 97,
+            "document": "Siemens ERTEC datasheet",
+            "text": (
+                "Operating Temperature -40°C to +85°C\n"
+                "Power Supply Voltage 3.3V\n"
+                "All Resistors are +-1% 1/16W\n"
+                "Basic Configuration 67\n"
+                "Configuration step: 64 KByte\n"
+            ),
+        }]}
+        rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(pdf, {}, "ASIC / custom IC")
+        }
+        self.assertEqual(
+            rows["temperature_range"]["Original PDF value"],
+            "-40°C to +85°C",
+        )
+        self.assertEqual(rows["voltage_range"]["Original PDF value"], "3.3V")
+        self.assertEqual(rows["pinout"]["Original PDF value"], "Not found")
+        self.assertEqual(rows["architecture"]["Original PDF value"], "Not found")
+
+    def test_asic_supply_voltage_does_not_accept_a_neighboring_power_rating(self):
+        pdf = {"pages": [{
+            "page": 97,
+            "text": "Supply Voltage\nAll Resistors are +-1% 1/16W",
+        }]}
+        rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(pdf, {}, "ASIC / custom IC")
+        }
+        self.assertEqual(rows["voltage_range"]["Original PDF value"], "Not found")
+
+    def test_asic_function_requires_an_explicit_function_label(self):
+        broad_prose = {"pages": [{
+            "page": 1,
+            "text": "Application details: the function includes PROFINET communications.",
+        }]}
+        explicit_function = {"pages": [{
+            "page": 1,
+            "text": "ASIC function: PROFINET IO ERTEC 200P-2",
+        }]}
+        broad_rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(broad_prose, {}, "ASIC / custom IC")
+        }
+        explicit_rows = {
+            row["Key"]: row
+            for row in build_pdf_field_evidence(explicit_function, {}, "ASIC / custom IC")
+        }
+        self.assertEqual(broad_rows["architecture"]["Original PDF value"], "Not found")
+        self.assertEqual(
+            explicit_rows["architecture"]["Original PDF value"],
+            "PROFINET IO ERTEC 200P-2",
+        )
 
     def test_review_evidence_marks_unavailable_pdfs_as_unavailable(self):
         result = build_datasheet_review_evidence(

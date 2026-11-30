@@ -1137,7 +1137,19 @@ function ComparePartsInner() {
               const card = (key === "a" ? cards.a : cards.b) || {};
               const source = key === "a" ? result.source_a : result.source_b;
               const sourceRows = (key === "a" ? evidenceSources.part_a : evidenceSources.part_b) || [];
-              const manufacturer = text(card.manufacturer, "Manufacturer not confirmed");
+              const sideIdentity = ((result.datasheet_identity || {}) as Row)[
+                key === "a" ? "part_a" : "part_b"
+              ] as Row | undefined;
+              const requestedManufacturer = text(
+                card.requested_manufacturer || (key === "a" ? result.manufacturer_a : result.manufacturer_b),
+                "",
+              );
+              const manufacturer = text(
+                card.manufacturer,
+                sideIdentity?.manufacturer_verified === true && requestedManufacturer
+                  ? `${requestedManufacturer} (datasheet verified; supplier record unconfirmed)`
+                  : "Manufacturer not confirmed",
+              );
               const description = text(card.description, "No verified description available.");
               const lifecycle = text(card.lifecycle_status, "Not confirmed");
               const lifecycleConflict = Boolean(card.lifecycle_conflict);
