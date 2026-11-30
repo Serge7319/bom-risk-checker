@@ -456,11 +456,15 @@ class ComparePartsCoreTests(unittest.TestCase):
         def evidence_for(mpn, max_ns):
             product_page = {
                 "available": True,
-                "source_type": "mouser_product_page",
-                "source_name": "Mouser exact product page",
-                "final_url": f"https://www.mouser.com/ProductDetail/Microchip-Technology/{mpn}",
-                "source_url": f"https://www.mouser.com/ProductDetail/Microchip-Technology/{mpn}",
-                "pages": [{"page": 1, "text": f"Microchip Technology {mpn}\nProduct overview"}],
+                "source_type": "authorized_distributor_api",
+                "source_name": "DigiKey exact product listing",
+                "final_url": f"https://www.digikey.com/en/products/detail/microchip-technology/ATF16V8B/{mpn}",
+                "source_url": f"https://www.digikey.com/en/products/detail/microchip-technology/ATF16V8B/{mpn}",
+                "pages": [{
+                    "page": "DigiKey product listing",
+                    "document": "DigiKey product listing",
+                    "text": f"Manufacturer: Microchip Technology\nModel: {mpn}",
+                }],
             }
             datasheet_pdf = {
                 "available": True,
@@ -516,7 +520,6 @@ class ComparePartsCoreTests(unittest.TestCase):
             "package": "20-LCC (J-Lead)",
             "pin_count": 20,
             "logic_resources": 8,
-            "datasheet_url": "https://example.com/atf16v8b.pdf",
         }
         part_b = {**part_a, "manufacturer_part_number": mpn_b}
 
@@ -616,6 +619,36 @@ class ComparePartsCoreTests(unittest.TestCase):
             )
             self.assertTrue(manufacturer_source["identity_verified"])
 
+    def test_parser_scans_siemens_mpn_beyond_old_page_cap(self):
+        from types import SimpleNamespace
+
+        from src.datasheet_comparison import _parse_datasheet_pdf, verify_datasheet_identity
+
+        mpn = "6ES7195-0BH02-0XA0"
+
+        class FakePage:
+            def __init__(self, text):
+                self.text = text
+
+            def extract_text(self):
+                return self.text
+
+        page_texts = ["General technical information"] * 74
+        page_texts.append(f"Ordering information\nSiemens AG\nOrder code {mpn}")
+        page_texts.extend(["Additional notes"] * 5)
+        reader = SimpleNamespace(pages=[FakePage(text) for text in page_texts])
+
+        with patch("pypdf.PdfReader", return_value=reader):
+            document = _parse_datasheet_pdf(b"%PDF-1.7 test", "https://example.com/siemens.pdf")
+
+        self.assertEqual(document["document_page_count"], 80)
+        self.assertEqual(document["pages_examined"], 80)
+        self.assertFalse(document["page_cap_applied"])
+        self.assertTrue(document["search_complete"])
+        self.assertTrue(
+            verify_datasheet_identity(document, manufacturer="Siemens", mpn=mpn)["verified"]
+        )
+
     def test_unresolved_supplier_lookup_can_use_exact_manufacturer_asic_datasheets(self):
         urls = {
             "6ES7195-0BH02-0XA0": "https://cache.industry.siemens.com/dl/files/249/109782249/att_1033708/v1/DataSheet_ERTEC200P-2_V1_0.pdf",
@@ -712,7 +745,7 @@ class ComparePartsCoreTests(unittest.TestCase):
         }
         exact_record = {
             "available": True,
-            "source_type": "authorized_distributor_api_lookup",
+            "source_type": "authorized_distributor_api",
             "source_name": "DigiKey",
             "final_url": "https://www.digikey.com/en/products/detail/microchip-technology/ATF16V8B-15JU/1118925",
             "pages": [{
@@ -733,7 +766,6 @@ class ComparePartsCoreTests(unittest.TestCase):
         part = {
             "manufacturer_part_number": mpn,
             "manufacturer": "Microchip Technology",
-            "datasheet_url": pdf_url,
         }
 
         with patch(
@@ -750,7 +782,7 @@ class ComparePartsCoreTests(unittest.TestCase):
         self.assertEqual(document["source_type"], "datasheet_pdf")
         self.assertEqual(
             document["identity_binding"]["exact_part_source_type"],
-            "authorized_distributor_api_lookup",
+            "authorized_distributor_api",
         )
 
     def test_atf16v8b_family_datasheet_requires_verified_exact_part_record(self):
