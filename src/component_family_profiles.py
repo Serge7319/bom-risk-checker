@@ -487,6 +487,46 @@ _register(FamilyProfile(
 ))
 
 _register(FamilyProfile(
+    id="EEPROM memory", display_name="EEPROM memory",
+    markers=("eeprom", "electrically erasable prom", "serial eeprom",
+             "24aa", "24lc", "24fc", "24xx", "at24", "m95", "93c"),
+    omit_common=("voltage_range",),
+    scoring_mode="resource_device", requires_pinout_for_dropin=True,
+    architecture_meaningful=True,
+    fields=(
+        _f("memory_technology", "Memory technology", compare=COMPARE_TYPE, required=True,
+           pdf=("serial eeprom", "electrically erasable prom", "eeprom"),
+           digikey=("Memory Type",), mouser=("Memory Type",), role="text"),
+        _f("memory_organization", "Capacity / organization", compare=COMPARE_EXACT, required=True,
+           pdf=("memory organization", "memory size", "density"),
+           digikey=("Memory Size", "Memory Organization"),
+           mouser=("Memory Size", "Memory Organization"), role="text"),
+        _f("interface_type", "Interface / bus type", compare=COMPARE_TYPE, required=True,
+           pdf=("two-wire serial interface", "serial interface", "i2c compatible", "spi interface"),
+           digikey=("Interface", "Memory Interface"),
+           mouser=("Interface", "Interface Type"), role="text"),
+        _f("voltage_range", "Supply voltage", compare=COMPARE_EXACT, required=True, unit="V",
+           pdf=("vcc range", "supply voltage", "operating voltage"), role="range",
+           digikey=("Voltage - Supply", "Supply Voltage"),
+           mouser=("Supply Voltage", "Operating Supply Voltage")),
+        _f("max_clock_frequency", "Maximum clock frequency", compare=COMPARE_LIMIT_GE,
+           required=True, unit="Hz",
+           pdf=("maximum clock frequency", "max clock frequency", "clock frequency"),
+           digikey=("Clock Frequency", "Maximum Clock Frequency"),
+           mouser=("Maximum Clock Frequency", "Clock Frequency"), role="max"),
+        _f("page_write_time", "Page write time", compare=COMPARE_LIMIT_LE, unit="s",
+           pdf=("page write time",), digikey=("Page Write Time", "Write Cycle Time"),
+           mouser=("Page Write Time", "Write Cycle Time"), role="max"),
+        _f("data_retention", "Data retention", compare=COMPARE_LIMIT_GE, unit="years",
+           pdf=("data retention",), digikey=("Data Retention",), mouser=("Data Retention",),
+           role="min"),
+        _f("write_protection", "Write protection", compare=COMPARE_TYPE,
+           pdf=("hardware write-protect", "write protect", "write protection"),
+           digikey=("Write Protection",), mouser=("Write Protection",), role="text"),
+    ),
+))
+
+_register(FamilyProfile(
     id="Flash memory", display_name="Flash memory",
     markers=(
         "flash memory", "nor flash", "nand flash", "flash rom",
@@ -779,7 +819,7 @@ _register(FamilyProfile(
 ))
 
 _INFERENCE_ORDER: tuple[str, ...] = (
-    "Flash memory", "FPGA / CPLD", "ASIC / custom IC", "MCU / processor", "Operational amplifier", "Timer IC",
+    "EEPROM memory", "Flash memory", "FPGA / CPLD", "ASIC / custom IC", "MCU / processor", "Operational amplifier", "Timer IC",
     "Logic / interface IC",
     "Regulator", "MOSFET", "Bipolar transistor", "Diode / protection", "Capacitor",
     "Potentiometer / rheostat", "Resistor", "Inductor", "Transformer",
