@@ -1269,7 +1269,7 @@ def _comparison_document(
                 _comparison_source_url_key(source.get("url"))
                 for source in sources
                 if isinstance(source, Mapping)
-                and source.get("source_type") == "manufacturer_or_supplier_datasheet"
+                and source.get("source_type") in {"manufacturer_or_supplier_datasheet", "manufacturer_pdf"}
                 and source.get("status") == "available"
             )
             linked_pdf_document_found = False

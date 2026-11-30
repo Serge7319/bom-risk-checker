@@ -422,7 +422,7 @@ def atf16v8b_family_identity_binding(
     if not re.search(r"(?<![A-Za-z0-9])" + re.escape(family) + r"(?![A-Za-z0-9])", text, re.IGNORECASE):
         return None
     normalized_manufacturer = re.sub(r"[^a-z0-9]+", "", str(manufacturer or "").casefold())
-    if normalized_manufacturer in {"microchip", "microchiptechnology"}:
+    if normalized_manufacturer.startswith(("microchip", "atmel")):
         manufacturer_matches = bool(re.search(r"\b(?:Atmel|Microchip)\b", text, re.IGNORECASE))
     else:
         manufacturer_matches = bool(

@@ -503,6 +503,19 @@ def _manufacturer_product_candidates(
         )
         if official_ertec_pdf:
             candidates.append(("manufacturer_pdf", official_ertec_pdf))
+    if maker.startswith(("microchiptechnology", "atmel")) and re.fullmatch(
+        r"ATF16V8B(?:QL)?-\d{2}[A-Z]{2}(?:/\d+)?",
+        str(mpn or "").strip(),
+        flags=re.IGNORECASE,
+    ):
+        # Microchip's official ATF16V8B product page links this family datasheet.
+        # Prefer this first-party source when distributor PDF hosts block retrieval.
+        candidates.append(
+            (
+                "manufacturer_pdf",
+                "https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-0364-PLD-ATF16V8B-8BQ-8BQL-Datasheet.pdf",
+            )
+        )
     # Deduplicate while preserving order.
     seen: set[str] = set()
     unique: list[tuple[str, str]] = []
