@@ -539,8 +539,8 @@ class DatasheetComparisonTests(unittest.TestCase):
                 "page": 10,
                 "document": "Microchip EEPROM datasheet",
                 "text": (
-                    "24LC256-I/SN\\n"
-                    "Package\\n"
+                    "24LC256-I/SN\n"
+                    "Package\n"
                     "For the MSOP-8 package, up to two 24XX256 devices can be added "
                     "for up to 512-Kbit of address space."
                 ),
