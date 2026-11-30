@@ -616,6 +616,64 @@ class ComparePartsCoreTests(unittest.TestCase):
             )
             self.assertTrue(manufacturer_source["identity_verified"])
 
+    def test_digikey_api_lookup_binds_linked_atf16v8b_family_datasheet(self):
+        from src.parts_compare import _comparison_document
+
+        mpn = "ATF16V8B-15JU"
+        pdf_url = "https://example.com/atf16v8b.pdf"
+        family_pdf = {
+            "available": True,
+            "source_type": "datasheet_pdf",
+            "source_name": "Microchip ATF16V8B family datasheet",
+            "final_url": pdf_url,
+            "pages": [{
+                "page": 6,
+                "text": "Atmel ATF16V8B, ATF16V8BQL family datasheet",
+            }],
+        }
+        exact_record = {
+            "available": True,
+            "source_type": "authorized_distributor_api_lookup",
+            "source_name": "DigiKey",
+            "final_url": "https://www.digikey.com/en/products/detail/microchip-technology/ATF16V8B-15JU/1118925",
+            "pages": [{
+                "page": 1,
+                "text": f"Manufacturer: Microchip Technology\\nModel: {mpn}",
+            }],
+        }
+        evidence = {
+            "sources": [{
+                "source": "linked_datasheet",
+                "source_type": "manufacturer_or_supplier_datasheet",
+                "status": "available",
+                "url": pdf_url,
+            }],
+            "documents": [family_pdf],
+            "verified_documents": [exact_record],
+        }
+        part = {
+            "manufacturer_part_number": mpn,
+            "manufacturer": "Microchip Technology",
+            "datasheet_url": pdf_url,
+        }
+
+        with patch(
+            "src.compare_evidence_search.gather_part_evidence",
+            return_value=evidence,
+        ):
+            document = _comparison_document(
+                part,
+                None,
+                extract_linked=True,
+                mpn=mpn,
+            )
+
+        self.assertEqual(document["source_type"], "datasheet_pdf")
+        self.assertEqual(
+            document["identity_binding"]["exact_part_source_type"],
+            "authorized_distributor_api_lookup",
+        )
+
     def test_atf16v8b_family_datasheet_requires_verified_exact_part_record(self):
         from src.datasheet_comparison import verify_datasheet_identity
 
