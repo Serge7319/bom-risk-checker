@@ -458,6 +458,8 @@ class ComparePartsCoreTests(unittest.TestCase):
                 "available": True,
                 "source_type": "manufacturer_product_page",
                 "source_name": "Microchip product page",
+                "final_url": f"https://microchip.example/products/{mpn}",
+                "source_url": f"https://microchip.example/products/{mpn}",
                 "pages": [{"page": 1, "text": f"Microchip Technology {mpn}\nProduct overview"}],
             }
             datasheet_pdf = {
@@ -490,7 +492,7 @@ class ComparePartsCoreTests(unittest.TestCase):
                     "source": "linked_datasheet",
                     "source_type": "manufacturer_or_supplier_datasheet",
                     "status": "available",
-                    "identity_verified": True,
+                    "identity_verified": False,
                     "url": "https://example.com/atf16v8b.pdf",
                 }],
                 "documents": [product_page, datasheet_pdf],
@@ -546,6 +548,72 @@ class ComparePartsCoreTests(unittest.TestCase):
         self.assertIn("VCC=5.0V ±10%", row["Part B"])
         self.assertIn("family datasheet linked from verified exact-MPN product record", row["Evidence"])
         self.assertEqual(row["Assessment"], FINDING_MATERIAL)
+
+    def test_atf16v8b_family_datasheet_requires_verified_exact_part_record(self):
+        from src.datasheet_comparison import verify_datasheet_identity
+
+        pdf_url = "https://example.com/atf16v8b.pdf"
+        family_pdf = {
+            "available": True,
+            "source_type": "datasheet_pdf",
+            "source_name": "Microchip ATF16V8B datasheet",
+            "final_url": pdf_url,
+            "pages": [{
+                "page": 6,
+                "text": (
+                    "Atmel ATF16V8B, ATF16V8BQ, and ATF16V8BQL\n"
+                    "tPD Input or Feedback to Non-Registered Output "
+                    "8 outputs switching 3 10 3 15 ns"
+                ),
+            }],
+        }
+        evidence_by_mpn = {}
+        for mpn in ("ATF16V8B-15JU", "ATF16V8B-10JU"):
+            evidence_by_mpn[mpn] = {
+                "sources": [{
+                    "source": "linked_datasheet",
+                    "source_type": "manufacturer_or_supplier_datasheet",
+                    "status": "available",
+                    "identity_verified": False,
+                    "url": pdf_url,
+                }],
+                "documents": [family_pdf],
+                "verified_documents": [],
+                "primary_document": family_pdf,
+                "identity": verify_datasheet_identity(
+                    family_pdf, manufacturer="Microchip Technology", mpn=mpn
+                ),
+            }
+        part_a = {
+            "manufacturer_part_number": "ATF16V8B-15JU",
+            "manufacturer": "Microchip Technology",
+            "description": "ATF16V8B programmable logic device",
+            "package": "20-LCC (J-Lead)",
+            "pin_count": 20,
+            "logic_resources": 8,
+            "datasheet_url": pdf_url,
+        }
+        part_b = {**part_a, "manufacturer_part_number": "ATF16V8B-10JU"}
+        with patch(
+            "src.compare_evidence_search.gather_part_evidence",
+            side_effect=lambda **kwargs: evidence_by_mpn[kwargs["mpn"]],
+        ):
+            comparison = build_parts_comparison(
+                part_a,
+                part_b,
+                extract_linked_datasheets=True,
+            )
+        row = next(
+            row for row in comparison["rows"]
+            if row["Attribute"] == "Maximum propagation delay (tPD)"
+        )
+        self.assertFalse(comparison["datasheet_identity"]["part_a"]["verified"])
+        self.assertNotIn("Maximum 15 ns", row["Part A"])
+        self.assertNotIn("Maximum 10 ns", row["Part B"])
+        self.assertNotIn(
+            "family datasheet linked from verified exact-MPN product record",
+            row["Evidence"],
+        )
 
     def test_run_compare_parts_uses_lookup(self):
         empty_evidence = {
