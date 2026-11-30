@@ -140,11 +140,12 @@ _register(FamilyProfile(
         _f("rated_voltage", "Rated voltage", compare=COMPARE_LIMIT_GE, required=True, unit="V",
            pdf=("rated voltage", "voltage rating"), role="max",
            digikey=("Voltage - Rated", "Voltage Rating"), mouser=("Voltage Rating", "Voltage - Rated")),
-        _f("dielectric", "Dielectric", required=True, pdf=("dielectric", "temperature characteristic"),
+        _f("dielectric", "Dielectric", required=True,
+           pdf=("dielectric", "temperature characteristic", "temperature characteristics"),
            digikey=("Temperature Coefficient", "Dielectric"),
            mouser=("Dielectric Characteristic", "Temperature Coefficient")),
         _f("temperature_coefficient", "Temperature characteristic",
-           pdf=("temperature characteristic", "temperature coefficient"),
+           pdf=("temperature characteristic", "temperature characteristics", "temperature coefficient"),
            digikey=("Temperature Coefficient",), mouser=("Temperature Coefficient",)),
         _f("esr", "ESR", compare=COMPARE_LIMIT_LE, unit="Ohm",
            pdf=("esr", "equivalent series resistance"), role="max",
@@ -777,6 +778,15 @@ _INFERENCE_ORDER: tuple[str, ...] = (
     "Oscillator / crystal", "Sensor", "Relay", "Switch", "Connector / electromechanical",
 )
 
+_PROGRAMMABLE_LOGIC_MPN_RE = re.compile(
+    r"\b(?:"
+    r"PAL(?:CE)?(?:16[LVR]8|20[LVR]8|22V10)[A-Z0-9]*|"
+    r"GAL(?:16V8|20V8|22V10)[A-Z0-9]*|"
+    r"ATF(?:16V8|22V10|150[248]|750)[A-Z0-9]*"
+    r")\b",
+    re.IGNORECASE,
+)
+
 
 def get_family_profile(family: str | None) -> FamilyProfile:
     name = str(family or "").strip()
@@ -811,6 +821,14 @@ def infer_family_id(part: Mapping) -> str:
     )
     if timer_combo and "crystal" not in text and "xtal" not in text:
         return "Timer IC"
+    # Legacy PAL/GAL and Atmel/Microchip ATF order codes are often listed by
+    # distributors only as a bare IC number, without a "PLD" category. Their
+    # structured part-number families are strong identification evidence.
+    mpn_text = " ".join(
+        str(part.get(key) or "") for key in ("manufacturer_part_number", "mpn", "MPN")
+    )
+    if _PROGRAMMABLE_LOGIC_MPN_RE.search(mpn_text):
+        return "FPGA / CPLD"
     for family_id in _INFERENCE_ORDER:
         profile = FAMILY_PROFILES[family_id]
         for marker in profile.markers:

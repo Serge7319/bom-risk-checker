@@ -1880,7 +1880,117 @@ def _is_specific_package_designation(value: str) -> bool:
     return bool(_PACKAGE_FAMILY_RE.search(" ".join(str(value or "").split())))
 
 
-def _is_specific_pdf_field_value(field_spec: Any, value: str) -> bool:
+def _pdf_label_declares_unit(field_spec: Any, line: str, labels: tuple[str, ...]) -> bool:
+    """Return whether a unit is explicitly attached to a PDF field label.
+
+    Some datasheets put units in column headings and the value in a separate
+    row. Bare numeric values are only useful when that unit is present beside
+    the label; otherwise a footnote/page marker can be mistaken for a value.
+    """
+    unit = str(getattr(field_spec, "unit", "") or "").strip()
+    if not unit:
+        return False
+    unit_aliases = {
+        "V": r"(?:mV|kV|V)",
+        "A": r"(?:mA|uA|µA|μA|nA|A)",
+        "F": r"(?:mF|uF|µF|μF|nF|pF|F)",
+        "H": r"(?:mH|uH|µH|μH|nH|H)",
+        "Ohm": r"(?:mΩ|kΩ|MΩ|Ω|mOhms?|kOhms?|ohms?)",
+        "W": r"(?:mW|W)",
+        "Hz": r"(?:kHz|MHz|GHz|Hz)",
+        "C": r"(?:°\s*[CF]|deg(?:rees?)?\s*[CF])",
+        "s": r"(?:ms|us|µs|μs|ns|s)",
+    }
+    unit_pattern = unit_aliases.get(unit)
+    if not unit_pattern:
+        return False
+    compact = " ".join(str(line or "").split())
+    for label in sorted((str(item).strip() for item in labels if str(item).strip()), key=len, reverse=True):
+        match = re.search(
+            r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])",
+            compact,
+            re.IGNORECASE,
+        )
+        if not match:
+            continue
+        near_label = compact[max(0, match.start() - 36):match.end() + 36]
+        if re.search(r"(?<![A-Za-z0-9])" + unit_pattern + r"(?![A-Za-z0-9])", near_label, re.IGNORECASE):
+            return True
+    return False
+
+
+_CAPACITOR_DIELECTRIC_CLASS_RE = re.compile(
+    r"\b(?:C0G|NP0|X[578][RST]|X6S|Y[57][UV]|Z5[UV]|U2J|N(?:330|470|750|1500))\b",
+    re.IGNORECASE,
+)
+
+
+def _split_inline_passive_tolerance(field_spec: Any, value: str) -> tuple[str, str]:
+    """Separate a passive nominal value from an explicit inline ± tolerance."""
+    key = str(getattr(field_spec, "key", "") or "")
+    units = {
+        "capacitance": r"(?:pF|nF|µF|μF|uF|mF|F)",
+        "inductance": r"(?:nH|µH|μH|uH|mH|H)",
+        "resistance": r"(?:mΩ|kΩ|MΩ|Ω|mOhms?|kOhms?|ohms?|[kKmMgG])",
+    }.get(key)
+    if not units:
+        return value, ""
+    match = re.fullmatch(
+        rf"(\d+(?:[.,]\d+)?\s*{units})\s*(?:±|\+\s*/\s*-|\+/-)\s*"
+        r"(\d+(?:[.,]\d+)?\s*%)",
+        " ".join(str(value or "").split()),
+        re.IGNORECASE,
+    )
+    if not match:
+        return value, ""
+    tolerance = re.sub(r"\s+", "", match.group(2))
+    return match.group(1).strip(), f"±{tolerance}"
+
+
+def _find_inline_passive_tolerance(
+    pdf_result: dict,
+    profile: Any,
+) -> tuple[str, str, str]:
+    """Use tolerance only when it is printed with a passive nominal value."""
+    nominal_key = {
+        "Capacitor": "capacitance",
+        "Resistor": "resistance",
+        "Inductor": "inductance",
+    }.get(str(getattr(profile, "id", "")))
+    if not nominal_key:
+        return "", "", ""
+    nominal_spec = next((spec for spec in profile.fields if spec.key == nominal_key), None)
+    if nominal_spec is None:
+        return "", "", ""
+    labels = tuple(str(alias).casefold() for alias in (nominal_spec.pdf_aliases or (nominal_spec.label,)))
+    for page in pdf_result.get("pages") or []:
+        for raw_line in str(page.get("text") or "").splitlines():
+            line = " ".join(raw_line.split())
+            if not line or _pdf_line_is_wrong_rating_context(nominal_spec, line):
+                continue
+            if not any(re.search(
+                r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])",
+                line,
+                re.IGNORECASE,
+            ) for label in labels):
+                continue
+            raw_value = _pdf_value_after_label(line, labels, field_spec=nominal_spec)
+            _, tolerance = _split_inline_passive_tolerance(nominal_spec, raw_value)
+            if not tolerance:
+                continue
+            page_number = str(page.get("page", "?") or "?")
+            document = str(page.get("document") or "").strip()
+            citation = f"{document} p. {page_number}" if document else f"p. {page_number}"
+            return tolerance, citation, line[:280]
+    return "", "", ""
+
+
+def _is_specific_pdf_field_value(
+    field_spec: Any,
+    value: str,
+    *,
+    unit_declared: bool = False,
+) -> bool:
     """Reject narrative fragments that happen to contain a field label."""
     text = " ".join(str(value or "").split()).strip(" :;,.—–-")
     if not text or len(text) > 140:
@@ -1901,6 +2011,27 @@ def _is_specific_pdf_field_value(field_spec: Any, value: str) -> bool:
     if key == "lifecycle_status":
         return bool(re.fullmatch(
             r"(?:active|in production|nrnd|not recommended for new designs|obsolete|discontinued|end of life|eol|ltb|last time buy)",
+            text,
+            re.IGNORECASE,
+        ))
+    if key == "tolerance":
+        # A tolerance is numeric and dimensionless (or ppm based). Reject
+        # neighboring passive values such as "0.1 uF" and prose like
+        # "Performance Electrode" instead of presenting them as tolerance.
+        return bool(re.fullmatch(
+            r"(?:[±+\-]\s*)?\d+(?:[.,]\d+)?\s*(?:%|ppm(?:\s*/\s*(?:°\s*)?C)?)",
+            text,
+            re.IGNORECASE,
+        ))
+    if key == "dielectric":
+        return bool(_CAPACITOR_DIELECTRIC_CLASS_RE.search(text))
+    if key == "temperature_characteristic":
+        if _CAPACITOR_DIELECTRIC_CLASS_RE.search(text):
+            return True
+        return bool(re.fullmatch(
+            r"(?:[±+\-]\s*)?\d+(?:[.,]\d+)?\s*%\s*(?:(?:over|within|from)\s*)?"
+            r"[-+]?\d+(?:[.,]\d+)?\s*°?\s*C\s*(?:to|[-–])\s*"
+            r"[-+]?\d+(?:[.,]\d+)?\s*°?\s*C",
             text,
             re.IGNORECASE,
         ))
@@ -1946,6 +2077,7 @@ def _is_specific_pdf_field_value(field_spec: Any, value: str) -> bool:
             "V": r"(?:V|mV|kV)",
             "A": r"(?:A|mA|uA|µA)",
             "F": r"(?:F|mF|uF|µF|nF|pF)",
+            "H": r"(?:H|mH|uH|µH|nH)",
             "Ohm": r"(?:ohms?|Ω|mΩ|kΩ|MΩ|kOhms?|mOhms?)",
             "W": r"(?:W|mW)",
             "Hz": r"(?:Hz|kHz|MHz|GHz)",
@@ -1960,7 +2092,7 @@ def _is_specific_pdf_field_value(field_spec: Any, value: str) -> bool:
         # leave a bare number or SI shorthand (10K) in the cell. Accept that
         # token without inventing a unit suffix in the displayed value.
         if re.fullmatch(r"\d+(?:\.\d+)?", text):
-            return True
+            return unit_declared
         if unit == "Ohm" and re.fullmatch(
             r"\d+(?:\.\d+)?\s*[kKmMgG](?:\s*(?:ohms?|Ω))?",
             text,
@@ -2092,19 +2224,48 @@ def _find_pdf_evidence(
                 # operating property (and vice versa).
                 continue
             value = _pdf_value_after_label(compact, labels, field_spec=field_spec)
+            if field_spec is not None and str(getattr(field_spec, "key", "")) in {
+                "capacitance", "resistance", "inductance",
+            }:
+                value, _ = _split_inline_passive_tolerance(field_spec, value)
             excerpt_line = compact
+            unit_declared = (
+                field_spec is not None
+                and _pdf_label_declares_unit(field_spec, compact, labels)
+            )
+            if value and field_spec is not None and not _is_specific_pdf_field_value(
+                field_spec, value, unit_declared=unit_declared
+            ):
+                # A label can share a line with a footnote marker, an adjacent
+                # column, or another field's value. Try the next wrapped line
+                # before giving up instead of treating that token as evidence.
+                value = ""
             if not value and index + 1 < len(lines):
                 # A label at the end of a wrapped line can leave the value on
                 # the next line. Accept that line only when it is itself a
                 # specific field value, not surrounding prose.
                 following = lines[index + 1]
-                if field_spec is not None and _is_specific_pdf_field_value(field_spec, following):
+                if field_spec is not None and _is_specific_pdf_field_value(
+                    field_spec, following, unit_declared=unit_declared
+                ):
                     value = following
                     excerpt_line = f"{compact} {following}"
             if not value:
                 continue
-            if field_spec is not None and not _is_specific_pdf_field_value(field_spec, value):
+            if field_spec is not None and str(getattr(field_spec, "key", "")) in {
+                "capacitance", "resistance", "inductance",
+            }:
+                value, _ = _split_inline_passive_tolerance(field_spec, value)
+            if field_spec is not None and not _is_specific_pdf_field_value(
+                field_spec, value, unit_declared=unit_declared
+            ):
                 continue
+            if field_spec is not None and str(getattr(field_spec, "key", "")) in {
+                "dielectric", "temperature_coefficient",
+            }:
+                dielectric_class = _CAPACITOR_DIELECTRIC_CLASS_RE.search(value)
+                if dielectric_class:
+                    value = dielectric_class.group(0).upper()
             page_number = str(page.get("page", "?") or "?")
             document = str(page.get("document") or "").strip()
             citation = f"{document} p. {page_number}" if document else f"p. {page_number}"
@@ -2195,6 +2356,15 @@ def build_pdf_field_evidence(
             require_specific_package=spec.key == "package",
             field_spec=spec,
         )
+        if spec.key == "tolerance" and profile.id in PASSIVE_FAMILY_IDS:
+            if not original_value:
+                original_value, original_page, original_excerpt = _find_inline_passive_tolerance(
+                    original_pdf, profile
+                )
+            if not candidate_value:
+                candidate_value, candidate_page, candidate_excerpt = _find_inline_passive_tolerance(
+                    candidate_pdf, profile
+                )
         if original_hfe_measurements:
             first = original_hfe_measurements[0]
             original_value, original_page, original_excerpt = first["value"], first["page"], first["excerpt"]

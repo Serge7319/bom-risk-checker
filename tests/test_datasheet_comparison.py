@@ -66,6 +66,111 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(values["Rated voltage"]["Status"], "Different")
         self.assertEqual(values["Rated voltage"]["Source pages"], "p. 2 / p. 4")
 
+    def test_passive_pdf_extraction_skips_neighboring_tokens_and_uses_wrapped_values(self):
+        capacitor_pdf = {
+            "pages": [{
+                "page": 1,
+                "text": (
+                    "GRM188R71C104KA01D\n"
+                    "(6) Capacitance\n"
+                    "0.1 µF\n"
+                    "0.1 µF Tolerance\n"
+                    "±10%\n"
+                    "High Dielectric\n"
+                    "X7R\n"
+                    "Temperature coefficient is (-25°C to +85°C) at each specified temp. stage\n"
+                ),
+            }],
+        }
+        capacitor_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                capacitor_pdf, {}, "Capacitor", original_mpn="GRM188R71C104KA01D"
+            )
+        }
+
+        self.assertEqual(capacitor_rows["capacitance"]["Original PDF value"], "0.1 µF")
+        self.assertEqual(capacitor_rows["tolerance"]["Original PDF value"], "±10%")
+        self.assertEqual(capacitor_rows["dielectric"]["Original PDF value"], "X7R")
+        self.assertNotEqual(capacitor_rows["capacitance"]["Original PDF value"], "6")
+        self.assertNotEqual(capacitor_rows["tolerance"]["Original PDF value"], "0.1 µF")
+        self.assertNotEqual(capacitor_rows["dielectric"]["Original PDF value"], "High")
+
+        inductor_pdf = {
+            "pages": [{
+                "page": 1,
+                "text": (
+                    "LQH32CN100K23L\n"
+                    "10 µH Inductance\n"
+                    "Inductance Tolerance Performance Electrode\n"
+                    "±10%\n"
+                ),
+            }],
+        }
+        inductor_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                inductor_pdf, {}, "Inductor", original_mpn="LQH32CN100K23L"
+            )
+        }
+
+        self.assertEqual(inductor_rows["inductance"]["Original PDF value"], "10 µH")
+        self.assertEqual(inductor_rows["tolerance"]["Original PDF value"], "±10%")
+
+    def test_bare_passive_number_requires_units_on_the_label(self):
+        unit_label_pdf = {"pages": [{"page": 1, "text": "Capacitance (µF): 0.1"}]}
+        no_unit_label_pdf = {"pages": [{"page": 1, "text": "Capacitance: 0.1"}]}
+
+        unit_labeled = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                unit_label_pdf, {}, "Capacitor"
+            )
+        }
+        missing_unit = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                no_unit_label_pdf, {}, "Capacitor"
+            )
+        }
+
+        self.assertEqual(unit_labeled["capacitance"]["Original PDF value"], "0.1")
+        self.assertEqual(missing_unit["capacitance"]["Original PDF value"], "Not found")
+
+    def test_passive_inline_tolerance_and_capacitor_class_are_extracted_as_separate_values(self):
+        capacitor_a = {"pages": [{"page": 3, "document": "Murata", "text": (
+            "Capacitance 0.10 µF ± 10%\n"
+            "Temperature characteristics (complied standard) X7R(EIA)\n"
+        )}]}
+        capacitor_b = {"pages": [{"page": 4, "document": "Murata", "text": (
+            "Capacitance 0.10 µF ± 20%\n"
+            "Temperature characteristics (complied standard) X5R(EIA)\n"
+        )}]}
+        capacitor_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                capacitor_a, capacitor_b, "Capacitor"
+            )
+        }
+        self.assertEqual(capacitor_rows["capacitance"]["Original PDF value"], "0.10 µF")
+        self.assertEqual(capacitor_rows["tolerance"]["Original PDF value"], "±10%")
+        self.assertEqual(capacitor_rows["tolerance"]["Candidate PDF value"], "±20%")
+        self.assertEqual(capacitor_rows["dielectric"]["Original PDF value"], "X7R")
+        self.assertEqual(capacitor_rows["temperature_coefficient"]["Candidate PDF value"], "X5R")
+
+        resistor_pdf = {"pages": [{"page": 1, "text": "Resistance 10 kΩ ±1%"}]}
+        resistor_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                resistor_pdf, {}, "Resistor"
+            )
+        }
+        self.assertEqual(resistor_rows["resistance"]["Original PDF value"], "10 kΩ")
+        self.assertEqual(resistor_rows["tolerance"]["Original PDF value"], "±1%")
+
+        inductor_pdf = {"pages": [{"page": 1, "text": "Inductance 10 µH ±10%"}]}
+        inductor_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                inductor_pdf, {}, "Inductor"
+            )
+        }
+        self.assertEqual(inductor_rows["inductance"]["Original PDF value"], "10 µH")
+        self.assertEqual(inductor_rows["tolerance"]["Original PDF value"], "±10%")
+
     def test_bjt_polarity_and_hfe_do_not_capture_neighboring_text(self):
         pdf = {
             "available": True,
