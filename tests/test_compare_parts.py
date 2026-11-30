@@ -794,6 +794,109 @@ class ComparePartsCoreTests(unittest.TestCase):
             "authorized_distributor_api",
         )
 
+    def test_compare_parts_fetches_linked_family_pdf_missing_from_gathered_documents(self):
+        mpn_a = "ATF16V8B-15JU"
+        mpn_b = "ATF16V8B-10JU"
+        pdf_url = "https://example.com/atf16v8b-family.pdf"
+        family_pdf = {
+            "available": True,
+            "source_type": "datasheet_pdf",
+            "source_name": "Microchip ATF16V8B family datasheet",
+            "final_url": pdf_url,
+            "pages": [
+                {
+                    "page": 1,
+                    "text": (
+                        "Atmel ATF16V8B, ATF16V8BQ, and ATF16V8BQL\n"
+                        "Industrial\n"
+                        "Operating Temperature (Ambient) -40oC to +85oC\n"
+                        "VCC Power Supply 5.0V\uf020\uf0b1 10%"
+                    ),
+                },
+                {
+                    "page": 6,
+                    "text": (
+                        "3.5 AC Characteristics\n"
+                        "Table 3-4. AC Characteristics\n"
+                        "Symbol Parameter\n"
+                        "-10 -15\n"
+                        "UnitsMin Max Min Max\n"
+                        "tPD\n"
+                        "Input or Feedback to\n"
+                        "Non-Registered Output 8 outputs switching 3 10 3 15 ns\n"
+                        "tCF Clock to Feedback 6 8 ns\n"
+                        "Note 1. Timing measurement reference is 1.5V. "
+                        "Input AC driving levels are 0.0V 3.0V."
+                    ),
+                },
+            ],
+        }
+
+        def evidence_for(mpn):
+            exact_record = {
+                "available": True,
+                "source_type": "authorized_distributor_api",
+                "source_name": "DigiKey exact product listing",
+                "final_url": (
+                    "https://www.digikey.com/en/products/detail/"
+                    f"microchip-technology/ATF16V8B/{mpn}"
+                ),
+                "pages": [{
+                    "page": "DigiKey product listing",
+                    "document": "DigiKey product listing",
+                    "text": f"Manufacturer: Microchip Technology\nModel: {mpn}",
+                }],
+            }
+            return {
+                "sources": [{
+                    "source": "linked_datasheet",
+                    "source_type": "manufacturer_or_supplier_datasheet",
+                    "status": "available",
+                    "identity_verified": False,
+                    "url": pdf_url,
+                }],
+                # Reproduce the live gap: the PDF is linked as a source, but
+                # only the exact catalog record reached the document list.
+                "documents": [exact_record],
+                "verified_documents": [exact_record],
+                "primary_document": exact_record,
+            }
+
+        part_a = {
+            "manufacturer_part_number": mpn_a,
+            "manufacturer": "Microchip Technology",
+            "description": "ATF16V8B programmable logic device",
+            "package": "20-LCC (J-Lead)",
+            "pin_count": 20,
+            "logic_resources": 8,
+        }
+        part_b = {**part_a, "manufacturer_part_number": mpn_b}
+
+        with patch(
+            "src.compare_evidence_search.gather_part_evidence",
+            side_effect=lambda **kwargs: evidence_for(kwargs["mpn"]),
+        ), patch(
+            "src.datasheet_comparison.extract_datasheet_text",
+            return_value=family_pdf,
+        ) as fetch_pdf:
+            comparison = build_parts_comparison(
+                part_a,
+                part_b,
+                extract_linked_datasheets=True,
+            )
+
+        row = next(
+            row for row in comparison["rows"]
+            if row["Attribute"] == "Maximum propagation delay (tPD)"
+        )
+        self.assertEqual(fetch_pdf.call_count, 2)
+        self.assertTrue(comparison["datasheet_identity"]["part_a"]["verified"])
+        self.assertTrue(comparison["datasheet_identity"]["part_b"]["verified"])
+        self.assertIn("Maximum 15 ns", row["Part A"])
+        self.assertIn("Maximum 10 ns", row["Part B"])
+        self.assertIn("8 outputs switching", row["Part A"])
+        self.assertIn("8 outputs switching", row["Part B"])
+
     def test_atf16v8b_family_datasheet_requires_verified_exact_part_record(self):
         from src.datasheet_comparison import verify_datasheet_identity
 
