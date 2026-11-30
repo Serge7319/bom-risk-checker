@@ -81,6 +81,7 @@ class FamilyProfileRegistryTests(unittest.TestCase):
         )
         fields = {row["Attribute"] for row in comparison["rows"]}
         self.assertIn("Logic resources", fields)
+        self.assertIn("Maximum propagation delay (tPD)", fields)
         self.assertIn("I/O count", fields)
 
     def test_siemens_ertec_order_codes_select_the_asic_profile_without_verifying_identity(self):
