@@ -763,6 +763,53 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertTrue(any("D 9.779 – 10.033 mm" in item["excerpt"] for item in excerpts))
         self.assertTrue(any("D1 8.890 – 9.042 mm" in item["excerpt"] for item in excerpts))
 
+    def test_atf16v8b_20j_table_matches_native_pdf_text_order(self):
+        # pypdf extracts the package-dimension rows before the COMMON DIMENSIONS
+        # heading in the manufacturer's ATF16V8B datasheet. It also preserves
+        # case-sensitive symbols E (body width) and e (lead pitch).
+        pdf = {
+            "pages": [{
+                "page": 24,
+                "text": (
+                    "13.2 20X — 20-lead TSSOP\n"
+                    "D 6.40 6.50 6.60\n"
+                    "E1 4.30 4.40 4.50\n"
+                    "COMMON DIMENSIONS (Unit of Measure = mm)\n"
+                    "13.4 20J — 20-lead PLCC\n"
+                    "Notes: 1. This package conforms to JEDEC MS-018\n"
+                    "3. Lead coplanarity is 0.004\" (0.102mm) maximum\n"
+                    "A 4.191 – 4.572\n"
+                    "A1 2.286 – 3.048\n"
+                    "A2 0.508 – –\n"
+                    "D 9.779 – 10.033\n"
+                    "D1 8.890 – 9.042 Note 2\n"
+                    "E 9.779 – 10.033\n"
+                    "E1 8.890 – 9.042 Note 2\n"
+                    "D2/E2 7.366 – 8.382\n"
+                    "B 0.660 – 0.813\n"
+                    "B1 0.330 – 0.533\n"
+                    "e 1.270 TYP\n"
+                    "COMMON DIMENSIONS\n"
+                    "(Unit of Measure = mm)\n"
+                    "SYMBOL MIN NOM MAX NOTE\n"
+                ),
+            }]
+        }
+
+        excerpts = extract_datasheet_dimension_evidence(
+            pdf, expected_package="20-LCC (J-Lead)"
+        )
+
+        table_excerpt = next(
+            item["excerpt"] for item in excerpts
+            if "Package outline table" in item["excerpt"]
+        )
+        self.assertIn("D 9.779 – 10.033 mm", table_excerpt)
+        self.assertIn("E 9.779 – 10.033 mm", table_excerpt)
+        self.assertIn("e 1.270 TYP mm", table_excerpt)
+        self.assertNotIn("6.40", table_excerpt)
+        self.assertNotIn("TSSOP", table_excerpt)
+
     def test_dimension_evidence_deduplicates_repeated_geometry_lines(self):
         excerpts = extract_datasheet_dimension_evidence(
             {
