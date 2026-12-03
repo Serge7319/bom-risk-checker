@@ -4697,6 +4697,28 @@ async def marketing_analytics_admin_get(request: Request) -> JSONResponse:
         return _json({"detail": "Marketing analytics summary is unavailable."}, 503)
 
 
+async def public_bom_audit_completions_admin_get(request: Request) -> JSONResponse:
+    """List emails only for non-QA free audits completed after email verification."""
+    from src.public_bom_stress_test import list_admin_completed_audits
+
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    if ctx.get("platform_role") != "admin":
+        return _json({"detail": "Platform administrator access is required."}, 403)
+    try:
+        days = int(request.query_params.get("days") or 30)
+    except ValueError:
+        days = 30
+    days = max(1, min(days, 180))
+    try:
+        records = await run_in_threadpool(list_admin_completed_audits, days)
+    except Exception:  # noqa: BLE001
+        logging.exception("public_bom_audit_completion_admin_read_failed")
+        return _json({"detail": "Free-audit completion records are unavailable."}, 503)
+    return _json({"ok": True, "days": days, "records": records})
+
+
 @offload_sync_handler
 def runtime_maintenance_get(request: Request) -> JSONResponse:
     """Return the maintenance notice so signed-in users can see a branded screen."""
@@ -6641,6 +6663,7 @@ app = Starlette(
         Route("/public/contact", public_contact_post, methods=["POST"]),
         Route("/public/analytics", public_marketing_analytics_post, methods=["POST"]),
         Route("/admin/marketing-analytics", marketing_analytics_admin_get, methods=["GET"]),
+        Route("/admin/public-bom-audit-completions", public_bom_audit_completions_admin_get, methods=["GET"]),
         Route("/admin/platform-settings", admin_platform_settings_get, methods=["GET"]),
         Route("/admin/platform-settings/maintenance", admin_platform_maintenance_put, methods=["PUT"]),
         Route("/admin/platform-settings/planned-maintenance", admin_platform_planned_maintenance_put, methods=["PUT"]),

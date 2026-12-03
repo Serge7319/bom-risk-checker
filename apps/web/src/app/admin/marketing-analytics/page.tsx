@@ -28,6 +28,12 @@ type AuditFunnelRow = {
   avg_seconds_to_first_blocker: number | null;
 };
 
+type CompletedAudit = {
+  audit_id: string;
+  email: string;
+  completed_at: string;
+};
+
 const EVENT_LABELS: Record<string, string> = {
   page_view: "Visits",
   cta_click: "CTA clicks",
@@ -57,6 +63,10 @@ export default function MarketingAnalyticsPage() {
   const [days, setDays] = useState(30);
   const [rows, setRows] = useState<FunnelRow[]>([]);
   const [auditFunnel, setAuditFunnel] = useState<AuditFunnelRow[]>([]);
+  const [completedAudits, setCompletedAudits] = useState<CompletedAudit[]>([]);
+  const [completionsBusy, setCompletionsBusy] = useState(false);
+  const [completionsError, setCompletionsError] = useState("");
+  const [completionsLoaded, setCompletionsLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -84,6 +94,37 @@ export default function MarketingAnalyticsPage() {
       if (!cancelled) setError(err instanceof Error ? err.message : "Analytics could not be loaded.");
     }).finally(() => {
       if (!cancelled) { setBusy(false); setLoaded(true); }
+    });
+    return () => { cancelled = true; };
+  }, [session, days]);
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    setCompletionsBusy(true);
+    setCompletionsError("");
+    fetch(`/api/admin/public-bom-audit-completions?days=${days}`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      cache: "no-store",
+    }).then(async (response) => {
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(String(payload.detail || "Audit completion records could not be loaded."));
+      if (!cancelled) {
+        setCompletedAudits(
+          Array.isArray(payload.records) ? payload.records as CompletedAudit[] : [],
+        );
+      }
+    }).catch((err) => {
+      if (!cancelled) {
+        setCompletionsError(
+          err instanceof Error ? err.message : "Audit completion records could not be loaded.",
+        );
+      }
+    }).finally(() => {
+      if (!cancelled) {
+        setCompletionsBusy(false);
+        setCompletionsLoaded(true);
+      }
     });
     return () => { cancelled = true; };
   }, [session, days]);
@@ -186,6 +227,32 @@ export default function MarketingAnalyticsPage() {
         ) : (
           <p className="cv-small-note" style={{ marginTop: 10 }}>No completed audit conversions or blocker-view timing yet. Events appear after opted-in sessions use the flow.</p>
         )}
+      </section>
+      <section className="cv-card pad">
+        <h2 className="cv-card-title">Completed free audits</h2>
+        <p className="cv-card-subtitle">
+          Only non-QA audits whose full report completed after email verification appear here. Anonymous previews and email requests without a completed, verified audit are not listed. This shows email and completion time only, not BOM contents. The email was provided for the audit flow; separate marketing opt-in is not recorded here.
+        </p>
+        {completionsBusy ? <p className="cv-small-note" role="status">Loading completed audits…</p> : null}
+        {completionsError ? <div className="cv-error" role="alert">{completionsError}</div> : null}
+        {!completionsBusy && !completionsError && completionsLoaded && completedAudits.length === 0 ? (
+          <EmptyState icon="spark" title="No completed audits in this period" body={`No verified, full-audit completions were recorded in the last ${days} days.`} />
+        ) : null}
+        {!completionsBusy && !completionsError && completedAudits.length > 0 ? (
+          <div className="cv-table-wrap" style={{ marginTop: 12 }}>
+            <table className="cv-table">
+              <thead><tr><th>Email</th><th>Completed</th></tr></thead>
+              <tbody>
+                {completedAudits.map((audit) => (
+                  <tr key={audit.audit_id}>
+                    <td><a href={`mailto:${audit.email}`}>{audit.email}</a></td>
+                    <td>{new Date(audit.completed_at).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
       </section>
     </Shell>
   );
