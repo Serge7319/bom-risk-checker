@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import io
 import ipaddress
+import logging
 import math
 import re
 import secrets
@@ -221,6 +222,102 @@ def _service_client():
     url = get_secret("SUPABASE_URL", required=True)
     key = get_secret("SUPABASE_SERVICE_ROLE_KEY", required=True)
     return create_client(url, key)
+
+
+def _record_completed_lead(
+    report_id: str,
+    completed_at: Any,
+    *,
+    qa_mode: bool = False,
+) -> None:
+    """Persist only completion metadata; never block the free-audit response."""
+    timestamp = (
+        completed_at.isoformat()
+        if isinstance(completed_at, datetime)
+        else str(completed_at or "").strip()
+    )
+    if not timestamp or timestamp.lower() in {"true", "false"}:
+        timestamp = datetime.now(timezone.utc).isoformat()
+    try:
+        (
+            _service_client()
+            .table("cadivor_public_bom_leads")
+            .update({"completed_at": timestamp, "qa_mode": bool(qa_mode)})
+            .eq("report_id", str(report_id))
+            .execute()
+        )
+    except Exception:  # noqa: BLE001
+        # Admin attribution is ancillary; keep the user's completed audit available
+        # if the schema migration is pending or lead metadata storage is unavailable.
+        logging.warning("public_bom_lead_completion_marker_failed")
+
+
+def list_admin_completed_audits(days: int = 30, limit: int = 250) -> list[dict[str, str]]:
+    """Return minimal completed-audit contact records for the authenticated admin API."""
+    bounded_days = max(1, min(int(days), 180))
+    bounded_limit = max(1, min(int(limit), 500))
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=bounded_days)).isoformat()
+    client = _service_client()
+
+    try:
+        rows = (
+            client.table("cadivor_public_bom_leads")
+            .select("report_id,work_email,completed_at")
+            .eq("qa_mode", False)
+            .gte("completed_at", cutoff)
+            .order("completed_at", desc=True)
+            .limit(bounded_limit)
+            .execute()
+            .data
+            or []
+        )
+        id_field = "report_id"
+        completion_field = "completed_at"
+    except Exception as leads_error:  # noqa: BLE001
+        # Older deployments may not have applied the new lead columns yet. Use
+        # the existing report table as a temporary source while its rows remain.
+        try:
+            rows = (
+                client.table("cadivor_public_bom_stress_tests")
+                .select("id,work_email,full_enriched_at,qa_mode,status")
+                .eq("qa_mode", False)
+                .eq("status", "lead_captured")
+                .gte("full_enriched_at", cutoff)
+                .order("full_enriched_at", desc=True)
+                .limit(bounded_limit)
+                .execute()
+                .data
+                or []
+            )
+            id_field = "id"
+            completion_field = "full_enriched_at"
+        except Exception:  # noqa: BLE001
+            raise leads_error
+
+    records: list[dict[str, str]] = []
+    for row in rows:
+        audit_id = str(row.get(id_field) or "").strip()
+        email = str(row.get("work_email") or "").strip().lower()
+        completed_at = row.get(completion_field)
+        if not audit_id or not email or not completed_at:
+            continue
+        try:
+            normalized_email = normalize_email_address(email)
+        except StressTestError:
+            continue
+        completed_value = (
+            completed_at.isoformat()
+            if isinstance(completed_at, datetime)
+            else str(completed_at)
+        )
+        records.append(
+            {
+                "audit_id": audit_id,
+                "email": normalized_email,
+                "completed_at": completed_value,
+            }
+        )
+    return records
 
 
 def validate_turnstile(
@@ -871,6 +968,11 @@ def complete_audit(
     if claim == "not_found":
         raise StressTestError("Verified public audit not found.")
     if claim == "already_complete" or report.get("full_enriched_at"):
+        _record_completed_lead(
+            owned_id,
+            report.get("full_enriched_at"),
+            qa_mode=bool(qa) or bool(report.get("qa_mode")),
+        )
         return _completed_report_payload(report)
     if claim == "in_progress":
         # Another worker holds the lease for this report — do not start duplicate
@@ -880,6 +982,11 @@ def complete_audit(
         except Exception:
             refreshed = None
         if refreshed and refreshed.get("full_enriched_at"):
+            _record_completed_lead(
+                owned_id,
+                refreshed.get("full_enriched_at"),
+                qa_mode=bool(qa) or bool(refreshed.get("qa_mode")),
+            )
             return _completed_report_payload(refreshed)
         raise StressTestError(PUBLIC_BOM_COMPLETE_IN_PROGRESS_MESSAGE)
     if claim != "claimed":
@@ -892,15 +999,21 @@ def complete_audit(
     ]
     if not pending_indexes:
         # Mark complete even if nothing pending (idempotent refresh path).
+        completion_time = datetime.now(timezone.utc).isoformat()
         try:
             _service_client().table("cadivor_public_bom_stress_tests").update(
                 {
-                    "full_enriched_at": datetime.now(timezone.utc).isoformat(),
+                    "full_enriched_at": completion_time,
                     "full_enrichment_lease_expires_at": None,
                 }
             ).eq("id", owned_id).execute()
         except Exception:
             pass
+        _record_completed_lead(
+            owned_id,
+            completion_time,
+            qa_mode=bool(qa) or bool(report.get("qa_mode")),
+        )
         report["results"] = results
         report["full_enriched_at"] = True
         return _completed_report_payload(report)
@@ -918,11 +1031,12 @@ def complete_audit(
     enriched = _enrich_rows(pending_inputs)
     for offset, index in enumerate(pending_indexes):
         results[index] = enriched[offset]
+    completion_time = datetime.now(timezone.utc).isoformat()
     try:
         _service_client().table("cadivor_public_bom_stress_tests").update(
             {
                 "results": results,
-                "full_enriched_at": datetime.now(timezone.utc).isoformat(),
+                "full_enriched_at": completion_time,
                 "full_enrichment_lease_expires_at": None,
             }
         ).eq("id", owned_id).execute()
@@ -936,6 +1050,11 @@ def complete_audit(
         ).eq("report_id", owned_id).execute()
     except Exception:
         raise StressTestError("The audit could not be saved. Please try later.") from None
+    _record_completed_lead(
+        owned_id,
+        completion_time,
+        qa_mode=bool(qa) or bool(report.get("qa_mode")),
+    )
     report["results"] = results
     report["full_enriched_at"] = True
     return _completed_report_payload(report)
