@@ -251,7 +251,7 @@ class PublicBomStressTest(unittest.TestCase):
         guide = (root / "marketing-web/release-readiness.html").read_text()
         script = (root / "marketing-web/app.js").read_text()
         self.assertIn("Know when your hardware is", homepage)
-        self.assertIn("Cadivor — Hardware Release Readiness", script)
+        self.assertIn("BOM Intelligence Software for Electronics Teams | Cadivor", script)
         self.assertIn('href="/release-readiness"', homepage)
         self.assertIn("7 BOM Checks", guide)
         self.assertEqual(guide.count('id="check-'), 7)
