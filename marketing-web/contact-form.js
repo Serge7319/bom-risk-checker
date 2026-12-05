@@ -121,6 +121,7 @@
         : topic === "demo" && Array.isArray(eventResults) && eventResults.length === 2 && eventResults[1]
           ? "recorded"
           : "unconfirmed";
+      status.textContent = "";
       form.hidden = true;
       success.hidden = false;
       const inbox = inboxByTopic[topic] || "info@cadivor.com";
