@@ -12,6 +12,7 @@ uploads are parsed in the reviewer session.
 """
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from io import BytesIO
 import ipaddress
@@ -769,9 +770,14 @@ def merge_verified_datasheet_rows(
                 elif catalog_a:
                     notes.append(f"Supplier listing also reports {catalog_a}.")
         elif identity["part_a"]["attached"] and identity["part_a"]["verified"]:
-            notes.append(f"Part A: {label_a} does not list this field.")
+            notes.append(
+                f"Part A: no value for this field was extracted from the readable text of {label_a}; "
+                "this does not establish that the full document omits it."
+            )
             if catalog_a:
-                notes.append(f"Supplier listing reports {catalog_a}; the document does not confirm it.")
+                notes.append(
+                    f"Supplier listing reports {catalog_a}; the extracted text does not independently confirm it."
+                )
         elif identity["part_a"]["attached"]:
             notes.append(
                 f"Part A: {_identity_gap(identity['part_a'], manufacturer=manufacturer_a, mpn=mpn_a)}"
@@ -827,9 +833,14 @@ def merge_verified_datasheet_rows(
                 elif catalog_b:
                     notes.append(f"Supplier listing also reports {catalog_b}.")
         elif identity["part_b"]["attached"] and identity["part_b"]["verified"]:
-            notes.append(f"Part B: {label_b} does not list this field.")
+            notes.append(
+                f"Part B: no value for this field was extracted from the readable text of {label_b}; "
+                "this does not establish that the full document omits it."
+            )
             if catalog_b:
-                notes.append(f"Supplier listing reports {catalog_b}; the document does not confirm it.")
+                notes.append(
+                    f"Supplier listing reports {catalog_b}; the extracted text does not independently confirm it."
+                )
         elif identity["part_b"]["attached"]:
             notes.append(
                 f"Part B: {_identity_gap(identity['part_b'], manufacturer=manufacturer_b, mpn=mpn_b)}"
@@ -939,42 +950,96 @@ def classify_distributor_cross_reference(record: Mapping[str, Any] | None) -> di
 
 
 def datasheet_extraction_summary(document: Mapping[str, Any] | None) -> str:
-    """Describe what was actually extracted, including any page limit."""
+    """Describe extracted PDF coverage without implying that unknown text is absent."""
     data = dict(document or {})
+    if not data:
+        return "No datasheet document was retrieved for this part."
     if not data.get("available"):
         reason = str(
             data.get("reason")
-            or "No readable PDF text was extracted. Open the linked PDF and review its drawings directly."
+            or "The PDF did not yield readable native text. Review it directly; OCR is not supported."
         )
         if data.get("page_cap_applied"):
             examined = int(data.get("pages_examined") or MAX_DATASHEET_PAGES)
             document_pages = int(data.get("document_page_count") or examined)
             reason = (
                 f"{reason} Only the first {examined} of {document_pages} pages were examined "
-                f"(limit {MAX_DATASHEET_PAGES}). This is not a full-document search."
+                f"(limit {MAX_DATASHEET_PAGES}); this is not a full-document search."
             )
         return reason
-    text_pages = int(data.get("text_page_count") or data.get("page_count") or 0)
-    sentences = [f"Readable text extracted from {text_pages} PDF page(s)."]
-    document_pages = data.get("document_page_count")
-    if document_pages not in (None, "") and int(document_pages) != text_pages:
-        sentences.append(f"The PDF has {int(document_pages)} page(s).")
+
+    pages = data.get("pages")
+    if not isinstance(pages, (list, tuple)):
+        pages = []
+
+    def coverage_int(value: Any) -> int | None:
+        if value in (None, ""):
+            return None
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return None
+
+    text_pages = coverage_int(data.get("text_page_count"))
+    if text_pages is None:
+        text_pages = coverage_int(data.get("page_count"))
+    if text_pages is None:
+        text_pages = len(pages)
+    document_pages = coverage_int(data.get("document_page_count"))
+
+    if document_pages is not None and text_pages < document_pages:
+        sentences = [
+            f"Readable text was extracted from {text_pages} of {document_pages} PDF page(s)."
+        ]
+    else:
+        sentences = [f"Readable text extracted from {text_pages} PDF page(s)."]
+
     if data.get("page_cap_applied"):
-        examined = int(data.get("pages_examined") or MAX_DATASHEET_PAGES)
+        examined = coverage_int(data.get("pages_examined")) or MAX_DATASHEET_PAGES
         sentences.append(
             f"Only the first {examined} pages were examined "
-            f"(limit {MAX_DATASHEET_PAGES}). This is not a full-document search."
+            f"(limit {MAX_DATASHEET_PAGES}); this is not a full-document search."
         )
+    elif data.get("search_complete") is False:
+        sentences.append("The source did not confirm complete PDF text coverage.")
+    elif (
+        "search_complete" not in data
+        and ("page_cap_applied" not in data or document_pages is None)
+    ):
+        sentences.append(
+            "The PDF page limit or total page count was not reported; "
+            "full-document coverage cannot be confirmed."
+        )
+
     if data.get("text_truncated"):
         sentences.append("Some page text was truncated at 5,000 characters.")
-    image_only = int(data.get("image_only_page_count") or 0)
+
+    image_only = coverage_int(data.get("image_only_page_count"))
     if image_only:
         sentences.append(
             f"{image_only} examined page(s) had no extractable text. OCR is not supported."
         )
+
+    missing_metadata = []
+    if "document_page_count" not in data:
+        missing_metadata.append("the total PDF page count")
+    if "pages_examined" not in data:
+        missing_metadata.append("the number of pages examined")
+    if "page_cap_applied" not in data:
+        missing_metadata.append("the page-limit status")
+    if "text_truncated" not in data:
+        missing_metadata.append("text truncation")
+    if "image_only_page_count" not in data:
+        missing_metadata.append("image-only pages")
+    if missing_metadata:
+        sentences.append(
+            "Extraction coverage metadata did not report "
+            + ", ".join(missing_metadata)
+            + "; full text coverage cannot be confirmed."
+        )
+
     sentences.append("Extraction method: native PDF text. OCR is not supported.")
     return " ".join(sentences)
-
 
 def _display_pin_count(part: dict) -> str:
     from integrations.pin_count import effective_footprint_pad_count
@@ -2172,6 +2237,75 @@ def _is_specific_package_designation(value: str) -> bool:
     return bool(_PACKAGE_FAMILY_RE.search(" ".join(str(value or "").split())))
 
 
+def _strip_expected_part_prefix(value: str, part_number: str) -> str:
+    """Remove the exact or family-prefix MPN when a PDF table puts it in a value cell."""
+    expected = re.sub(r"[^A-Z0-9]", "", str(part_number or "").upper())
+    if not expected:
+        return value
+    match = re.match(
+        r"^\s*(?P<code>[A-Za-z0-9][A-Za-z0-9._/+\-]{4,})(?=\s|[:;,])\s*",
+        str(value or ""),
+    )
+    if not match:
+        return value
+    code = re.sub(r"[^A-Z0-9]", "", match.group("code").upper())
+    if len(code) >= 5 and expected.startswith(code):
+        return str(value)[match.end():].lstrip(" :;=|,–—-")
+    return value
+
+
+def _line_contains_sibling_part_number(text: str, part_number: str) -> bool:
+    """Reject a cited field row only when it contains a plausible sibling MPN."""
+    raw_expected = str(part_number or "").strip().upper()
+    expected = re.sub(r"[^A-Z0-9]", "", raw_expected)
+    if not expected:
+        return False
+
+    unit_like = re.compile(
+        r"\d+(?:[.,]\d+)?(?:[KMG])?(?:BITS?|BYTES?|HZ|V|A|W|OHMS?|"
+        r"PF|NF|UF|MF|F|NH|UH|MH|H|S|MS|US|NS|C|PINS?)$",
+        re.IGNORECASE,
+    )
+
+    target_codes = {expected}
+    for separator in ("-", "/"):
+        prefix = raw_expected.split(separator, 1)[0]
+        normalized_prefix = re.sub(r"[^A-Z0-9]", "", prefix)
+        if len(normalized_prefix) >= 5:
+            target_codes.add(normalized_prefix)
+
+    def code_shape(value: str) -> tuple[tuple[bool, int], ...]:
+        return tuple(
+            (match.group(0)[0].isdigit(), len(match.group(0)))
+            for match in re.finditer(r"\d+|[A-Z]+", value)
+        )
+
+    for raw_token in re.findall(
+        r"(?<![A-Za-z0-9])([A-Za-z0-9][A-Za-z0-9._/+\-]{4,})(?![A-Za-z0-9])",
+        str(text or ""),
+    ):
+        token = raw_token.strip(".,;:")
+        normalized = re.sub(r"[^A-Z0-9]", "", token.upper())
+        if len(normalized) < 5 or not re.search(r"[A-Z]", normalized) or not re.search(r"\d", normalized):
+            continue
+        if _PACKAGE_FAMILY_RE.fullmatch(token) or unit_like.fullmatch(normalized):
+            continue
+        # Family/base codes are allowed when they are an exact prefix of the
+        # entered MPN. A sibling must also have the same digit/letter structure
+        # and be close in spelling; this avoids treating names like ERTEC 200P-2
+        # as order codes for Siemens MPNs such as 6ES7195-0BH02-0XA0.
+        if expected.startswith(normalized):
+            continue
+        candidate_shape = code_shape(normalized)
+        for target in target_codes:
+            if abs(len(normalized) - len(target)) > 2:
+                continue
+            if candidate_shape != code_shape(target):
+                continue
+            if SequenceMatcher(None, target, normalized, autojunk=False).ratio() >= 0.70:
+                return True
+    return False
+
 def _pdf_label_declares_unit(field_spec: Any, line: str, labels: tuple[str, ...]) -> bool:
     """Return whether a unit is explicitly attached to a PDF field label.
 
@@ -2274,6 +2408,8 @@ def _is_specific_passive_nominal_value(
 def _find_inline_passive_tolerance(
     pdf_result: dict,
     profile: Any,
+    *,
+    orderable_part_number: str = "",
 ) -> tuple[str, str, str]:
     """Use tolerance only when it is printed with a passive nominal value."""
     nominal_key = {
@@ -2288,10 +2424,15 @@ def _find_inline_passive_tolerance(
         return "", "", ""
     labels = tuple(str(alias).casefold() for alias in (nominal_spec.pdf_aliases or (nominal_spec.label,)))
     for page in pdf_result.get("pages") or []:
-        for raw_line in str(page.get("text") or "").splitlines():
-            line = " ".join(raw_line.split())
+        lines = [" ".join(str(line).split()) for line in str(page.get("text") or "").splitlines()]
+        lines = [line for line in lines if line]
+        for index, line in enumerate(lines):
             if not line or _pdf_line_is_wrong_rating_context(nominal_spec, line):
                 continue
+            if orderable_part_number:
+                context = " ".join(lines[max(0, index - 1):min(len(lines), index + 2)])
+                if _line_contains_sibling_part_number(context, orderable_part_number):
+                    continue
             if not any(re.search(
                 r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])",
                 line,
@@ -2310,7 +2451,6 @@ def _find_inline_passive_tolerance(
             citation = f"{document} p. {page_number}" if document else f"p. {page_number}"
             return tolerance, citation, line[:280]
     return "", "", ""
-
 
 def _is_specific_pdf_field_value(
     field_spec: Any,
@@ -2510,7 +2650,33 @@ _HFE_TABLE_CONDITION_RE = re.compile(
 )
 
 
-def _find_hfe_pdf_measurements(pdf_result: Mapping[str, Any] | None) -> list[dict[str, str]]:
+def _hfe_pdf_table_has_sibling_part_number(
+    pdf_result: Mapping[str, Any] | None,
+    orderable_part_number: str,
+) -> bool:
+    """Detect a sibling MPN inside the local hFE table so its values stay unassigned."""
+    if not orderable_part_number:
+        return False
+    document = pdf_result if isinstance(pdf_result, Mapping) else {}
+    for page in document.get("pages") or []:
+        if not isinstance(page, Mapping):
+            continue
+        lines = [" ".join(str(line).split()) for line in str(page.get("text") or "").splitlines()]
+        lines = [line for line in lines if line]
+        for heading_index, line in enumerate(lines):
+            if not re.search(r"\bdc\s+current\s+gain\b", line, re.IGNORECASE):
+                continue
+            table_text = " ".join(lines[heading_index:min(len(lines), heading_index + 24)])
+            if _line_contains_sibling_part_number(table_text, orderable_part_number):
+                return True
+    return False
+
+
+def _find_hfe_pdf_measurements(
+    pdf_result: Mapping[str, Any] | None,
+    *,
+    orderable_part_number: str = "",
+) -> list[dict[str, str]]:
     """Pair minimum hFE values with the Ic/VCE rows immediately above their table."""
     document = pdf_result if isinstance(pdf_result, Mapping) else {}
     measurements: list[dict[str, str]] = []
@@ -2524,6 +2690,12 @@ def _find_hfe_pdf_measurements(pdf_result: Mapping[str, Any] | None) -> list[dic
             if not re.search(r"\bdc\s+current\s+gain\b", line, re.IGNORECASE):
                 continue
             stop = min(len(lines), heading_index + 24)
+            if orderable_part_number and _line_contains_sibling_part_number(
+                " ".join(lines[heading_index:stop]), orderable_part_number
+            ):
+                # The table names another orderable device; its conditions and
+                # values cannot be transferred to the requested MPN.
+                continue
             conditions = []
             marker_index = None
             for index in range(heading_index + 1, stop):
@@ -2584,7 +2756,6 @@ def _find_hfe_pdf_measurements(pdf_result: Mapping[str, Any] | None) -> list[dic
             break
     return measurements
 
-
 def _find_pdf_evidence(
     pdf_result: dict,
     labels: tuple[str, ...],
@@ -2618,6 +2789,8 @@ def _find_pdf_evidence(
                 # operating property (and vice versa).
                 continue
             value = _pdf_value_after_label(compact, labels, field_spec=field_spec)
+            if orderable_part_number:
+                value = _strip_expected_part_prefix(value, orderable_part_number)
             excerpt_line = compact
             unit_declared = (
                 field_spec is not None
@@ -2644,10 +2817,15 @@ def _find_pdf_evidence(
                 # the next line. Accept that line only when it is itself a
                 # specific field value, not surrounding prose.
                 following = lines[index + 1]
+                following_value = (
+                    _strip_expected_part_prefix(following, orderable_part_number)
+                    if orderable_part_number
+                    else following
+                )
                 if field_spec is not None and _is_specific_pdf_field_value(
-                    field_spec, following, unit_declared=unit_declared
+                    field_spec, following_value, unit_declared=unit_declared
                 ):
-                    value = following
+                    value = following_value
                     excerpt_line = f"{compact} {following}"
             if (
                 not value
@@ -2699,6 +2877,17 @@ def _find_pdf_evidence(
             page_number = str(page.get("page", "?") or "?")
             document = str(page.get("document") or "").strip()
             citation = f"{document} p. {page_number}" if document else f"p. {page_number}"
+            field_context = " ".join(
+                lines[max(0, index - 1):min(len(lines), index + 2)] + [excerpt_line]
+            )
+            if (
+                orderable_part_number
+                and _line_contains_sibling_part_number(field_context, orderable_part_number)
+            ):
+                # A family datasheet may put values for several order codes in
+                # one row. Keep this value unknown unless its row names this MPN
+                # or an unambiguous family-code prefix.
+                continue
             if require_specific_package and not _is_specific_package_designation(value):
                 if generic_package_fallback is None:
                     generic_package_fallback = (value, citation, excerpt_line[:280])
@@ -2995,13 +3184,29 @@ def build_pdf_field_evidence(
     )
     for spec in fields:
         aliases = tuple(alias.casefold() for alias in (spec.pdf_aliases or (spec.label.casefold(),)))
+        original_hfe_sibling_mpn = (
+            _hfe_pdf_table_has_sibling_part_number(original_pdf, original_mpn)
+            if spec.key == "dc_current_gain"
+            else False
+        )
+        candidate_hfe_sibling_mpn = (
+            _hfe_pdf_table_has_sibling_part_number(candidate_pdf, candidate_mpn)
+            if spec.key == "dc_current_gain"
+            else False
+        )
         original_hfe_measurements = (
-            _find_hfe_pdf_measurements(original_pdf)
+            _find_hfe_pdf_measurements(
+                original_pdf,
+                orderable_part_number=original_mpn,
+            )
             if spec.key == "dc_current_gain"
             else []
         )
         candidate_hfe_measurements = (
-            _find_hfe_pdf_measurements(candidate_pdf)
+            _find_hfe_pdf_measurements(
+                candidate_pdf,
+                orderable_part_number=candidate_mpn,
+            )
             if spec.key == "dc_current_gain"
             else []
         )
@@ -3033,16 +3238,24 @@ def build_pdf_field_evidence(
         if spec.key == "tolerance" and profile.id in PASSIVE_FAMILY_IDS:
             if not original_value:
                 original_value, original_page, original_excerpt = _find_inline_passive_tolerance(
-                    original_pdf, profile
+                    original_pdf,
+                    profile,
+                    orderable_part_number=original_mpn,
                 )
             if not candidate_value:
                 candidate_value, candidate_page, candidate_excerpt = _find_inline_passive_tolerance(
-                    candidate_pdf, profile
+                    candidate_pdf,
+                    profile,
+                    orderable_part_number=candidate_mpn,
                 )
-        if original_hfe_measurements:
+        if original_hfe_sibling_mpn:
+            original_value = original_page = original_excerpt = ""
+        elif original_hfe_measurements:
             first = original_hfe_measurements[0]
             original_value, original_page, original_excerpt = first["value"], first["page"], first["excerpt"]
-        if candidate_hfe_measurements:
+        if candidate_hfe_sibling_mpn:
+            candidate_value = candidate_page = candidate_excerpt = ""
+        elif candidate_hfe_measurements:
             first = candidate_hfe_measurements[0]
             candidate_value, candidate_page, candidate_excerpt = first["value"], first["page"], first["excerpt"]
         if spec.key == "package":

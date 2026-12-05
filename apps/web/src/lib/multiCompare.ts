@@ -51,6 +51,20 @@ function text(value: unknown, fallback = "—") {
   return valueText || fallback;
 }
 
+function extractionCoverageSummary(
+  result: CompareRow,
+  side: "part_a" | "part_b",
+): string {
+  const coverage = (result.datasheet_extraction_coverage || {}) as {
+    part_a?: Record<string, unknown>;
+    part_b?: Record<string, unknown>;
+  };
+  return text(
+    coverage[side]?.summary,
+    "No datasheet document was retrieved for this part.",
+  );
+}
+
 export function candidateManufacturer(
   column: Pick<MultiCompareColumn, "mpn" | "manufacturer" | "result">,
 ): string {
@@ -141,6 +155,7 @@ export function buildMultiCompareMatrix(
 }
 
 export type MultiSourceRecord = {
+  extractionCoverage: string;
   side: string;
   mpn: string;
   manufacturer: string;
@@ -179,6 +194,7 @@ export function buildMultiSourceRecords(
       || "",
     ).trim();
     records.push({
+      extractionCoverage: extractionCoverageSummary(first.result, "part_a"),
       side: partAManufacturer
         ? `Part A · ${partAManufacturer}`
         : "Part A",
@@ -213,6 +229,7 @@ export function buildMultiSourceRecords(
     };
     const brand = candidateManufacturer(column);
     records.push({
+      extractionCoverage: extractionCoverageSummary(column.result, "part_b"),
       side: formatCandidateHeading(column.mpn, brand),
       mpn: text(column.result.part_b || column.mpn, column.mpn),
       manufacturer: brand,
