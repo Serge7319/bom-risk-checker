@@ -696,7 +696,7 @@
     }
     $$('.page').forEach(p => p.classList.toggle('active', p.dataset.page === page));
     $$('.site-header nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === `#/${page}`));
-    document.title = page === 'home' ? 'Cadivor — Hardware Release Readiness'
+    document.title = page === 'home' ? 'BOM Intelligence Software for Electronics Teams | Cadivor'
       : page === 'one-time-report' ? 'One-time BOM report — Cadivor'
         : `${page[0].toUpperCase() + page.slice(1)} — Cadivor`;
     $('#mainNav')?.classList.remove('open');
