@@ -748,17 +748,9 @@
   ];
 
   const REVIEW = [
-    { key: 'received', label: 'BOM received', focus: 'upload', duration: 700 },
-    { key: 'validating', label: 'Validating BOM', focus: 'upload', duration: 1100 },
-    { key: 'analyzing', label: 'Analyzing release posture', focus: 'analyze', duration: 900 },
-    { key: 'risks-found', label: 'Release blockers identified', focus: 'analyze', duration: 1000 },
-    { key: 'copilot-question', label: 'Engineer asks Cadivor', focus: 'copilot', duration: 1500 },
-    { key: 'evidence-review', label: 'Evidence review', focus: 'copilot', duration: 1800 },
-    { key: 'recommendation', label: 'Recommendation ready', focus: 'copilot', duration: 1500 },
-    { key: 'supplier-qualification', label: 'Supplier qualification', focus: 'supplier', duration: 1100 },
-    { key: 'decision-ready', label: 'Decision ready', focus: 'decision', duration: 1300 },
-    { key: 'approved', label: 'Decision approved', focus: 'decision', duration: 1300 },
-    { key: 'monitoring-active', label: 'Monitoring configured', focus: 'monitor', duration: 2200 }
+    { key: 'home', label: 'Workspace Home' },
+    { key: 'analyzer', label: 'BOM Analyzer' },
+    { key: 'report', label: 'Saved BOM Report' }
   ];
   const heroMetrics = [
     null, null,
@@ -787,14 +779,10 @@
     { state: 'Configured', outcomeHtml: 'Selected-part checks configured', detail: 'Six-hour checks require workspace opt-in, enabled scheduling, and configured supplier sources', duration: 0 }
   ];
 
-  // Start with the complete upload-to-monitoring story. The hero copy makes
-  // the customer outcome clear while the product theater demonstrates it.
+  // The hero carousel switches among three static, clearly illustrative
+  // screens that mirror the authenticated workspace layout.
   let reviewStage = 0;
-  let reviewTimer = null;
-  let reviewAuto = true;
-  let theaterHoverPause = false;
-  let theaterFocusPause = false;
-  let theaterTabHidden = false;
+  let theaterInitialized = false;
   let typing = [];
   let answerStream = null;
   let heroTimers = [];
@@ -1194,219 +1182,62 @@
     const stage = REVIEW[i];
     const theater = $('#productTheater');
     if (!theater || !stage) return;
-    clearTyping();
-    clearAnswerStream();
-    clearHeroTimers();
-    theater.dataset.reviewStage = String(i);
-    theater.dataset.reviewStageKey = stage.key;
-    theater.dataset.focus = stage.focus;
-    $('#analysisState').textContent = stage.label;
-    const productStatus = $('#heroProductStatus');
-    if (productStatus) {
-      productStatus.textContent = stage.label;
-      productStatus.classList.remove('state-warn', 'state-ok', 'state-live');
-      if (i >= 3 && i <= 8) productStatus.classList.add('state-warn');
-      if (i >= 9) productStatus.classList.add('state-ok');
-      if (i === 10) productStatus.classList.add('state-live');
-    }
-    $('#phaseFill').style.width = `${phaseWidths[i]}%`;
 
-    const badge = $('.demo-main>header>span');
-    badge?.classList.remove('state-warn', 'state-ok', 'state-live');
-    if (i >= 3 && i <= 8) badge?.classList.add('state-warn');
-    if (i >= 9) badge?.classList.add('state-ok');
-    if (i === 10) badge?.classList.add('state-live');
-
-    positionHeroFile(i);
-    $('#uploadCard')?.classList.toggle('imported', i >= 1);
-    $('#uploadCard')?.classList.toggle('validating', i === 1);
-    $('#uploadState').textContent = i === 0 ? 'Sample file' : i === 1 ? 'Validating…' : 'Imported';
-    if (i === 1) {
-      animateValidationProgress();
-      cycleValidationCopy();
-      $('#uploadProgress').style.transform = reducedMotion ? 'scaleX(1)' : 'scaleX(0)';
-    } else {
-      $('#uploadProgress').style.transform = `scaleX(${i === 0 ? 0 : 1})`;
-    }
-    $('#uploadMeta').textContent = i >= 2 ? '1,842 components · 36 supplier records' : i === 1 ? VALIDATION_LINES[0] : 'Illustrative sample · 1,842 components';
-    $('#importWorkspace')?.classList.toggle('visible', i >= 1);
-    if ($('#importRowCount')) $('#importRowCount').textContent = i >= 1 ? (i === 1 ? 'Validating 1,842 rows…' : '1,842 rows mapped') : '1,842 sample rows';
-    if ($('#importColMap')) $('#importColMap').textContent = i >= 1 ? '4 required columns matched' : '4 required columns matched';
-
-    const acts = ['#actParse', '#actLifecycle', '#actSupplier', '#actDecisions', '#actMonitor'];
-    [i >= 1, i >= 2, i >= 3, i >= 5, i >= 10].forEach((on, n) => $(acts[n])?.classList.toggle('active', on));
-    if ($('#actMonitor')) $('#actMonitor').textContent = i >= 10 ? 'Monitoring configured' : 'Configure monitoring';
-    applyHeroMetrics(i, i === 2 || i === 3);
-    revealHeroRisks(i);
-
-    const chatQ = $('#chatQuestion');
-    chatQ?.classList.remove('typing');
-    if (i < 4) $('#questionText').textContent = 'Ask a production-readiness question…';
-    else if (i === 4) { chatQ?.classList.add('typing'); type($('#questionText'), q, 20); }
-    else $('#questionText').textContent = q;
-
-    const reasoning = $('#reasoningSteps');
-    reasoning?.classList.toggle('visible', i >= 5);
-    if (i === 5) {
-      $$('#reasoningSteps span').forEach(s => s.classList.remove('active', 'done'));
-      $$('#reasoningSteps span').forEach((s, si) => {
-        heroTimers.push(setTimeout(() => {
-          $$('#reasoningSteps span').forEach((x, xi) => {
-            x.classList.toggle('active', xi === si);
-            x.classList.toggle('done', xi < si);
-          });
-        }, si * (reducedMotion ? 0 : 340)));
-      });
-    } else if (i > 5) $$('#reasoningSteps span').forEach(s => { s.classList.remove('active'); s.classList.add('done'); });
-    else $$('#reasoningSteps span').forEach(s => s.classList.remove('active', 'done'));
-
-    const chatAi = $('#chatAi');
-    if (i >= 6) revealRecommendation(i);
-    else {
-      chatAi?.classList.remove('visible', 'streaming');
-      $('#answerText').textContent = '';
-      const details = $('#answerDetails');
-      if (details) { details.hidden = true; details.classList.remove('visible'); details.innerHTML = ''; }
-    }
-
-    $('#chatEvidence')?.classList.toggle('visible', i >= 6);
-    $$('.evidence-chip').forEach((chip, ci) => {
-      chip.classList.remove('visible');
-      if (i >= 6) {
-        if (reducedMotion) chip.classList.add('visible');
-        else heroTimers.push(setTimeout(() => chip.classList.add('visible'), ci * 220));
-      }
+    theater.dataset.slide = stage.key;
+    $$('.marketing-preview-screen').forEach((screen, index) => {
+      const active = index === i;
+      screen.hidden = !active;
+      screen.classList.toggle('is-active', active);
     });
-    $('#confidenceLabel').textContent = i >= 6 ? 'Illustrative screening score · not probability' : i === 5 ? 'Reasoning…' : 'Evidence grounded';
-
-    $('#decisionActions')?.classList.toggle('visible', i >= 8);
-    const approveBtn = $('#demoApproveMitigation');
-    approveBtn && (approveBtn.disabled = i < 9);
-    approveBtn?.classList.toggle('ready', i >= 9);
-    $('#decisionRef').textContent = i >= 9 ? 'DR-1048 approved' : 'DR-1048 pending';
-
-    $('#approvalToast')?.classList.toggle('visible', i >= 10);
-    $('#lifeEvidence').textContent = i >= 3 ? 'EOL notice matched' : i >= 1 ? 'Scanning…' : 'Waiting';
-    $('#supplyEvidence').textContent = i >= 7 ? 'Illustrative inventory · not a live supplier feed' : i >= 3 ? 'Analyzing…' : 'Waiting';
-    $('#decisionEvidence').textContent = i >= 9 ? 'DR-1048 approved' : i >= 6 ? 'Draft ready' : 'Pending';
-
-    $$('.supplier-row').forEach((row, si) => {
-      row.classList.toggle('selected', si === 0 && i >= 7);
-      row.classList.toggle('highlight', i === 7 && si === 0);
+    $$('[data-preview-nav]').forEach(item => {
+      item.classList.toggle('active', item.dataset.previewNav === stage.key);
     });
-    $('#supplierPanel')?.classList.toggle('is-active', i >= 7);
-    $('#heroMonitorPanel')?.classList.toggle('is-active', i >= 10);
-    $('#heroMonitorConfirm')?.classList.toggle('visible', i >= 10);
-
-    $$('.window-layout aside button').forEach(btn => {
-      btn.classList.toggle('nav-active',
-        (i >= 4 && i <= 6 && btn.id === 'demoAskCadivor') ||
-        (i >= 8 && i <= 9 && btn.dataset.nav === 'decisions') ||
-        (i >= 10 && btn.dataset.nav === 'monitor') ||
-        (i < 4 && btn.dataset.nav === 'overview'));
+    $$('#sceneDots button').forEach((button, index) => {
+      const active = index === i;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
     });
 
-    const heroApprove = $('#heroDecisionApprove');
-    $('#decisionPanel')?.classList.toggle('approved', i >= 9);
-    $('#decisionPanel')?.classList.toggle('is-active', i >= 8);
-    if (heroApprove) {
-      heroApprove.disabled = i < 9;
-      heroApprove.classList.toggle('ready', i >= 9);
-      heroApprove.textContent = i >= 9 ? '✓ Decision approved' : 'Approve decision';
-    }
-    if ($('#heroDecisionStatus')) $('#heroDecisionStatus').textContent = i >= 9 ? 'Decision approved' : 'Awaiting approval';
-    if ($('#heroMonitoringStatus')) {
-      $('#heroMonitoringStatus').textContent = i >= 10 ? 'Monitoring configured' : 'Available after approval';
-    }
-
-    const cursor = $('#demoCursor');
-    hideCursor(cursor);
-    $$('#demoAskCadivor, #demoApproveMitigation, #heroDecisionApprove').forEach(el => el?.classList.remove('demo-target'));
-    if (i === 4 && cursor && !reducedMotion) {
-      heroTimers.push(setTimeout(() => moveCursor(cursor, theater, $('#chatQuestion'), false), 600));
-      heroTimers.push(setTimeout(() => moveCursor(cursor, theater, $('#chatQuestion'), true), 1700));
-    }
-    if (i === 9 && cursor && !reducedMotion) {
-      heroTimers.push(setTimeout(() => scrollTheaterTo('#heroDecisionApprove', { offset: 28 }), 200));
-      heroTimers.push(setTimeout(() => moveCursor(cursor, theater, $('#heroDecisionApprove'), false), 600));
-      heroTimers.push(setTimeout(() => moveCursor(cursor, theater, $('#heroDecisionApprove'), true), 1600));
-    }
-    scheduleHeroViewportScroll(i);
+    const breadcrumb = $('#previewBreadcrumb');
+    if (breadcrumb) breadcrumb.textContent = stage.label;
+    const slideStatus = $('#carouselSlideStatus');
+    if (slideStatus) slideStatus.textContent = `${i + 1} of ${REVIEW.length} · ${stage.label}`;
+    const panels = $('#previewSlides');
+    if (panels) panels.setAttribute('aria-label', `${stage.label} application preview`);
   }
 
   function setReviewStage(nextStage) {
-    const prev = reviewStage;
-    reviewStage = Math.max(0, Math.min(REVIEW.length - 1, nextStage));
-    if (prev === REVIEW.length - 1 && reviewStage === 0) resetTheaterViewport(true);
+    const count = REVIEW.length;
+    reviewStage = ((nextStage % count) + count) % count;
     updateHero(reviewStage);
-    updateTheaterStageRail(reviewStage);
-    $$('#sceneDots button').forEach((d, n) => d.classList.toggle('active', n === reviewStage));
-  }
-
-  function scheduleReview() {
-    clearTimeout(reviewTimer);
-    if (theaterHoverPause || theaterFocusPause || theaterTabHidden || !reviewAuto || !$('.page[data-page="home"]')?.classList.contains('active')) return;
-    const holdMs = reviewStage === REVIEW.length - 1 ? 3000 : 0;
-    reviewTimer = setTimeout(() => {
-      setReviewStage(reviewStage >= REVIEW.length - 1 ? 0 : reviewStage + 1);
-      scheduleReview();
-    }, REVIEW[reviewStage].duration + holdMs);
   }
 
   function initHeroTheater() {
-    const sceneDotsEl = document.getElementById('sceneDots');
-    if (sceneDotsEl) {
-      REVIEW.forEach((stage, i) => {
-        const b = document.createElement('button');
-        b.setAttribute('aria-label', stage.label);
-        b.type = 'button';
-        b.onclick = () => { setReviewStage(i); scheduleReview(); };
-        sceneDotsEl.appendChild(b);
-      });
-      $('#prevScene').onclick = () => { setReviewStage((reviewStage + REVIEW.length - 1) % REVIEW.length); scheduleReview(); };
-      $('#nextScene').onclick = () => { setReviewStage((reviewStage + 1) % REVIEW.length); scheduleReview(); };
-    }
-    $$('#theaterStageRail span').forEach((span, i) => {
-      span.onclick = () => { setReviewStage(i); scheduleReview(); };
-    });
-    $('#productTheater')?.addEventListener('mouseenter', (e) => {
-      if (!e.isTrusted) return;
-      theaterHoverPause = true;
-      clearTimeout(reviewTimer);
-    });
-    $('#productTheater')?.addEventListener('mouseleave', (e) => {
-      if (!e.isTrusted) return;
-      theaterHoverPause = false;
-      scheduleReview();
-    });
-    $('#productTheater')?.addEventListener('focusin', () => {
-      theaterFocusPause = true;
-      clearTimeout(reviewTimer);
-    });
-    $('#productTheater')?.addEventListener('focusout', (e) => {
-      if ($('#productTheater')?.contains(e.relatedTarget)) return;
-      theaterFocusPause = false;
-      scheduleReview();
-    });
-    document.addEventListener('visibilitychange', () => {
-      theaterTabHidden = document.hidden;
-      if (theaterTabHidden) clearTimeout(reviewTimer);
-      else scheduleReview();
-    });
-    addEventListener('resize', () => { if ($('.page[data-page="home"]')?.classList.contains('active')) updateHero(reviewStage); });
-
     const theater = $('#productTheater');
-    if (theater) {
-      theater.dataset.focus = 'upload';
-      theater.dataset.reviewStage = '0';
-    }
-    if (reducedMotion) {
-      setReviewStage(REVIEW.length - 1);
-      reviewAuto = false;
-    } else {
-      setReviewStage(0);
-      scheduleReview();
-    }
+    const sceneDotsEl = $('#sceneDots');
+    if (!theater || !sceneDotsEl || theaterInitialized) return;
+
+    sceneDotsEl.replaceChildren();
+    REVIEW.forEach((stage, i) => {
+      const button = document.createElement('button');
+      button.setAttribute('type', 'button');
+      button.setAttribute('aria-label', `Show ${stage.label} screen`);
+      button.setAttribute('aria-controls', 'previewSlides');
+      button.setAttribute('aria-pressed', 'false');
+      button.onclick = () => setReviewStage(i);
+      sceneDotsEl.appendChild(button);
+    });
+    $('#prevScene')?.addEventListener('click', () => setReviewStage(reviewStage - 1));
+    $('#nextScene')?.addEventListener('click', () => setReviewStage(reviewStage + 1));
+    theater.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.target.closest('button, a, input, select, textarea')) return;
+      if (event.key === 'ArrowLeft') setReviewStage(reviewStage - 1);
+      if (event.key === 'ArrowRight') setReviewStage(reviewStage + 1);
+    });
+
+    theaterInitialized = true;
+    setReviewStage(0);
   }
 
   function initWorkflowMotion() {
@@ -2206,9 +2037,7 @@
       launchAudit.onHomeInit();
       initHeroTheater();
       registerHomeCleanup(() => {
-        clearTimeout(reviewTimer);
         clearHeroTimers();
-        reviewAuto = false;
       });
       initWorkflowMotion();
       initCommandCenterMotion();
@@ -2242,14 +2071,10 @@
     document.body.classList.toggle('experience-home', !!home);
     if (home) {
       initHomePage();
-      if (!reducedMotion) scheduleReview();
-      else setReviewStage(REVIEW.length - 1);
     } else {
       cleanupHomePage();
       homeInitialized = false;
-      clearTimeout(reviewTimer);
       clearHeroTimers();
-      reviewAuto = !reducedMotion;
     }
   }
 

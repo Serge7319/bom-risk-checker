@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://www.cadivor.com/</loc>
-    <lastmod>2026-11-19</lastmod>
+    <lastmod>2026-12-05</lastmod>
   </url>
   <url>
     <loc>https://www.cadivor.com/features/</loc>
@@ -10,7 +10,7 @@
   </url>
   <url>
     <loc>https://www.cadivor.com/product/</loc>
-    <lastmod>2026-11-19</lastmod>
+    <lastmod>2026-12-05</lastmod>
   </url>
   <url>
     <loc>https://www.cadivor.com/solutions/</loc>
@@ -50,7 +50,7 @@
   </url>
   <url>
     <loc>https://www.cadivor.com/resources/</loc>
-    <lastmod>2026-11-19</lastmod>
+    <lastmod>2026-12-05</lastmod>
   </url>
   <url>
     <loc>https://www.cadivor.com/developers/</loc>
@@ -75,6 +75,10 @@
   <url>
     <loc>https://www.cadivor.com/release-readiness</loc>
     <lastmod>2026-11-19</lastmod>
+  </url>
+  <url>
+    <loc>https://www.cadivor.com/guides/bom-intelligence/</loc>
+    <lastmod>2026-12-05</lastmod>
   </url>
   <url>
     <loc>https://www.cadivor.com/guides/alternate-qualification/</loc>
