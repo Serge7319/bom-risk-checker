@@ -189,26 +189,32 @@ function MonitoringPageInner() {
           === requestedPartNumber.toLocaleLowerCase(),
       )
     : liveEvidence;
-  const linkedAlertState = requestedAlert
-    ? "Current active alert"
-    : requestedAlertId
-      ? requestedPartIsInAnalysis
-        ? "No longer active"
-        : "Part not in this BOM"
-      : "Linked component";
-  const linkedAlertMessage = requestedAlert
-    ? `${cleanUserText(requestedAlert.alert_type) || "Monitoring update"}: ${cleanUserText(requestedAlert.alert_message) || "This component has a current monitoring alert."}`
-    : requestedAlertId
-      ? requestedPartIsInAnalysis
-        ? "This part is in the linked BOM, but the alert is no longer in the active list. It may have been resolved or updated."
-        : requestedAnalysisId
-          ? "This part is not in the linked saved BOM. The BOM may have changed since the alert was sent."
-          : "This part is not in your last remembered BOM. The link did not include the original BOM analysis."
-      : requestedPartIsInAnalysis
-        ? "This part is in the selected BOM. Review its current monitoring status below."
-        : requestedAnalysisId
-          ? "This part is not in the selected BOM."
-          : "This part is not in your last remembered BOM. The link does not identify its original analysis.";
+  const linkedAlertState = !data || busy
+    ? error ? "Analysis unavailable" : "Loading analysis"
+    : requestedAlert
+      ? "Current active alert"
+      : requestedAlertId
+        ? requestedPartIsInAnalysis
+          ? "No longer active"
+          : "Part not in this BOM"
+        : "Linked component";
+  const linkedAlertMessage = !data || busy
+    ? error
+      ? `Could not load the linked BOM for this monitoring review. ${cleanUserText(error)}`
+      : "Loading the linked BOM and checking the current alert state."
+    : requestedAlert
+      ? `${cleanUserText(requestedAlert.alert_type) || "Monitoring update"}: ${cleanUserText(requestedAlert.alert_message) || "This component has a current monitoring alert."}`
+      : requestedAlertId
+        ? requestedPartIsInAnalysis
+          ? "This part is in the linked BOM, but the alert is no longer in the active list. It may have been resolved or updated."
+          : requestedAnalysisId
+            ? "This part is not in the linked saved BOM. The BOM may have changed since the alert was sent."
+            : "This part is not in your last remembered BOM. The link did not include the original BOM analysis."
+        : requestedPartIsInAnalysis
+          ? "This part is in the selected BOM. Review its current monitoring status below."
+          : requestedAnalysisId
+            ? "This part is not in the selected BOM."
+            : "This part is not in your last remembered BOM. The link does not identify its original analysis.";
   const failedRefreshParts = (Array.isArray(liveRefreshOutcome?.result?.failed_parts)
     ? liveRefreshOutcome?.result?.failed_parts
     : []) as Array<Record<string, unknown>>;
