@@ -645,33 +645,33 @@ function MonitoringPageInner() {
                             outlineOffset: "-2px",
                           } : undefined}
                         >
-                        <td><StatusPill kind="risk" value={a.severity || "Unknown"} /></td>
-                        <td><strong>{String(a.part_number || "")}</strong></td>
-                        <td>{String(a.alert_type || "")}</td>
-                        <td>{cleanUserText(a.alert_message)}</td>
-                        <td>{evidenceSourceLabel(a.evidence_source)}</td>
-                        <td>{a.persisted === false ? <span className="cv-badge amber" title="This alert has not been saved as an alert record. Recalculate saved alerts saves derived alerts without contacting suppliers.">Alert not saved</span> : <span className="cv-badge green">Saved</span>}</td>
-                        <td style={{ whiteSpace: "nowrap" }}>
-                          <button
-                            type="button"
-                            className="cv-button small"
-                            disabled={!activeAnalysisId || Boolean(refreshing)}
-                            onClick={() => void runLiveRefresh(String(a.part_number || ""))}
-                          >
-                            {refreshing === String(a.part_number || "") ? "Checking…" : "Refresh supplier"}
-                          </button>{" "}
-                          <button
-                            type="button"
-                            className="cv-button small"
-                            disabled={!a.id || Boolean(notifying)}
-                            title="Explicit email action — not run by Refresh"
-                            onClick={() => void runNotify(String(a.id || ""))}
-                          >
-                            {a.id && notifying === String(a.id)
-                              ? "Notifying…"
-                              : "Notify"}
-                          </button>
-                        </td>
+                          <td><StatusPill kind="risk" value={a.severity || "Unknown"} /></td>
+                          <td><strong>{String(a.part_number || "")}</strong></td>
+                          <td>{String(a.alert_type || "")}</td>
+                          <td>{cleanUserText(a.alert_message)}</td>
+                          <td>{evidenceSourceLabel(a.evidence_source)}</td>
+                          <td>{a.persisted === false ? <span className="cv-badge amber" title="This alert has not been saved as an alert record. Recalculate saved alerts saves derived alerts without contacting suppliers.">Alert not saved</span> : <span className="cv-badge green">Saved</span>}</td>
+                          <td style={{ whiteSpace: "nowrap" }}>
+                            <button
+                              type="button"
+                              className="cv-button small"
+                              disabled={!activeAnalysisId || Boolean(refreshing)}
+                              onClick={() => void runLiveRefresh(String(a.part_number || ""))}
+                            >
+                              {refreshing === String(a.part_number || "") ? "Checking…" : "Refresh supplier"}
+                            </button>{" "}
+                            <button
+                              type="button"
+                              className="cv-button small"
+                              disabled={!a.id || Boolean(notifying)}
+                              title="Explicit email action — not run by Refresh"
+                              onClick={() => void runNotify(String(a.id || ""))}
+                            >
+                              {a.id && notifying === String(a.id)
+                                ? "Notifying…"
+                                : "Notify"}
+                            </button>
+                          </td>
                       </tr>
                       );
                     })}
