@@ -10,6 +10,18 @@ import {
   type Session,
 } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
+import { safeInternalReturnTo } from "@/lib/routes";
+
+function loginHrefForCurrentRoute(reason?: string): string {
+  const returnTo = typeof window === "undefined"
+    ? "/"
+    : safeInternalReturnTo(
+        `${window.location.pathname}${window.location.search}${window.location.hash}`,
+      ) || "/";
+  const params = new URLSearchParams({ next: returnTo });
+  if (reason) params.set("reason", reason);
+  return `/login?${params.toString()}`;
+}
 
 const LAST_ANALYSIS_KEY = "cadivor_next_last_analysis";
 
@@ -25,7 +37,7 @@ export function useRequireSession(): Session | null {
   useEffect(() => {
     const current = getSession();
     if (!current) {
-      router.replace("/login");
+      router.replace(loginHrefForCurrentRoute());
       return;
     }
     setSession(current);
@@ -42,13 +54,13 @@ export function useRequireSession(): Session | null {
       }
       const current = getSession();
       setSession(current);
-      if (!current) router.replace("/login");
+      if (!current) router.replace(loginHrefForCurrentRoute());
     }
     window.addEventListener("storage", syncSessionAcrossTabs);
     const syncSessionInCurrentTab = () => {
       const current = getSession();
       setSession(current);
-      if (!current) router.replace("/login");
+      if (!current) router.replace(loginHrefForCurrentRoute());
     };
     window.addEventListener("cadivor-session-updated", syncSessionInCurrentTab);
     return () => {
@@ -68,7 +80,7 @@ export function useRequireSession(): Session | null {
         const current = getSession();
         if (!current) {
           setSession(null);
-          router.replace("/login");
+          router.replace(loginHrefForCurrentRoute());
           return;
         }
 
@@ -87,7 +99,7 @@ export function useRequireSession(): Session | null {
         window.localStorage.removeItem(SESSION_KEY);
         window.localStorage.removeItem(LEGACY_SESSION_KEY);
         setSession(null);
-        router.replace("/login?reason=session-refresh");
+        router.replace(loginHrefForCurrentRoute("session-refresh"));
       }, 0);
     });
     return () => data.subscription.unsubscribe();
