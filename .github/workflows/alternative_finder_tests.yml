@@ -115,6 +115,9 @@ jobs:
       - name: Run Monitoring History Persistence Tests
         run: python -m unittest tests.test_monitoring_history_persistence
 
+      - name: Run Monitoring Alert Deep Link Tests
+        run: python -m unittest tests.test_monitoring_alert_deep_link -v
+
       - name: Run On-demand Monitoring Supplier Refresh Tests
         run: python -m unittest tests.test_monitoring_refresh
 
