@@ -23,6 +23,14 @@ import { cleanUserText, evidenceSourceLabel } from "@/lib/display";
 import { PAGE_META } from "@/lib/routes";
 import { readLastAnalysis, useRequireSession } from "@/lib/session";
 
+function monitoringAlertRowId(alertId: string): string {
+  return `monitoring-alert-${encodeURIComponent(alertId)}`;
+}
+
+function monitoringPartCardId(partNumber: string): string {
+  return `monitoring-part-${encodeURIComponent(partNumber)}`;
+}
+
 function MonitoringPageInner() {
   const session = useRequireSession();
   const searchParams = useSearchParams();
@@ -114,25 +122,30 @@ function MonitoringPageInner() {
   }, [session, requestedAnalysisId, reloadTick]);
 
   useEffect(() => {
-    if (requestedAlertId || !requestedPartNumber || !data || busy) return;
-    document.getElementById("supplier-refresh")?.scrollIntoView({
-      block: "start",
-      behavior: "smooth",
-    });
-  }, [requestedAlertId, requestedPartNumber, data, busy]);
-
-  useEffect(() => {
-    if (!requestedAlertId || !data || busy) return;
-    const target = document.getElementById(`monitoring-alert-${requestedAlertId}`)
+    if ((!requestedAlertId && !requestedPartNumber) || !data || busy) return;
+    const alertTarget = requestedAlertId
+      ? document.getElementById(monitoringAlertRowId(requestedAlertId))
+      : null;
+    const partTarget = requestedPartNumber
+      ? document.getElementById(monitoringPartCardId(requestedPartNumber))
+      : null;
+    const target = alertTarget
+      || partTarget
+      || document.getElementById("linked-monitoring-alert")
       || document.getElementById("monitoring-alerts");
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [requestedAlertId, data, busy]);
+  }, [requestedAlertId, requestedPartNumber, data, busy]);
 
   if (!session) return null;
   const metrics = (data?.metrics || {}) as Record<string, number>;
   const alerts = (data?.alerts || []) as Array<Record<string, unknown>>;
-  const requestedAlert = requestedAlertId
-    ? alerts.find((alert) => String(alert.id || "").trim() === requestedAlertId)
+  const requestedAlert = requestedAlertId || requestedPartNumber
+    ? alerts.find((alert) => requestedAlertId && String(alert.id || "").trim() === requestedAlertId)
+      || alerts.find(
+        (alert) => requestedPartNumber
+          && String(alert.part_number || "").trim().toLocaleLowerCase()
+            === requestedPartNumber.toLocaleLowerCase(),
+      )
     : undefined;
   const freshness = (data?.freshness || {}) as Record<string, unknown>;
   const partStatus = (data?.part_status || []) as Array<Record<string, unknown>>;
@@ -165,6 +178,26 @@ function MonitoringPageInner() {
           === requestedPartNumber.toLocaleLowerCase(),
       )
     : liveEvidence;
+  const linkedAlertState = requestedAlert
+    ? "Current active alert"
+    : requestedAlertId
+      ? requestedPartIsInAnalysis
+        ? "No longer active"
+        : "Part not in this BOM"
+      : "Linked component";
+  const linkedAlertMessage = requestedAlert
+    ? `${cleanUserText(requestedAlert.alert_type) || "Monitoring update"}: ${cleanUserText(requestedAlert.alert_message) || "This component has a current monitoring alert."}`
+    : requestedAlertId
+      ? requestedPartIsInAnalysis
+        ? "This part is in the linked BOM, but the alert is no longer in the active list. It may have been resolved or updated."
+        : requestedAnalysisId
+          ? "This part is not in the linked saved BOM. The BOM may have changed since the alert was sent."
+          : "This part is not in your last remembered BOM. The link did not include the original BOM analysis."
+      : requestedPartIsInAnalysis
+        ? "This part is in the selected BOM. Review its current monitoring status below."
+        : requestedAnalysisId
+          ? "This part is not in the selected BOM."
+          : "This part is not in your last remembered BOM. The link does not identify its original analysis.";
   const failedRefreshParts = (Array.isArray(liveRefreshOutcome?.result?.failed_parts)
     ? liveRefreshOutcome?.result?.failed_parts
     : []) as Array<Record<string, unknown>>;
@@ -293,11 +326,40 @@ function MonitoringPageInner() {
         meta={PAGE_META.monitoring}
         actions={<PrimaryLink href="/reports">View saved reports</PrimaryLink>}
       />
+      {requestedPartNumber ? (
+        <section
+          id="linked-monitoring-alert"
+          className="cv-card pad"
+          aria-label="Monitoring email alert context"
+          style={{
+            marginBottom: 14,
+            border: "2px solid #2869e8",
+            boxShadow: "0 0 0 4px rgba(40, 105, 232, 0.10)",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <p className="cv-eyebrow" style={{ margin: "0 0 6px", color: "#1f5fd8" }}>MONITORING EMAIL · COMPONENT IN FOCUS</p>
+              <h3 className="cv-card-title" style={{ margin: 0 }}>Reviewing {cleanUserText(requestedPartNumber)}</h3>
+              <p className="cv-card-subtitle" style={{ marginTop: 6 }}>{linkedAlertMessage}</p>
+            </div>
+            <span
+              className={requestedAlert ? "cv-badge amber" : "cv-badge"}
+              style={{ flexShrink: 0 }}
+            >
+              {linkedAlertState}
+            </span>
+          </div>
+        </section>
+      ) : null}
       <AnalysisStageNavigation analysisId={activeAnalysisId} current="monitor" />
       {activeAnalysisId ? (
         <p className="cv-evidence-context" role="note">
           Monitoring signals for this saved analysis
           {requestedAnalysisId ? " (selected from report)" : " (last remembered analysis)"}.
+          {!requestedAnalysisId && !requestedPartNumber && !requestedAlertId
+            ? " No email alert or part was included in this link, so no specific component can be highlighted."
+            : ""}
         </p>
       ) : null}
       {<EvidenceNotice gap={data?.gap} />}
@@ -465,8 +527,26 @@ function MonitoringPageInner() {
                     { key: "risk_level", label: "Risk", value: row.risk_level },
                   ];
                   const productUrl = String(row.product_url || "");
+                  const isRequestedPart = Boolean(
+                    requestedPartNumber
+                    && String(row.part_number || "").trim().toLocaleLowerCase()
+                      === requestedPartNumber.toLocaleLowerCase(),
+                  );
                   return (
-                    <div className="cv-card" key={`${String(row.part_number)}-${index}`} style={{ padding: 12, marginTop: 10 }}>
+                    <div
+                      className="cv-card"
+                      key={`${String(row.part_number)}-${index}`}
+                      id={isRequestedPart ? monitoringPartCardId(requestedPartNumber) : undefined}
+                      style={{
+                        padding: 12,
+                        marginTop: 10,
+                        ...(isRequestedPart ? {
+                          border: "2px solid #2869e8",
+                          boxShadow: "0 0 0 4px rgba(40, 105, 232, 0.10)",
+                          backgroundColor: "#f5f8ff",
+                        } : {}),
+                      }}
+                    >
                       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                         <strong>{cleanUserText(String(row.supplier || "Configured distributor"))} · {cleanUserText(String(row.part_number || ""))}</strong>
                         <span className="cv-badge green">Exact MPN matched</span>
@@ -609,13 +689,6 @@ function MonitoringPageInner() {
               “Alert not saved” means an alert record has not been persisted; it does not report whether a supplier refresh ran. Check the Data freshness result above for the live-check outcome.
               Email alerts require your opt-in and the delivery service to be enabled.
             </p>
-            {requestedAlertId ? (
-              <div className="cv-evidence-context" role="status" style={{ marginTop: 10 }}>
-                {requestedAlert
-                  ? `Opened monitoring alert for ${String(requestedAlert.part_number || "this component")}.`
-                  : "This alert is no longer active in this analysis. Review the current monitoring signals below."}
-              </div>
-            ) : null}
             {alerts.length ? (
               <div className="cv-table-wrap" style={{ marginTop: 12 }}>
                 <table className="cv-table">
@@ -633,11 +706,18 @@ function MonitoringPageInner() {
                   <tbody>
                     {alerts.map((a, i) => {
                       const alertId = String(a.id || "").trim();
-                      const isRequestedAlert = Boolean(requestedAlertId && alertId === requestedAlertId);
+                      const isRequestedPart = Boolean(
+                        requestedPartNumber
+                        && String(a.part_number || "").trim().toLocaleLowerCase()
+                          === requestedPartNumber.toLocaleLowerCase(),
+                      );
+                      const isRequestedAlert = Boolean(
+                        (requestedAlertId && alertId === requestedAlertId) || isRequestedPart,
+                      );
                       return (
                         <tr
                           key={alertId || i}
-                          id={alertId ? `monitoring-alert-${alertId}` : undefined}
+                          id={alertId ? monitoringAlertRowId(alertId) : undefined}
                           aria-current={isRequestedAlert ? "location" : undefined}
                           style={isRequestedAlert ? {
                             backgroundColor: "#eaf1ff",
