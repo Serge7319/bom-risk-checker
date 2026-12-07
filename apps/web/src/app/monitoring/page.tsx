@@ -126,10 +126,21 @@ function MonitoringPageInner() {
     const alertTarget = requestedAlertId
       ? document.getElementById(monitoringAlertRowId(requestedAlertId))
       : null;
+    const currentPartAlert = requestedPartNumber
+      ? ((Array.isArray(data.alerts) ? data.alerts : []) as Array<Record<string, unknown>>).find(
+          (alert) => String(alert.part_number || "").trim().toLocaleLowerCase()
+            === requestedPartNumber.toLocaleLowerCase(),
+        )
+      : undefined;
+    const currentPartAlertId = String(currentPartAlert?.id || "").trim();
+    const currentPartAlertTarget = currentPartAlertId
+      ? document.getElementById(monitoringAlertRowId(currentPartAlertId))
+      : null;
     const partTarget = requestedPartNumber
       ? document.getElementById(monitoringPartCardId(requestedPartNumber))
       : null;
     const target = alertTarget
+      || currentPartAlertTarget
       || partTarget
       || document.getElementById("linked-monitoring-alert")
       || document.getElementById("monitoring-alerts");
