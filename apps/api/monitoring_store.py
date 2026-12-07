@@ -1617,8 +1617,10 @@ def list_refresh_history(workspace_id: str) -> list[dict[str, Any]]:
 def _render_monitoring_alert_email(alert: dict[str, Any]) -> tuple[str, str, str]:
     """Build a compact, branded HTML alert with a readable plain-text fallback."""
     import html
+    from urllib.parse import urlencode
 
-    part = str(alert.get("part_number") or alert.get("mpn") or "Component").strip() or "Component"
+    part_value = str(alert.get("part_number") or alert.get("mpn") or "").strip()
+    part = part_value or "Component"
     kind = str(alert.get("alert_type") or "Monitoring update").strip() or "Monitoring update"
     message = str(
         alert.get("alert_message")
@@ -1635,7 +1637,19 @@ def _render_monitoring_alert_email(alert: dict[str, Any]) -> tuple[str, str, str
     safe_kind = html.escape(kind, quote=True)
     safe_message = html.escape(message, quote=True)
     subject = f"Cadivor monitoring alert · {part}"
+    monitoring_params = {
+        key: value
+        for key, value in (
+            ("analysis_id", str(alert.get("analysis_id") or "").strip()),
+            ("part_number", part_value),
+            ("alert_id", str(alert.get("id") or "").strip()),
+        )
+        if value
+    }
     monitoring_url = "https://app.cadivor.com/monitoring"
+    if monitoring_params:
+        monitoring_url = f"{monitoring_url}?{urlencode(monitoring_params)}"
+    safe_monitoring_url = html.escape(monitoring_url, quote=True)
     settings_url = "https://app.cadivor.com/settings"
     preheader = html.escape(f"{kind} for {part}", quote=True)
     html_body = f"""<!doctype html>
@@ -1681,7 +1695,7 @@ def _render_monitoring_alert_email(alert: dict[str, Any]) -> tuple[str, str, str
                 <table role="presentation" cellspacing="0" cellpadding="0" border="0">
                   <tr>
                     <td bgcolor="#2869e8" style="border-radius:9px;background-color:#2869e8;">
-                      <a href="{monitoring_url}" style="display:inline-block;padding:12px 18px;border:1px solid #2869e8;border-radius:9px;color:#ffffff;font-size:14px;line-height:18px;font-weight:700;text-decoration:none;">Review in Cadivor</a>
+                      <a href="{safe_monitoring_url}" style="display:inline-block;padding:12px 18px;border:1px solid #2869e8;border-radius:9px;color:#ffffff;font-size:14px;line-height:18px;font-weight:700;text-decoration:none;">Review in Cadivor</a>
                     </td>
                   </tr>
                 </table>
