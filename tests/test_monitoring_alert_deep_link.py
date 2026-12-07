@@ -53,13 +53,20 @@ class MonitoringAlertDeepLinkTests(unittest.TestCase):
         self.assertIn("next: returnTo", SESSION)
         self.assertIn(": nextHref", LOGIN)
 
-    def test_monitoring_page_opens_and_highlights_the_requested_active_alert(self):
+    def test_monitoring_page_identifies_the_email_part_and_falls_back_when_missing(self):
         self.assertIn('searchParams.get("alert_id")', MONITORING)
-        self.assertIn('id="monitoring-alerts"', MONITORING)
-        self.assertIn("monitoring-alert-${alertId}", MONITORING)
-        self.assertIn("isRequestedAlert", MONITORING)
+        self.assertIn('searchParams.get("part_number")', MONITORING)
+        self.assertIn('id="linked-monitoring-alert"', MONITORING)
+        self.assertIn("monitoringPartCardId(requestedPartNumber)", MONITORING)
+        self.assertIn("currentPartAlertTarget", MONITORING)
+        self.assertIn("isRequestedPart", MONITORING)
+        self.assertIn("monitoringAlertRowId(alertId)", MONITORING)
+        self.assertIn("No email alert or part was included in this link", MONITORING)
+        self.assertIn("This part is not in the linked saved BOM.", MONITORING)
+        self.assertIn("Loading the linked BOM and checking the current alert state.", MONITORING)
+        self.assertIn("Could not load the linked BOM for this monitoring review.", MONITORING)
+        self.assertIn("It may have been resolved or updated.", MONITORING)
         self.assertIn("scrollIntoView({ block: \"center\"", MONITORING)
-        self.assertIn("This alert is no longer active in this analysis.", MONITORING)
 
 
 if __name__ == "__main__":
