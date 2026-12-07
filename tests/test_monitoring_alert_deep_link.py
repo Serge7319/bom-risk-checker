@@ -58,6 +58,7 @@ class MonitoringAlertDeepLinkTests(unittest.TestCase):
         self.assertIn('searchParams.get("part_number")', MONITORING)
         self.assertIn('id="linked-monitoring-alert"', MONITORING)
         self.assertIn("monitoringPartCardId(requestedPartNumber)", MONITORING)
+        self.assertIn("currentPartAlertTarget", MONITORING)
         self.assertIn("isRequestedPart", MONITORING)
         self.assertIn("monitoringAlertRowId(alertId)", MONITORING)
         self.assertIn("No email alert or part was included in this link", MONITORING)
