@@ -63,6 +63,8 @@ class MonitoringAlertDeepLinkTests(unittest.TestCase):
         self.assertIn("monitoringAlertRowId(alertId)", MONITORING)
         self.assertIn("No email alert or part was included in this link", MONITORING)
         self.assertIn("This part is not in the linked saved BOM.", MONITORING)
+        self.assertIn("Loading the linked BOM and checking the current alert state.", MONITORING)
+        self.assertIn("Could not load the linked BOM for this monitoring review.", MONITORING)
         self.assertIn("It may have been resolved or updated.", MONITORING)
         self.assertIn("scrollIntoView({ block: \"center\"", MONITORING)
 
