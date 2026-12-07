@@ -21,6 +21,7 @@ import {
 } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
+import { safeInternalReturnTo } from "@/lib/routes";
 import { TermsAcceptance } from "@/components/TermsAcceptance";
 import { BrandLink } from "@/components/BrandLink";
 import { ServiceNotices } from "@/components/ServiceNotices";
@@ -60,6 +61,7 @@ function LoginInner() {
   const router = useRouter();
   const search = useSearchParams();
   const inviteToken = (search.get("invite") || "").trim();
+  const nextHref = safeInternalReturnTo(search.get("next")) || "/";
   const emailAlreadyConfirmed = search.get("email-confirmed") === "1";
 
   const [mode, setMode] = useState<"signin" | "create">(
@@ -136,7 +138,7 @@ function LoginInner() {
 
     const client = getSupabaseBrowserClient();
     if (!client) {
-      router.replace("/");
+      router.replace(nextHref);
       return;
     }
 
@@ -154,7 +156,7 @@ function LoginInner() {
                 (authUser.email || "").trim().toLowerCase()),
         );
         if (!sessionError && data.session && matchesSavedUser) {
-          router.replace("/");
+          router.replace(nextHref);
         } else {
           clearSession();
           setSessionExpired(true);
@@ -169,7 +171,7 @@ function LoginInner() {
     return () => {
       active = false;
     };
-  }, [confirmPhase, router]);
+  }, [confirmPhase, nextHref, router]);
 
   useEffect(() => {
     fetchAuthConfig()
@@ -370,7 +372,7 @@ function LoginInner() {
     router.replace(
       stressHandoff.pending
         ? reportsHandoffHref(stressHandoff.reportId)
-        : "/",
+        : nextHref,
     );
   }
 

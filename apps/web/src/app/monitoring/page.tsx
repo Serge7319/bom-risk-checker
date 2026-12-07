@@ -57,6 +57,10 @@ function MonitoringPageInner() {
     () => (searchParams.get("part_number") || "").trim(),
     [searchParams],
   );
+  const requestedAlertId = useMemo(
+    () => (searchParams.get("alert_id") || "").trim(),
+    [searchParams],
+  );
 
   useEffect(() => {
     if (!session) return;
@@ -110,16 +114,26 @@ function MonitoringPageInner() {
   }, [session, requestedAnalysisId, reloadTick]);
 
   useEffect(() => {
-    if (!requestedPartNumber || !data || busy) return;
+    if (requestedAlertId || !requestedPartNumber || !data || busy) return;
     document.getElementById("supplier-refresh")?.scrollIntoView({
       block: "start",
       behavior: "smooth",
     });
-  }, [requestedPartNumber, data, busy]);
+  }, [requestedAlertId, requestedPartNumber, data, busy]);
+
+  useEffect(() => {
+    if (!requestedAlertId || !data || busy) return;
+    const target = document.getElementById(`monitoring-alert-${requestedAlertId}`)
+      || document.getElementById("monitoring-alerts");
+    target?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [requestedAlertId, data, busy]);
 
   if (!session) return null;
   const metrics = (data?.metrics || {}) as Record<string, number>;
   const alerts = (data?.alerts || []) as Array<Record<string, unknown>>;
+  const requestedAlert = requestedAlertId
+    ? alerts.find((alert) => String(alert.id || "").trim() === requestedAlertId)
+    : undefined;
   const freshness = (data?.freshness || {}) as Record<string, unknown>;
   const partStatus = (data?.part_status || []) as Array<Record<string, unknown>>;
   const liveEvidence = (data?.live_evidence || []) as Array<Record<string, unknown>>;
@@ -588,13 +602,20 @@ function MonitoringPageInner() {
               </p>
             )}
           </section>
-          <section className="cv-card pad">
+          <section className="cv-card pad" id="monitoring-alerts" aria-label="Alerts and changes">
             <h3 className="cv-card-title">Alerts and changes</h3>
             <p className="cv-card-subtitle">
               Active signals for this selection only. Inactive/reconciled alerts are hidden.
               “Alert not saved” means an alert record has not been persisted; it does not report whether a supplier refresh ran. Check the Data freshness result above for the live-check outcome.
               Email alerts require your opt-in and the delivery service to be enabled.
             </p>
+            {requestedAlertId ? (
+              <div className="cv-evidence-context" role="status" style={{ marginTop: 10 }}>
+                {requestedAlert
+                  ? `Opened monitoring alert for ${String(requestedAlert.part_number || "this component")}.`
+                  : "This alert is no longer active in this analysis. Review the current monitoring signals below."}
+              </div>
+            ) : null}
             {alerts.length ? (
               <div className="cv-table-wrap" style={{ marginTop: 12 }}>
                 <table className="cv-table">
@@ -610,37 +631,50 @@ function MonitoringPageInner() {
                     </tr>
                   </thead>
                   <tbody>
-                    {alerts.map((a, i) => (
-                      <tr key={i}>
-                        <td><StatusPill kind="risk" value={a.severity || "Unknown"} /></td>
-                        <td><strong>{String(a.part_number || "")}</strong></td>
-                        <td>{String(a.alert_type || "")}</td>
-                        <td>{cleanUserText(a.alert_message)}</td>
-                        <td>{evidenceSourceLabel(a.evidence_source)}</td>
-                        <td>{a.persisted === false ? <span className="cv-badge amber" title="This alert has not been saved as an alert record. Recalculate saved alerts saves derived alerts without contacting suppliers.">Alert not saved</span> : <span className="cv-badge green">Saved</span>}</td>
-                        <td style={{ whiteSpace: "nowrap" }}>
-                          <button
-                            type="button"
-                            className="cv-button small"
-                            disabled={!activeAnalysisId || Boolean(refreshing)}
-                            onClick={() => void runLiveRefresh(String(a.part_number || ""))}
-                          >
-                            {refreshing === String(a.part_number || "") ? "Checking…" : "Refresh supplier"}
-                          </button>{" "}
-                          <button
-                            type="button"
-                            className="cv-button small"
-                            disabled={!a.id || Boolean(notifying)}
-                            title="Explicit email action — not run by Refresh"
-                            onClick={() => void runNotify(String(a.id || ""))}
-                          >
-                            {a.id && notifying === String(a.id)
-                              ? "Notifying…"
-                              : "Notify"}
-                          </button>
-                        </td>
+                    {alerts.map((a, i) => {
+                      const alertId = String(a.id || "").trim();
+                      const isRequestedAlert = Boolean(requestedAlertId && alertId === requestedAlertId);
+                      return (
+                        <tr
+                          key={alertId || i}
+                          id={alertId ? `monitoring-alert-${alertId}` : undefined}
+                          aria-current={isRequestedAlert ? "location" : undefined}
+                          style={isRequestedAlert ? {
+                            backgroundColor: "#eaf1ff",
+                            outline: "2px solid #2869e8",
+                            outlineOffset: "-2px",
+                          } : undefined}
+                        >
+                          <td><StatusPill kind="risk" value={a.severity || "Unknown"} /></td>
+                          <td><strong>{String(a.part_number || "")}</strong></td>
+                          <td>{String(a.alert_type || "")}</td>
+                          <td>{cleanUserText(a.alert_message)}</td>
+                          <td>{evidenceSourceLabel(a.evidence_source)}</td>
+                          <td>{a.persisted === false ? <span className="cv-badge amber" title="This alert has not been saved as an alert record. Recalculate saved alerts saves derived alerts without contacting suppliers.">Alert not saved</span> : <span className="cv-badge green">Saved</span>}</td>
+                          <td style={{ whiteSpace: "nowrap" }}>
+                            <button
+                              type="button"
+                              className="cv-button small"
+                              disabled={!activeAnalysisId || Boolean(refreshing)}
+                              onClick={() => void runLiveRefresh(String(a.part_number || ""))}
+                            >
+                              {refreshing === String(a.part_number || "") ? "Checking…" : "Refresh supplier"}
+                            </button>{" "}
+                            <button
+                              type="button"
+                              className="cv-button small"
+                              disabled={!a.id || Boolean(notifying)}
+                              title="Explicit email action — not run by Refresh"
+                              onClick={() => void runNotify(String(a.id || ""))}
+                            >
+                              {a.id && notifying === String(a.id)
+                                ? "Notifying…"
+                                : "Notify"}
+                            </button>
+                          </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

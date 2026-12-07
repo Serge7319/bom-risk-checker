@@ -9,6 +9,28 @@ export type NavGroup = {
   items: NavItem[];
 };
 
+export function safeInternalReturnTo(value: string | null | undefined): string | null {
+  const candidate = (value || "").trim();
+  if (
+    !candidate.startsWith("/") ||
+    candidate.startsWith("//") ||
+    candidate.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(candidate)
+  ) {
+    return null;
+  }
+
+  try {
+    const target = new URL(candidate, "https://cadivor.invalid");
+    if (target.origin !== "https://cadivor.invalid") return null;
+    const pathname = target.pathname.toLocaleLowerCase();
+    if (pathname === "/login" || pathname.startsWith("/login/")) return null;
+    return `${target.pathname}${target.search}${target.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Workspace",
