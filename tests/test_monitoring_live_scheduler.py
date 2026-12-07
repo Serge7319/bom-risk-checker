@@ -282,7 +282,8 @@ class MonitoringLiveSchedulerTests(unittest.TestCase):
         os.environ["CADIVOR_MONITORING_EMAIL_ENABLED"] = "1"
         alert = {
             "id": "alert-1", "analysis_id": analysis_id, "part_number": "ABC123",
-            "alert_type": "Stock Drop", "alert_message": "Stock dropped",
+            "alert_type": "Lifecycle update",
+            "alert_message": "Lifecycle changed from conflicting supplier data to active. <script>alert(1)</script>",
         }
         sent = {}
         with patch.object(monitoring_store, "_configured_email_transport", return_value=True), patch(
@@ -297,6 +298,22 @@ class MonitoringLiveSchedulerTests(unittest.TestCase):
             )
         self.assertTrue(result["delivered"])
         self.assertEqual(sent["to_email"], SMOKE_EMAIL.lower())
+        self.assertEqual(sent["subject"], "Cadivor monitoring alert · ABC123")
+        self.assertIn('role="presentation"', sent["html_body"])
+        self.assertIn("ABC123", sent["html_body"])
+        self.assertIn("WHAT CHANGED", sent["html_body"])
+        self.assertIn(
+            "Lifecycle changed from conflicting supplier data to active.",
+            sent["html_body"],
+        )
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", sent["html_body"])
+        self.assertNotIn("<script>", sent["html_body"])
+        self.assertIn("Review in Cadivor", sent["html_body"])
+        self.assertIn("Manage alert preferences", sent["html_body"])
+        self.assertIn(
+            "Lifecycle changed from conflicting supplier data to active.",
+            sent["text_body"],
+        )
 
     def test_scheduled_alert_email_retries_failure_dedupes_success_and_reopens_after_resolution(self):
         analysis_id = self._analysis()
