@@ -1614,6 +1614,100 @@ def list_refresh_history(workspace_id: str) -> list[dict[str, Any]]:
         return list(_ws(state, workspace_id)["refresh_history"])
 
 
+def _render_monitoring_alert_email(alert: dict[str, Any]) -> tuple[str, str, str]:
+    """Build a compact, branded HTML alert with a readable plain-text fallback."""
+    import html
+
+    part = str(alert.get("part_number") or alert.get("mpn") or "Component").strip() or "Component"
+    kind = str(alert.get("alert_type") or "Monitoring update").strip() or "Monitoring update"
+    message = str(
+        alert.get("alert_message")
+        or alert.get("message")
+        or "A monitored component has a new update."
+    ).strip()
+    lowered = kind.casefold()
+    category_label = (
+        "LIFECYCLE" if any(term in lowered for term in ("lifecycle", "pcn", "product change notice"))
+        else "AVAILABILITY" if any(term in lowered for term in ("stock", "availability", "inventory", "lead time", "lead_time"))
+        else "SUPPLY RISK"
+    )
+    safe_part = html.escape(part, quote=True)
+    safe_kind = html.escape(kind, quote=True)
+    safe_message = html.escape(message, quote=True)
+    subject = f"Cadivor monitoring alert · {part}"
+    monitoring_url = "https://app.cadivor.com/monitoring"
+    settings_url = "https://app.cadivor.com/settings"
+    preheader = html.escape(f"{kind} for {part}", quote=True)
+    html_body = f"""<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:0;background-color:#f4f7fb;color:#17243b;font-family:Arial,Helvetica,sans-serif;">
+    <div style="display:none;font-size:1px;line-height:1px;color:#f4f7fb;max-height:0;max-width:0;opacity:0;overflow:hidden;">{preheader}</div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#f4f7fb" style="width:100%;background-color:#f4f7fb;">
+      <tr>
+        <td align="center" style="padding:32px 12px;">
+          <table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:600px;background-color:#ffffff;border:1px solid #e1e8f2;border-radius:16px;overflow:hidden;">
+            <tr>
+              <td bgcolor="#101b31" style="padding:22px 28px;background-color:#101b31;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                  <tr>
+                    <td style="font-size:22px;line-height:28px;font-weight:700;letter-spacing:-0.3px;color:#ffffff;">Cadivor</td>
+                    <td align="right" style="font-size:10px;line-height:16px;font-weight:700;letter-spacing:1.2px;color:#b8c9e2;">COMPONENT MONITORING</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:30px 28px 8px;">
+                <p style="margin:0 0 12px;font-size:11px;line-height:16px;font-weight:700;letter-spacing:1.1px;color:#2869e8;">MONITORING UPDATE</p>
+                <span style="display:inline-block;padding:6px 10px;border-radius:999px;background-color:#eaf1ff;color:#1f5fd8;font-size:11px;line-height:14px;font-weight:700;letter-spacing:0.5px;">{category_label}</span>
+                <h1 style="margin:16px 0 6px;font-size:25px;line-height:32px;font-weight:700;letter-spacing:-0.4px;color:#17243b;word-break:break-word;">{safe_part}</h1>
+                <p style="margin:0;font-size:14px;line-height:21px;color:#66758c;">{safe_kind}</p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:18px 28px 24px;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#f5f8fb" style="width:100%;background-color:#f5f8fb;border:1px solid #e1e8f2;border-radius:12px;">
+                  <tr>
+                    <td style="padding:18px 20px;border-left:4px solid #2869e8;">
+                      <p style="margin:0 0 7px;font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.8px;color:#66758c;">WHAT CHANGED</p>
+                      <p style="margin:0;font-size:15px;line-height:23px;color:#17243b;word-break:break-word;">{safe_message}</p>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 28px 30px;">
+                <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                  <tr>
+                    <td bgcolor="#2869e8" style="border-radius:9px;background-color:#2869e8;">
+                      <a href="{monitoring_url}" style="display:inline-block;padding:12px 18px;border:1px solid #2869e8;border-radius:9px;color:#ffffff;font-size:14px;line-height:18px;font-weight:700;text-decoration:none;">Review in Cadivor</a>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td bgcolor="#f5f8fb" style="padding:18px 28px;background-color:#f5f8fb;border-top:1px solid #e1e8f2;">
+                <p style="margin:0 0 6px;font-size:12px;line-height:18px;color:#66758c;">You’re receiving this because monitoring email alerts are enabled for your Cadivor account.</p>
+                <p style="margin:0;font-size:12px;line-height:18px;color:#66758c;"><a href="{settings_url}" style="color:#1f5fd8;text-decoration:underline;">Manage alert preferences</a></p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>"""
+    text_body = (
+        f"Cadivor monitoring update\n\n"
+        f"{part}\n{kind}\n\n{message}\n\n"
+        f"Review in Cadivor: {monitoring_url}\n"
+        f"Manage alert preferences: {settings_url}"
+    )
+    return subject, html_body, text_body
+
+
 def deliver_alert_email(
     workspace_id: str,
     alert: dict[str, Any],
@@ -1672,16 +1766,12 @@ def deliver_alert_email(
         try:
             from src.email_delivery import send_transactional_email
 
-            part = str(alert.get("part_number") or "component")
-            subject = f"Cadivor monitoring alert · {part}"
-            body = str(alert.get("alert_message") or alert.get("alert_type") or "Monitoring alert")
-            import html
-
+            subject, html_body, text_body = _render_monitoring_alert_email(alert)
             send_transactional_email(
                 to_email=recipient,
                 subject=subject,
-                html_body=f"<p>{html.escape(body)}</p>",
-                text_body=body,
+                html_body=html_body,
+                text_body=text_body,
             )
             return {"ok": True, "delivered": True, "payload": payload, "mode": "resend"}
         except Exception:  # noqa: BLE001
