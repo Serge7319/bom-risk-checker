@@ -200,11 +200,16 @@
   detail.append(art, panels);
   layout.append(stepNav, menuColumn, detail);
 
-  const notes = families.flatMap(family => family.notes);
-  const footnotes = make("div", "features-journey-footnotes");
-  notes.forEach(note => footnotes.append(note));
+  const footnotesByGroup = groups.map((group, groupIndex) => {
+    const groupNotes = group.sections.flatMap(familyIndex => families[familyIndex].notes);
+    if (!groupNotes.length) return null;
+    const footnote = make("div", "features-journey-footnotes");
+    footnote.hidden = groupIndex !== 0;
+    groupNotes.forEach(note => footnote.append(note));
+    return footnote;
+  });
   journey.append(header, layout);
-  if (notes.length) journey.append(footnotes);
+  footnotesByGroup.forEach(footnote => { if (footnote) journey.append(footnote); });
 
   function activateFeature(tab, moveFocus) {
     const selectedPanelId = tab.getAttribute("aria-controls");
@@ -226,6 +231,7 @@
             button.setAttribute("aria-current", selected ? "step" : "false");
     });
     menusByGroup.forEach((menu, menuIndex) => { menu.hidden = menuIndex !== index; });
+    footnotesByGroup.forEach((footnote, noteIndex) => { if (footnote) footnote.hidden = noteIndex !== index; });
     visual.innerHTML = group.visual;
     activateFeature(tabsByGroup[index][0], false);
     if (moveFocus) stepButtons[index].focus();
