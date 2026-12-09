@@ -2,129 +2,259 @@
   const main = document.querySelector("main.features-page-main");
   if (!main) return;
 
-  const themes = ["violet", "blue", "teal", "amber", "indigo", "rose", "cyan", "gold"];
-  const visuals = [
-    '<div class="fv-window"><div class="fv-window-head"><b>BOM REVIEW</b><span>ILLUSTRATIVE SAMPLE</span></div><div class="fv-table"><div class="fv-row fv-row-head"><span>ROW</span><span>IDENTITY</span><span>REVIEW</span></div><div class="fv-row"><strong>U3</strong><span>Exact MPN</span><em>Matched</em></div><div class="fv-row"><strong>R14</strong><span>Supplier data</span><em class="fv-warn">Check</em></div><div class="fv-row"><strong>C02</strong><span>Lifecycle</span><em class="fv-neutral">Unknown</em></div></div><div class="fv-window-foot"><span>Evidence stays linked to the BOM row</span></div></div>',
-    '<div class="fv-decision"><div class="fv-window-head"><b>DECISION RECORD</b><span>REVISION LINKED</span></div><div class="fv-decision-flow"><div><i>01</i><strong>Evidence</strong><small>Sources attached</small></div><span class="fv-connector"></span><div><i>02</i><strong>Owner</strong><small>Reviewer assigned</small></div><span class="fv-connector"></span><div><i>03</i><strong>Action</strong><small>Rationale saved</small></div></div><div class="fv-decision-note"><b>Review history</b><span>Decision context stays with its revision</span></div></div>',
-    '<div class="fv-monitor"><div class="fv-window-head"><b>SELECTED PARTS</b><span>MONITORING</span></div><div class="fv-signal"><i class="fv-signal-dot"></i><div><strong>Lifecycle</strong><small>Change signal</small></div><span>Review</span></div><div class="fv-signal"><i class="fv-signal-dot fv-signal-dot--green"></i><div><strong>Availability</strong><small>Supplier snapshot</small></div><span>Current</span></div><div class="fv-signal"><i class="fv-signal-dot fv-signal-dot--blue"></i><div><strong>Lead time</strong><small>Source-reported</small></div><span>View</span></div><div class="fv-monitor-foot">Opt-in checks · evidence can vary by source</div></div>',
-    '<div class="fv-workflow"><div class="fv-window-head"><b>CONNECTED WORKFLOW</b><span>ENGINEERING TOOLS</span></div><div class="fv-flow-node"><i>01</i><strong>KiCad</strong><small>Open board</small></div><span class="fv-flow-arrow">→</span><div class="fv-flow-node fv-flow-node--active"><i>02</i><strong>Cadivor</strong><small>BOM review</small></div><span class="fv-flow-arrow">→</span><div class="fv-flow-node"><i>03</i><strong>API / Webhook</strong><small>Custom workflow</small></div><div class="fv-workflow-foot"><span>CSV</span><span>XLSX</span><span>Workspace API</span></div></div>',
-    '<div class="fv-review"><div class="fv-window-head"><b>ENGINEERING REVIEW</b><span>PART CONTEXT</span></div><div class="fv-review-doc"><div class="fv-pdf"><b>PDF</b><span>Datasheet</span><i></i><i></i><i></i></div><div class="fv-question"><small>QUESTION</small><strong>Which specification needs a closer look?</strong><span>Answer linked to document evidence</span></div></div><div class="fv-impact"><span>Saved designs containing this part</span><b>Impact view</b><i>↗</i></div></div>',
-    '<div class="fv-evidence"><div class="fv-window-head"><b>EVIDENCE CHECK</b><span>READ THE SOURCE</span></div><div class="fv-evidence-row"><span>Part identity</span><b>Exact MPN</b><i>✓</i></div><div class="fv-evidence-row"><span>Source and date</span><b>Shown</b><i>✓</i></div><div class="fv-evidence-row"><span>Missing field</span><b>Still unknown</b><i class="fv-evidence-hollow">•</i></div><div class="fv-evidence-note">Coverage is stated per source and component</div></div>',
-    '<div class="fv-compare"><div class="fv-window-head"><b>PART REVIEW</b><span>COMPARE CANDIDATES</span></div><div class="fv-compare-columns"><div><span>CURRENT PART</span><strong>Manufacturer part</strong><small>Identity evidence</small><i>Review attributes</i></div><div class="fv-compare-link">↔</div><div class="fv-compare-candidate"><span>CANDIDATE</span><strong>Possible alternate</strong><small>Fit not yet confirmed</small><i>Engineering review</i></div></div><div class="fv-compare-foot">Similarity is a starting point, not approval</div></div>',
-    '<div class="fv-cost"><div class="fv-window-head"><b>BUILD SCENARIO</b><span>COST & SUPPLY</span></div><div class="fv-cost-chart"><div><span>Saved prices</span><i style="--bar:78%"></i></div><div><span>Build quantity</span><i style="--bar:58%"></i></div><div><span>Known stock</span><i style="--bar:36%"></i></div></div><div class="fv-cost-foot"><span>Price coverage</span><b>Review source snapshots</b></div><div class="fv-cost-caption">Illustrative relationship · no live quote</div></div>'
+  const sourceSections = Array.from(main.querySelectorAll(".seo-section")).filter(section => section.querySelector(".seo-grid"));
+  if (sourceSections.length < 8) return;
+
+  const groups = [
+    {
+      key: "analyze",
+      label: "Analyze a BOM",
+      hint: "Find issues and context",
+      summary: "Start with a real or sample BOM, then inspect part documents and find the saved designs affected by a component.",
+      sections: [0, 4],
+      visual: '<div class="fv-window"><div class="fv-window-head"><b>BOM REVIEW</b><span>ILLUSTRATIVE SAMPLE</span></div><div class="fv-table"><div class="fv-row fv-row-head"><span>ROW</span><span>IDENTITY</span><span>REVIEW</span></div><div class="fv-row"><strong>U3</strong><span>Exact MPN</span><em>Matched</em></div><div class="fv-row"><strong>R14</strong><span>Supplier data</span><em class="fv-warn">Check</em></div><div class="fv-row"><strong>C02</strong><span>Lifecycle</span><em class="fv-neutral">Unknown</em></div></div><div class="fv-window-foot"><span>Evidence stays linked to the BOM row</span></div></div>'
+    },
+    {
+      key: "decide",
+      label: "Decide with evidence",
+      hint: "Compare and record rationale",
+      summary: "Keep rationale and review state with the record, then compare candidate identities and saved offers before sourcing.",
+      sections: [1, 6],
+      visual: '<div class="fv-decision"><div class="fv-window-head"><b>DECISION RECORD</b><span>REVISION LINKED</span></div><div class="fv-decision-flow"><div><i>01</i><strong>Evidence</strong><small>Sources attached</small></div><span class="fv-connector"></span><div><i>02</i><strong>Owner</strong><small>Reviewer assigned</small></div><span class="fv-connector"></span><div><i>03</i><strong>Action</strong><small>Rationale saved</small></div></div><div class="fv-decision-note"><b>Review history</b><span>Decision context stays with its revision</span></div></div>'
+    },
+    {
+      key: "monitor",
+      label: "Monitor component risk",
+      hint: "Follow changes and coverage",
+      summary: "Track selected parts over time while keeping supplier coverage, lifecycle evidence, and unknown values visible.",
+      sections: [2, 5],
+      visual: '<div class="fv-monitor"><div class="fv-window-head"><b>SELECTED PARTS</b><span>MONITORING</span></div><div class="fv-signal"><i class="fv-signal-dot"></i><div><strong>Lifecycle</strong><small>Change signal</small></div><span>Review</span></div><div class="fv-signal"><i class="fv-signal-dot fv-signal-dot--green"></i><div><strong>Availability</strong><small>Supplier snapshot</small></div><span>Current</span></div><div class="fv-signal"><i class="fv-signal-dot fv-signal-dot--blue"></i><div><strong>Lead time</strong><small>Source-reported</small></div><span>View</span></div><div class="fv-monitor-foot">Opt-in checks · evidence can vary by source</div></div>'
+    },
+    {
+      key: "connect",
+      label: "Connect and plan",
+      hint: "Bring data in, plan ahead",
+      summary: "Bring BOMs in from engineering tools, then estimate cost and supply exposure using the evidence available for a build.",
+      sections: [3, 7],
+      visual: '<div class="fv-workflow"><div class="fv-window-head"><b>CONNECTED WORKFLOW</b><span>ENGINEERING TOOLS</span></div><div class="fv-flow-node"><i>01</i><strong>KiCad</strong><small>Open board</small></div><span class="fv-flow-arrow">→</span><div class="fv-flow-node fv-flow-node--active"><i>02</i><strong>Cadivor</strong><small>BOM review</small></div><span class="fv-flow-arrow">→</span><div class="fv-flow-node"><i>03</i><strong>API / Webhook</strong><small>Custom workflow</small></div><div class="fv-workflow-foot"><span>CSV</span><span>XLSX</span><span>Workspace API</span></div></div>'
+    }
   ];
 
-  const sections = Array.from(main.querySelectorAll(":scope > .seo-section"));
-  sections.forEach((section, groupIndex) => {
-    const grid = Array.from(section.children).find((child) => child.classList && child.classList.contains("seo-grid"));
-    if (!grid) return;
-    const cards = Array.from(grid.children).filter((child) => child.matches && child.matches(".seo-card"));
-    if (!cards.length) return;
+  const families = sourceSections.map((section, index) => ({
+    section,
+    index,
+    id: section.id,
+    heading: section.querySelector("h2")?.textContent.trim() || "Features",
+    cards: Array.from(section.querySelectorAll(".seo-card")),
+    notes: Array.from(section.querySelectorAll(":scope > .seo-note"))
+  }));
 
-    const theme = themes[groupIndex % themes.length];
-    const heading = section.querySelector("h2");
-    const headingText = heading ? heading.textContent.trim() : "Cadivor features";
-    section.classList.add("features-explorer-section", "features-explorer-section--" + theme);
-    if (groupIndex % 2) section.classList.add("features-explorer-section--alternate");
+  if (groups.some(group => group.sections.some(index => !families[index] || !families[index].cards.length))) return;
 
-    const explorer = document.createElement("div");
-    explorer.className = "features-explorer";
+  const make = (tag, className, text) => {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  };
 
-    const tabs = document.createElement("div");
-    tabs.className = "features-explorer-tabs";
-    tabs.setAttribute("role", "tablist");
-    tabs.setAttribute("aria-orientation", "vertical");
-    tabs.setAttribute("aria-label", headingText + " features");
+  const journey = make("section", "features-journey-section features-journey--analyze");
+  journey.setAttribute("aria-labelledby", "features-journey-heading");
 
-    const stage = document.createElement("div");
-    stage.className = "features-explorer-stage";
-    if (groupIndex % 2) stage.classList.add("is-alternate");
+  const header = make("header", "features-journey-header");
+  const eyebrow = make("span", "seo-eyebrow", "FEATURES BY WORKFLOW");
+  const heading = make("h2", "", "From a BOM finding to a decision your team can follow");
+  heading.id = "features-journey-heading";
+  const intro = make("p", "", "Choose a workflow stage, then select a capability to see how it fits into your team's review.");
+  header.append(eyebrow, heading, intro);
 
-    const visual = document.createElement("div");
-    visual.className = "features-explorer-visual";
-    visual.setAttribute("aria-hidden", "true");
-    visual.innerHTML = visuals[groupIndex % visuals.length];
+  const layout = make("div", "features-journey-layout");
+  const stepNav = make("nav", "features-journey-stepnav");
+  stepNav.setAttribute("aria-label", "Workflow stages");
+  const stepLabel = make("p", "features-journey-column-label", "WORKFLOW");
+  const stepList = make("ol", "features-journey-steps");
+  const menuColumn = make("div", "features-journey-menu-column");
+  const detail = make("div", "features-journey-detail");
+  const art = make("div", "features-journey-art");
+  art.setAttribute("aria-hidden", "true");
+  const visual = make("div", "features-journey-visual");
+  const caption = make("p", "features-journey-caption", "Illustrative workflow · not a live product screen");
+  art.append(visual, caption);
+  const panels = make("div", "features-journey-panels");
+  const tabsByGroup = [];
+  const menusByGroup = [];
+  const stepButtons = [];
+  const allTabs = [];
+  const allPanels = [];
+  const legacyAnchorGroups = new Map();
+  let featureCounter = 0;
 
-    const visualCaption = document.createElement("p");
-    visualCaption.className = "features-explorer-caption";
-    visualCaption.textContent = "Illustrative workflow · not a live product screen";
+  const createGroupMenu = (group, groupIndex) => {
+    const menu = make("div", "features-journey-menu");
+    menu.id = "features-journey-menu-" + groupIndex;
+    menu.hidden = groupIndex !== 0;
 
-    const panels = document.createElement("div");
-    panels.className = "features-explorer-panels";
-    const tabButtons = [];
+    const menuHeading = make("p", "features-journey-column-label", "FEATURES IN THIS STAGE");
+    const summary = make("p", "features-journey-summary", group.summary);
+    const familyList = make("div", "features-journey-families");
+    const groupTabs = [];
 
-    cards.forEach((card, cardIndex) => {
-      const idBase = "features-group-" + (groupIndex + 1) + "-item-" + (cardIndex + 1);
-      const kicker = card.querySelector(".seo-kicker");
-      const title = card.querySelector("h3");
-      const kickerText = kicker ? kicker.textContent.trim() : "FEATURE";
-      const titleText = title ? title.textContent.trim() : kickerText;
+    group.sections.forEach((familyIndex, familyOrder) => {
+      const family = families[familyIndex];
+      const familyBlock = make("section", "features-journey-family");
+      const familyHeading = make("h3", "features-journey-family-heading", family.heading);
+      if (family.id) {
+        familyHeading.id = family.id;
+        legacyAnchorGroups.set(family.id, groupIndex);
+      } else {
+        familyHeading.id = "features-journey-family-" + groupIndex + "-" + familyOrder;
+      }
+      familyBlock.append(familyHeading);
 
-      const tab = document.createElement("button");
-      tab.type = "button";
-      tab.className = "features-explorer-tab";
-      tab.id = idBase + "-tab";
-      tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-controls", idBase + "-panel");
-      tab.setAttribute("aria-selected", cardIndex === 0 ? "true" : "false");
-      tab.tabIndex = cardIndex === 0 ? 0 : -1;
+      const tabList = make("div", "features-journey-feature-list");
+      tabList.setAttribute("role", "tablist");
+      tabList.setAttribute("aria-orientation", "vertical");
+      tabList.setAttribute("aria-label", family.heading);
+      family.cards.forEach(card => {
+        const tab = make("button", "features-journey-feature-button");
+        tab.type = "button";
+        tab.id = "features-journey-tab-" + featureCounter;
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-selected", "false");
+        tab.tabIndex = -1;
 
-      const tabKicker = document.createElement("span");
-      tabKicker.className = "features-explorer-tab-kicker";
-      tabKicker.textContent = kickerText;
-      const tabTitle = document.createElement("span");
-      tabTitle.className = "features-explorer-tab-title";
-      tabTitle.textContent = titleText;
-      const tabArrow = document.createElement("span");
-      tabArrow.className = "features-explorer-tab-arrow";
-      tabArrow.setAttribute("aria-hidden", "true");
-      tabArrow.textContent = ">";
-      tab.append(tabKicker, tabTitle, tabArrow);
+        const kickerText = card.querySelector(".seo-kicker")?.textContent.trim() || "FEATURE";
+        const titleText = card.querySelector("h3")?.textContent.trim() || "Feature";
+        const kicker = make("span", "features-journey-feature-kicker", kickerText);
+        const title = make("span", "features-journey-feature-title", titleText);
+        const arrow = make("span", "features-journey-feature-arrow", ">");
+        arrow.setAttribute("aria-hidden", "true");
+        tab.append(kicker, title, arrow);
 
-      card.classList.add("features-explorer-panel");
-      card.id = idBase + "-panel";
-      card.setAttribute("role", "tabpanel");
-      card.setAttribute("aria-labelledby", tab.id);
-      card.tabIndex = 0;
-      card.hidden = cardIndex !== 0;
+        if (!card.id) card.id = "features-journey-panel-" + featureCounter;
+        card.classList.add("features-journey-panel");
+        card.setAttribute("role", "tabpanel");
+        card.setAttribute("aria-labelledby", tab.id);
+        card.tabIndex = 0;
+        card.hidden = true;
+        tab.setAttribute("aria-controls", card.id);
+        tab.addEventListener("click", () => activateFeature(tab, false));
 
-      tab.addEventListener("click", () => activate(cardIndex, false));
-      tabs.append(tab);
-      panels.append(card);
-      tabButtons.push(tab);
-    });
-
-    function activate(activeIndex, moveFocus) {
-      tabButtons.forEach((button, index) => {
-        const active = index === activeIndex;
-        button.setAttribute("aria-selected", active ? "true" : "false");
-        button.tabIndex = active ? 0 : -1;
-        panels.children[index].hidden = !active;
+        tabList.append(tab);
+        panels.append(card);
+        groupTabs.push(tab);
+        allTabs.push(tab);
+        allPanels.push(card);
+        featureCounter += 1;
       });
-      if (moveFocus) tabButtons[activeIndex].focus();
-    }
+      familyBlock.append(tabList);
+      familyList.append(familyBlock);
 
-    tabs.addEventListener("keydown", (event) => {
-      const currentIndex = tabButtons.indexOf(event.target.closest('[role="tab"]'));
-      if (currentIndex < 0) return;
-      let nextIndex = currentIndex;
-      if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabButtons.length;
-      else if (event.key === "ArrowUp" || event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabButtons.length) % tabButtons.length;
-      else if (event.key === "Home") nextIndex = 0;
-      else if (event.key === "End") nextIndex = tabButtons.length - 1;
-      else return;
-      event.preventDefault();
-      activate(nextIndex, true);
+      tabList.addEventListener("keydown", event => {
+        const currentIndex = groupTabs.indexOf(event.target.closest('[role="tab"]'));
+        if (currentIndex < 0) return;
+        const familyTabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
+        const activeIndex = familyTabs.indexOf(event.target.closest('[role="tab"]'));
+        let nextIndex = activeIndex;
+        if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIndex = (activeIndex + 1) % familyTabs.length;
+        else if (event.key === "ArrowUp" || event.key === "ArrowLeft") nextIndex = (activeIndex - 1 + familyTabs.length) % familyTabs.length;
+        else if (event.key === "Home") nextIndex = 0;
+        else if (event.key === "End") nextIndex = familyTabs.length - 1;
+        else return;
+        event.preventDefault();
+        activateFeature(familyTabs[nextIndex], true);
+      });
     });
 
-    const visualWrap = document.createElement("div");
-    visualWrap.className = "features-explorer-visual-wrap";
-    visualWrap.append(visual, visualCaption);
-    const panelWrap = document.createElement("div");
-    panelWrap.className = "features-explorer-panel-wrap";
-    panelWrap.append(panels);
-    stage.append(visualWrap, panelWrap);
-    explorer.append(tabs, stage);
-    grid.replaceWith(explorer);
+    menu.append(menuHeading, summary, familyList);
+    menusByGroup.push(menu);
+    tabsByGroup.push(groupTabs);
+    return menu;
+  };
+
+  const stepButtonsContainer = make("div", "features-journey-step-list");
+  groups.forEach((group, index) => {
+    const item = make("li", "features-journey-step-item");
+    const button = make("button", "features-journey-step-button");
+    button.type = "button";
+    button.setAttribute("aria-pressed", index === 0 ? "true" : "false");
+    button.setAttribute("aria-current", index === 0 ? "step" : "false");
+    button.setAttribute("aria-controls", "features-journey-menu-" + index);
+
+    const number = make("span", "features-journey-step-number", String(index + 1).padStart(2, "0"));
+    const copy = make("span", "features-journey-step-copy");
+    const title = make("strong", "", group.label);
+    const hint = make("small", "", group.hint);
+    const arrow = make("span", "features-journey-step-arrow", ">");
+    arrow.setAttribute("aria-hidden", "true");
+    copy.append(title, hint);
+    button.append(number, copy, arrow);
+    button.addEventListener("click", () => activateStep(index, false));
+    item.append(button);
+    stepButtonsContainer.append(item);
+    stepButtons.push(button);
   });
+
+  stepNav.append(stepLabel, stepList);
+  stepList.append(stepButtonsContainer);
+
+  groups.forEach((group, index) => createGroupMenu(group, index));
+  menuColumn.append(...menusByGroup);
+  detail.append(art, panels);
+  layout.append(stepNav, menuColumn, detail);
+
+  const notes = families.flatMap(family => family.notes);
+  const footnotes = make("div", "features-journey-footnotes");
+  notes.forEach(note => footnotes.append(note));
+  journey.append(header, layout);
+  if (notes.length) journey.append(footnotes);
+
+  function activateFeature(tab, moveFocus) {
+    const selectedPanelId = tab.getAttribute("aria-controls");
+    allTabs.forEach(button => {
+      const selected = button === tab;
+      button.setAttribute("aria-selected", selected ? "true" : "false");
+      button.tabIndex = selected ? 0 : -1;
+    });
+    allPanels.forEach(panel => { panel.hidden = panel.id !== selectedPanelId; });
+    if (moveFocus) tab.focus();
+  }
+
+  function activateStep(index, moveFocus) {
+    const group = groups[index];
+    if (!group) return;
+    journey.className = "features-journey-section features-journey--" + group.key;
+    stepButtons.forEach((button, buttonIndex) => {
+      const selected = buttonIndex === index;
+      button.setAttribute("aria-pressed", selected ? "true" : "false");
+      button.setAttribute("aria-current", selected ? "step" : "false");
+    });
+    menusByGroup.forEach((menu, menuIndex) => { menu.hidden = menuIndex !== index; });
+    visual.innerHTML = group.visual;
+    activateFeature(tabsByGroup[index][0], false);
+    if (moveFocus) stepButtons[index].focus();
+  }
+
+  stepNav.addEventListener("keydown", event => {
+    const currentIndex = stepButtons.indexOf(event.target.closest("button"));
+    if (currentIndex < 0) return;
+    let nextIndex = currentIndex;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIndex = (currentIndex + 1) % stepButtons.length;
+    else if (event.key === "ArrowUp" || event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + stepButtons.length) % stepButtons.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = stepButtons.length - 1;
+    else return;
+    event.preventDefault();
+    activateStep(nextIndex, true);
+  });
+
+  sourceSections[0].before(journey);
+  sourceSections.forEach(section => section.remove());
+  activateStep(0, false);
+
+  const targetAnchor = decodeURIComponent(window.location.hash.replace(/^#/, ""));
+  if (legacyAnchorGroups.has(targetAnchor)) {
+    activateStep(legacyAnchorGroups.get(targetAnchor), false);
+    requestAnimationFrame(() => document.getElementById(targetAnchor)?.scrollIntoView({ block: "start" }));
+  }
 })();
