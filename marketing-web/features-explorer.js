@@ -73,7 +73,7 @@
 
     const layout = make("div", "features-journey-layout");
     const intro = make("div", "features-journey-intro");
-    const introEyebrow = make("p", "features-journey-intro-eyebrow", `WORKFLOW ${String(index + 1).padStart(2, "0")} / 04`);
+    const introEyebrow = make("p", "features-journey-intro-eyebrow", "WORKFLOW");
     const number = make("span", "features-journey-stage-number", String(index + 1).padStart(2, "0"));
     const heading = make("h2", "", group.label);
     heading.id = `${stage.id}-heading`;
@@ -109,7 +109,6 @@
         const tab = make("button", "features-journey-feature-button");
         tab.type = "button";
         tab.id = `features-journey-tab-${featureCounter}`;
-        tab.setAttribute("aria-pressed", "false");
         tab.setAttribute("aria-expanded", "false");
 
         const kicker = make("span", "features-journey-feature-kicker", card.querySelector(".seo-kicker")?.textContent.trim() || "FEATURE");
@@ -167,7 +166,6 @@
     const selectedPanelId = tab.getAttribute("aria-controls");
     stageModel.tabs.forEach(button => {
       const selected = button === tab;
-      button.setAttribute("aria-pressed", selected ? "true" : "false");
       button.setAttribute("aria-expanded", selected ? "true" : "false");
     });
     stageModel.panels.forEach(panel => { panel.hidden = panel.id !== selectedPanelId; });
