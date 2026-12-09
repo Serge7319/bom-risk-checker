@@ -105,3 +105,32 @@ section[data-testid="stMain"] .stButton:not(.st-key-cv_foundation_navigation .st
 
 @media(max-width:1100px){:root{--cv-foundation-gutter:18px;}}
 @media(max-width:760px){:root{--cv-foundation-gutter:14px;}}
+
+/* Workspace Home KPI cards: color identifies the kind of signal at a glance. */
+.st-key-cv_home_workspace [data-testid="stHorizontalBlock"]:has(.cv-home-v3-metric){gap:16px!important}
+.cv-home-v3-metric{
+  --home-accent:#2866d5;--home-tint:#f2f7ff;--home-line:#d5e3f8;
+  position:relative!important;isolation:isolate!important;overflow:hidden!important;
+  min-height:162px!important;padding:22px 21px 18px!important;
+  border:1px solid var(--home-line)!important;border-radius:16px!important;
+  background:radial-gradient(circle at 100% 0%,rgba(40,102,213,.12),transparent 43%),linear-gradient(145deg,#fff 0%,var(--home-tint) 100%)!important;
+  box-shadow:0 12px 28px rgba(24,53,94,.075)!important;
+  transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease!important
+}
+.cv-home-v3-metric::before{content:"";position:absolute;z-index:0;top:0;right:0;left:0;height:4px;background:linear-gradient(90deg,var(--home-accent),rgba(255,255,255,.28))!important}
+.cv-home-v3-metric::after{content:"";position:absolute;z-index:-1;right:-45px;bottom:-73px;width:146px;height:146px;border:1px solid rgba(40,102,213,.12);border-radius:50%;box-shadow:0 0 0 18px rgba(40,102,213,.035),0 0 0 38px rgba(40,102,213,.025);pointer-events:none}
+.cv-home-v3-metric:hover{transform:translateY(-3px)!important;border-color:rgba(40,102,213,.34)!important;box-shadow:0 19px 38px rgba(24,53,94,.12)!important}
+.cv-home-v3-metric>p,.cv-home-v3-metric>strong,.cv-home-v3-metric>small,.cv-home-v3-metric-icon{position:relative!important;z-index:1!important}
+.cv-home-v3-metric>p{margin:1px 0 10px!important;color:var(--home-accent)!important;font-size:11px!important;font-weight:800!important;letter-spacing:.07em!important;text-transform:uppercase!important}
+.cv-home-v3-metric>strong{color:#17345f!important;font-size:38px!important;font-weight:820!important;letter-spacing:-.045em!important}
+.cv-home-v3-metric>small{color:#60738f!important;font-size:11px!important;line-height:1.45!important}
+.cv-home-v3-metric-icon{top:17px!important;right:17px!important;width:38px!important;height:38px!important;border:1px solid rgba(40,102,213,.16)!important;border-radius:12px!important;background:#eaf2ff!important;color:var(--home-accent)!important;box-shadow:0 5px 12px rgba(24,53,94,.07)!important}
+.cv-home-v3-metric--archive{--home-accent:#2866d5;--home-tint:#f2f7ff;--home-line:#d5e3f8}
+.cv-home-v3-metric--clipboard{--home-accent:#6848c7;--home-tint:#f7f4ff;--home-line:#e2d9fb}
+.cv-home-v3-metric--triangle{--home-accent:#bd650e;--home-tint:#fff8ee;--home-line:#f3dfc5}
+.cv-home-v3-metric--activity{--home-accent:#16836b;--home-tint:#effaf6;--home-line:#cdebe0}
+.cv-home-v3-metric--clipboard .cv-home-v3-metric-icon{background:#f0eaff!important;border-color:#dfd4ff!important}
+.cv-home-v3-metric--triangle .cv-home-v3-metric-icon{background:#fff1dc!important;border-color:#f3ddbd!important}
+.cv-home-v3-metric--activity .cv-home-v3-metric-icon{background:#e3f6ef!important;border-color:#c6e9dc!important}
+@media(max-width:850px){.cv-home-v3-metric{min-height:142px!important;padding:19px 18px 16px!important}.cv-home-v3-metric>strong{font-size:34px!important}}
+@media(prefers-reduced-motion:reduce){.cv-home-v3-metric{transition:none!important}.cv-home-v3-metric:hover{transform:none!important}}
