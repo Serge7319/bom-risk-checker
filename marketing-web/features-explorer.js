@@ -58,205 +58,62 @@
     return element;
   };
 
-  const journey = make("section", "features-journey-section features-journey--analyze");
-  journey.setAttribute("aria-labelledby", "features-journey-heading");
-
-  const header = make("header", "features-journey-header");
-  const eyebrow = make("span", "seo-eyebrow", "FEATURES BY WORKFLOW");
-  const heading = make("h2", "", "Explore Cadivor by workflow");
-  heading.id = "features-journey-heading";
-  const intro = make("p", "", "Choose a workflow stage, then select a capability to see how it fits into your team's review.");
-  header.append(eyebrow, heading, intro);
-
-  const layout = make("div", "features-journey-layout");
-  const stepNav = make("nav", "features-journey-stepnav");
-  stepNav.setAttribute("aria-label", "Workflow stages");
-  const stepLabel = make("p", "features-journey-column-label", "WORKFLOW");
-  const stepList = make("ol", "features-journey-step-list");
-  const menuColumn = make("div", "features-journey-menu-column");
-  const detail = make("div", "features-journey-detail");
-  const art = make("div", "features-journey-art");
-  art.setAttribute("aria-hidden", "true");
-  const visual = make("div", "features-journey-visual");
-  const caption = make("p", "features-journey-caption", "Illustrative workflow · not a live product screen");
-  art.append(visual, caption);
-  const panels = make("div", "features-journey-panels");
-  const tabsByGroup = [];
-  const menusByGroup = [];
-  const stepButtons = [];
-  const allTabs = [];
-  const allPanels = [];
-  const legacyAnchorGroups = new Map();
-  let featureCounter = 0;
-
-  const createGroupMenu = (group, groupIndex) => {
-    const menu = make("div", "features-journey-menu");
-    menu.id = "features-journey-menu-" + groupIndex;
-    menu.hidden = groupIndex !== 0;
-
-    const menuHeading = make("p", "features-journey-column-label", "FEATURES IN THIS STAGE");
-    const summary = make("p", "features-journey-summary", group.summary);
-    const familyList = make("div", "features-journey-families");
-    const groupTabs = [];
-
-    group.sections.forEach((familyIndex, familyOrder) => {
-      const family = families[familyIndex];
-      const familyBlock = make("section", "features-journey-family");
-      const familyHeading = make("h3", "features-journey-family-heading", family.heading);
-      if (family.id) {
-        familyHeading.id = family.id;
-        legacyAnchorGroups.set(family.id, groupIndex);
-      } else {
-        familyHeading.id = "features-journey-family-" + groupIndex + "-" + familyOrder;
-      }
-      familyBlock.append(familyHeading);
-
-      const tabList = make("div", "features-journey-feature-list");
-      tabList.setAttribute("role", "tablist");
-      tabList.setAttribute("aria-orientation", "vertical");
-      tabList.setAttribute("aria-label", family.heading);
-      family.cards.forEach(card => {
-        const tab = make("button", "features-journey-feature-button");
-        tab.type = "button";
-        tab.id = "features-journey-tab-" + featureCounter;
-        tab.setAttribute("role", "tab");
-        tab.setAttribute("aria-selected", "false");
-        tab.tabIndex = -1;
-
-        const kickerText = card.querySelector(".seo-kicker")?.textContent.trim() || "FEATURE";
-        const titleText = card.querySelector("h3")?.textContent.trim() || "Feature";
-        const kicker = make("span", "features-journey-feature-kicker", kickerText);
-        const title = make("span", "features-journey-feature-title", titleText);
-        const arrow = make("span", "features-journey-feature-arrow", ">");
-        arrow.setAttribute("aria-hidden", "true");
-        tab.append(kicker, title, arrow);
-
-        if (!card.id) card.id = "features-journey-panel-" + featureCounter;
-        card.classList.add("features-journey-panel");
-        card.setAttribute("role", "tabpanel");
-        card.setAttribute("aria-labelledby", tab.id);
-        card.tabIndex = 0;
-        card.hidden = true;
-        tab.setAttribute("aria-controls", card.id);
-        tab.addEventListener("click", () => activateFeature(tab, false));
-
-        tabList.append(tab);
-        panels.append(card);
-        groupTabs.push(tab);
-        allTabs.push(tab);
-        allPanels.push(card);
-        featureCounter += 1;
-      });
-      familyBlock.append(tabList);
-      familyList.append(familyBlock);
-
-      tabList.addEventListener("keydown", event => {
-        const currentIndex = groupTabs.indexOf(event.target.closest('[role="tab"]'));
-        if (currentIndex < 0) return;
-        const familyTabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
-        const activeIndex = familyTabs.indexOf(event.target.closest('[role="tab"]'));
-        let nextIndex = activeIndex;
-        if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIndex = (activeIndex + 1) % familyTabs.length;
-        else if (event.key === "ArrowUp" || event.key === "ArrowLeft") nextIndex = (activeIndex - 1 + familyTabs.length) % familyTabs.length;
-        else if (event.key === "Home") nextIndex = 0;
-        else if (event.key === "End") nextIndex = familyTabs.length - 1;
-        else return;
-        event.preventDefault();
-        activateFeature(familyTabs[nextIndex], true);
-      });
-    });
-
-    menu.append(menuHeading, summary, familyList);
-    menusByGroup.push(menu);
-    tabsByGroup.push(groupTabs);
-    return menu;
-  };
+  const journey = make("div", "features-journey-grid");
+  journey.setAttribute("aria-label", "Cadivor features by workflow");
 
   groups.forEach((group, index) => {
-    const item = make("li", "features-journey-step-item");
-    const button = make("button", "features-journey-step-button");
-    button.type = "button";
-        button.setAttribute("aria-current", index === 0 ? "step" : "false");
-    button.setAttribute("aria-controls", "features-journey-menu-" + index);
+    const stage = make("section", `seo-section features-journey-section features-journey--${group.key}`);
+    stage.id = `workflow-${group.key}`;
+    stage.setAttribute("aria-labelledby", `${stage.id}-heading`);
 
-    const number = make("span", "features-journey-step-number", String(index + 1).padStart(2, "0"));
-    const copy = make("span", "features-journey-step-copy");
-    const title = make("strong", "", group.label);
-    const hint = make("small", "", group.hint);
-    const arrow = make("span", "features-journey-step-arrow", ">");
-    arrow.setAttribute("aria-hidden", "true");
-    copy.append(title, hint);
-    button.append(number, copy, arrow);
-    button.addEventListener("click", () => activateStep(index, false));
-    item.append(button);
-    stepList.append(item);
-    stepButtons.push(button);
-  });
+    const header = make("header", "features-journey-header");
+    const eyebrow = make("span", "seo-eyebrow", `${String(index + 1).padStart(2, "0")} · ${group.label.toUpperCase()}`);
+    const heading = make("h2", "", group.label);
+    heading.id = `${stage.id}-heading`;
+    const summary = make("p", "", group.summary);
+    header.append(eyebrow, heading, summary);
 
-  stepNav.append(stepLabel, stepList);
-
-  groups.forEach((group, index) => createGroupMenu(group, index));
-  menuColumn.append(...menusByGroup);
-  detail.append(art, panels);
-  layout.append(stepNav, menuColumn, detail);
-
-  const footnotesByGroup = groups.map((group, groupIndex) => {
-    const groupNotes = group.sections.flatMap(familyIndex => families[familyIndex].notes);
-    if (!groupNotes.length) return null;
-    const footnote = make("div", "features-journey-footnotes");
-    footnote.hidden = groupIndex !== 0;
-    groupNotes.forEach(note => footnote.append(note));
-    return footnote;
-  });
-  journey.append(header, layout);
-  footnotesByGroup.forEach(footnote => { if (footnote) journey.append(footnote); });
-
-  function activateFeature(tab, moveFocus) {
-    const selectedPanelId = tab.getAttribute("aria-controls");
-    allTabs.forEach(button => {
-      const selected = button === tab;
-      button.setAttribute("aria-selected", selected ? "true" : "false");
-      button.tabIndex = selected ? 0 : -1;
-    });
-    allPanels.forEach(panel => { panel.hidden = panel.id !== selectedPanelId; });
-    if (moveFocus) tab.focus();
-  }
-
-  function activateStep(index, moveFocus) {
-    const group = groups[index];
-    if (!group) return;
-    journey.className = "features-journey-section features-journey--" + group.key;
-    stepButtons.forEach((button, buttonIndex) => {
-      const selected = buttonIndex === index;
-            button.setAttribute("aria-current", selected ? "step" : "false");
-    });
-    menusByGroup.forEach((menu, menuIndex) => { menu.hidden = menuIndex !== index; });
-    footnotesByGroup.forEach((footnote, noteIndex) => { if (footnote) footnote.hidden = noteIndex !== index; });
+    const body = make("div", `features-journey-body features-journey-body--${group.key}`);
+    const art = make("div", "features-journey-art");
+    art.setAttribute("aria-hidden", "true");
+    const visual = make("div", "features-journey-visual");
     visual.innerHTML = group.visual;
-    activateFeature(tabsByGroup[index][0], false);
-    if (moveFocus) stepButtons[index].focus();
-  }
+    const caption = make("p", "features-journey-caption", "Illustrative workflow · not a live product screen");
+    art.append(visual, caption);
 
-  stepNav.addEventListener("keydown", event => {
-    const currentIndex = stepButtons.indexOf(event.target.closest("button"));
-    if (currentIndex < 0) return;
-    let nextIndex = currentIndex;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIndex = (currentIndex + 1) % stepButtons.length;
-    else if (event.key === "ArrowUp" || event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + stepButtons.length) % stepButtons.length;
-    else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = stepButtons.length - 1;
-    else return;
-    event.preventDefault();
-    activateStep(nextIndex, true);
+    const content = make("div", "features-journey-content");
+    group.sections.forEach(familyIndex => {
+      const family = families[familyIndex];
+      const familySection = make("section", "features-journey-family");
+      const familyHeading = make("h3", "features-journey-family-heading", family.heading);
+      if (family.id) familyHeading.id = family.id;
+      familySection.append(familyHeading);
+
+      const cardGrid = make("div", "features-journey-feature-grid");
+      family.cards.forEach(card => {
+        card.classList.add("features-journey-card");
+        cardGrid.append(card);
+      });
+      familySection.append(cardGrid);
+
+      family.notes.forEach(note => {
+        note.classList.add("features-journey-note");
+        familySection.append(note);
+      });
+      content.append(familySection);
+    });
+
+    body.append(art, content);
+    stage.append(header, body);
+    journey.append(stage);
   });
 
   sourceSections[0].before(journey);
   sourceSections.forEach(section => section.remove());
-  activateStep(0, false);
 
   const targetAnchor = decodeURIComponent(window.location.hash.replace(/^#/, ""));
-  if (legacyAnchorGroups.has(targetAnchor)) {
-    activateStep(legacyAnchorGroups.get(targetAnchor), false);
-    requestAnimationFrame(() => document.getElementById(targetAnchor)?.scrollIntoView({ block: "start" }));
+  if (targetAnchor) {
+    const target = document.getElementById(targetAnchor);
+    if (target) requestAnimationFrame(() => target.scrollIntoView({ block: "start" }));
   }
 })();
