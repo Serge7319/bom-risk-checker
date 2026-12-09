@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { Shell } from "@/components/Shell";
-import { LoadingCard } from "@/components/GapBanner";
+import { useCallback, useEffect, useState } from "react";
 import { KpiCard } from "@/components/KpiCard";
-import { PageHeader, PrimaryLink, SecondaryLink } from "@/components/PageHeader";
-import { fetchWorkspaceHome } from "@/lib/api";
+import { LoadingCard } from "@/components/GapBanner";
+import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
+import { PrimaryLink, SecondaryLink } from "@/components/PageHeader";
+import { Shell } from "@/components/Shell";
+import { fetchMonitoring, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, evidenceSourceLabel, userFacingLabel } from "@/lib/display";
-import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 
 type HomePayload = {
@@ -22,6 +22,8 @@ type HomePayload = {
   next_actions: Array<Record<string, unknown>>;
 };
 
+type MonitoringPayload = Record<string, unknown>;
+
 function prioritySeverityClass(value: unknown) {
   const level = String(value || "").toLowerCase();
   if (level.includes("critical")) return "critical";
@@ -31,416 +33,226 @@ function prioritySeverityClass(value: unknown) {
   return "needs_verification";
 }
 
+function displayName(email: string) {
+  const part = email.split("@")[0]?.split(/[._-]/).filter(Boolean)[0] || "there";
+  return part.charAt(0).toUpperCase() + part.slice(1);
+}
+
+function reportHref(analysisId: string) {
+  return `/reports/${encodeURIComponent(analysisId)}`;
+}
+
 export default function HomePage() {
   const session = useRequireSession();
   const [data, setData] = useState<HomePayload | null>(null);
+  const [monitoring, setMonitoring] = useState<MonitoringPayload | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
+  const [monitoringBusy, setMonitoringBusy] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const accessToken = session?.access_token;
 
   useEffect(() => {
-    if (!session) return;
+    if (!accessToken) return;
+    let active = true;
     setBusy(true);
-    fetchWorkspaceHome(session.access_token)
-      .then(setData)
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
-      .finally(() => setBusy(false));
-  }, [session]);
+    setError("");
+    fetchWorkspaceHome(accessToken)
+      .then((payload) => {
+        if (active) setData(payload);
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : "Workspace data could not be loaded.");
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+    return () => { active = false; };
+  }, [accessToken]);
+
+  const latestAnalysis = data?.recent_analyses?.[0];
+  const latestAnalysisId = String(latestAnalysis?.id || latestAnalysis?.analysis_id || "");
+
+  useEffect(() => {
+    if (!accessToken || !data) return;
+    let active = true;
+    setMonitoringBusy(true);
+    fetchMonitoring(accessToken, latestAnalysisId || undefined)
+      .then((payload) => {
+        if (active) setMonitoring(payload);
+      })
+      .catch(() => {
+        if (active) setMonitoring(null);
+      })
+      .finally(() => {
+        if (active) setMonitoringBusy(false);
+      });
+    return () => { active = false; };
+  }, [accessToken, data, latestAnalysisId]);
 
   if (!session) return null;
 
   const metrics = data?.metrics || {};
-  const projects = data?.projects || [];
   const priorityRisks = data?.priority_risks || [];
-  const homeListPreviewLimit = 3;
-  const visibleProjects = projects.slice(0, homeListPreviewLimit);
-  const visiblePriorityRisks = priorityRisks.slice(0, homeListPreviewLimit);
-  const hasSaved = Number(metrics.saved_analyses || 0) > 0;
-  const latest = (data?.recent_analyses || [])[0] as
-    | Record<string, unknown>
-    | undefined;
-  const health =
-    latest?.health_score == null
-      ? null
-      : Math.round(Number(latest.health_score));
+  const recentAnalyses = data?.recent_analyses || [];
+  const monitorMetrics = (monitoring?.metrics || {}) as Record<string, number>;
+  const preferences = (monitoring?.preferences || {}) as Record<string, unknown>;
+  const scheduler = (monitoring?.scheduler || {}) as Record<string, unknown>;
+  const schedulerReady = scheduler.status === "ready";
+  const trackedParts = Number(monitorMetrics.monitored_parts || 0);
+  const alertCount = Number(monitorMetrics.active_alerts || 0);
+  const lifecycleCount = Number(monitorMetrics.lifecycle_changes || 0);
   const priorityTotal = Number(metrics.priority_items ?? priorityRisks.length);
-  const prioritySeverityCounts = data?.priority_severity_counts || {};
-  const openBlockerCount = Number(metrics.open_blockers || 0);
-  const awaitingApprovalCount = Number(metrics.awaiting_approvals || 0);
-  const severityLegend = [
-    { key: "critical", label: "Critical" },
-    { key: "high", label: "High" },
-    { key: "medium", label: "Medium" },
-    { key: "low", label: "Low" },
-    { key: "needs_verification", label: "Needs verification" },
-  ].map((item) => ({ ...item, count: Number(prioritySeverityCounts[item.key] || 0) }));
-  const severityTotal = severityLegend.reduce((sum, item) => sum + item.count, 0);
+  const analysisId = String(monitoring?.analysis_id || latestAnalysisId);
+  const monitoringHref = analysisId
+    ? `/monitoring?analysis_id=${encodeURIComponent(analysisId)}`
+    : "/monitoring";
 
   return (
     <Shell session={session}>
-      <PageHeader
-        meta={PAGE_META.home}
-        actions={
-          <>
-            <PrimaryLink href="/bom-analyzer">New BOM analysis</PrimaryLink>
-            <SecondaryLink href="/reports">Reports</SecondaryLink>
-          </>
-        }
-      />
+      <header className="cv-home-dashboard-heading">
+        <div>
+          <div className="cv-eyebrow">Workspace overview</div>
+          <h1>Good afternoon, {displayName(session.email)}.</h1>
+          <p>Your BOM reviews, engineering decisions, and monitoring signals in one place.</p>
+        </div>
+        <div className="cv-header-actions">
+          <SecondaryLink href="/reports">Saved reports</SecondaryLink>
+          <PrimaryLink href="/bom-analyzer">New BOM analysis</PrimaryLink>
+        </div>
+      </header>
 
-      {busy ? <LoadingCard label="Loading workspace from saved analyses…" /> : null}
-      {error ? <div className="cv-error">{error}</div> : null}
+      {busy ? <LoadingCard label="Loading your workspace…" /> : null}
+      {error ? <div className="cv-error" role="alert">{error}</div> : null}
 
       {!busy && data ? (
         <>
-          <section className={"cv-home-hero" + (latest ? " has-latest" : "")}>
-            <div>
-              <div className="cv-hero-kicker">
-                <i aria-hidden />
-                {hasSaved
-                  ? "Projects in this workspace"
-                  : "No saved BOMs in this workspace yet"}
-              </div>
-              <h2>
-                {hasSaved
-                  ? `${metrics.active_projects || 0} project${Number(metrics.active_projects) === 1 ? "" : "s"} · ${metrics.saved_boms || 0} BOM${Number(metrics.saved_boms) === 1 ? "" : "s"} · ${metrics.priority_items || 0} priority risk item${Number(metrics.priority_items) === 1 ? "" : "s"}.`
-                  : "Save a project BOM to populate this engineering dashboard."}
-              </h2>
-              <p>
-                Review saved BOMs, follow priority signals to their evidence, and
-                reopen the report whenever you need it.
-              </p>
-              <div className="cv-hero-actions">
-                <PrimaryLink href="/bom-analyzer">
-                  {hasSaved ? "Analyze another BOM" : "Open BOM Analyzer"}
-                </PrimaryLink>
-                {latest?.id ? (
-                  <SecondaryLink href={`/reports/${String(latest.id)}`}>
-                    Open latest report
-                  </SecondaryLink>
-                ) : (
-                  <SecondaryLink href="/engineering-decisions">
-                    Decision queue
-                  </SecondaryLink>
-                )}
-              </div>
-            </div>
-            {latest ? <div className="cv-hero-side">
-              <div className="cv-hero-side-label">Latest analysis health</div>
-              <div className="cv-readiness">
-                <div className="cv-score">
-                  {health == null ? "Not scored" : health}
-                  {health != null ? <small> / 100</small> : null}
-                </div>
-              </div>
-              <div className="cv-hero-side-copy">
-                {latest
-                  ? `${userFacingLabel(latest.bom_name || latest.project_name || latest.filename, "BOM")} · rev ${String(latest.revision || "—")} · ${String(latest.total_parts ?? 0)} parts`
-                  : "No saved analysis yet."}
-              </div>
-              <div className="cv-hero-source">Data: saved to this workspace</div>
-            </div> : null}
-          </section>
-
-          <div className="cv-section-heading">
-            <div>
-              <h2>At a glance</h2>
-              <p>Click a metric to open its related workspace details.</p>
-            </div>
-            <span className="cv-data-note">Current workspace</span>
-          </div>
-          <div className="cv-kpis cv-home-kpis">
-            <Link
-              className="cv-home-kpi-link is-red"
-              href="#priority-queue"
-              aria-label={`View ${openBlockerCount} open blockers in the priority queue`}
-            >
-              <KpiCard
-                icon="risk"
-                label="Open blockers"
-                value={openBlockerCount}
-                detail={
-                  <>
-                    <span className={`cv-home-kpi-chip ${openBlockerCount ? "red" : "green"}`}>
-                      {openBlockerCount ? "Release blocked" : "No blockers"}
-                    </span>
-                    <span>{openBlockerCount ? "Needs review" : "Clear to review"}</span>
-                  </>
-                }
-              />
-              <span className="cv-home-kpi-action" aria-hidden="true">View details →</span>
+          <div className="cv-home-dashboard-kpis" aria-label="Workspace summary">
+            <Link className="cv-home-dashboard-kpi" href="/reports" aria-label={`${Number(metrics.saved_boms || 0)} saved BOMs`}>
+              <KpiCard icon="box" label="Saved BOMs" value={Number(metrics.saved_boms || 0)} status={{ label: "Workspace", tone: "blue" }} detail={`${Number(metrics.active_projects || 0)} active projects`} />
             </Link>
-            <Link
-              className="cv-home-kpi-link"
-              href={hasSaved ? "#home-active-projects-list" : "/bom-analyzer"}
-              aria-label={`View ${Number(metrics.saved_boms || 0)} saved BOMs`}
-            >
-              <KpiCard
-                icon="box"
-                label="Saved BOMs"
-                value={metrics.saved_boms ?? 0}
-                detail={
-                  <>
-                    <span className="cv-home-kpi-chip blue">Saved</span>
-                    <span>{hasSaved ? "With revisions" : "Analyze a BOM to get started"}</span>
-                  </>
-                }
-              />
-              <span className="cv-home-kpi-action" aria-hidden="true">View details →</span>
+            <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${trackedParts} tracked components`}>
+              <KpiCard icon="monitor" tone="blue" label="Tracked components" value={monitoringBusy ? "…" : trackedParts} status={{ label: analysisId ? "Latest analysis" : "No saved analysis", tone: analysisId ? "blue" : "gray" }} detail={analysisId ? "Available to monitor" : "Analyze a BOM to get started"} />
             </Link>
-            <Link
-              className="cv-home-kpi-link is-blue"
-              href="/engineering-decisions"
-              aria-label={`Review ${awaitingApprovalCount} approvals awaiting a response`}
-            >
-              <KpiCard
-                icon="check"
-                label="Awaiting approvals"
-                value={awaitingApprovalCount}
-                detail={
-                  <>
-                    <span
-                      className={`cv-home-kpi-chip ${awaitingApprovalCount ? "blue" : "green"}`}
-                    >
-                      {awaitingApprovalCount ? "Decisions" : "No pending"}
-                    </span>
-                    <span>{awaitingApprovalCount ? "Approver action" : "Requests appear here"}</span>
-                  </>
-                }
-              />
-              <span className="cv-home-kpi-action" aria-hidden="true">View details →</span>
+            <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${alertCount} monitoring alerts to review`}>
+              <KpiCard icon="bell" tone={alertCount ? "amber" : "green"} label="Alerts to review" value={monitoringBusy ? "…" : alertCount} status={{ label: alertCount ? "Needs attention" : "No active alerts", tone: alertCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
+            </Link>
+            <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${lifecycleCount} lifecycle flags`}>
+              <KpiCard icon="clock" tone={lifecycleCount ? "amber" : "green"} label="Lifecycle flags" value={monitoringBusy ? "…" : lifecycleCount} status={{ label: lifecycleCount ? "Changes detected" : "No changes", tone: lifecycleCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
             </Link>
           </div>
 
-          <div className="cv-home-grid">
-            <section className="cv-card pad">
-              <div className="cv-home-panel-heading">
-                <div className="cv-home-panel-copy">
-                  <h3 className="cv-card-title">Active projects</h3>
-                  <p className="cv-card-subtitle">
-                    Recent projects and their latest analysis health.
-                  </p>
-                </div>
-                <Link
-                  className="cv-button small cv-home-view-toggle"
-                  href="/reports"
-                  aria-label="Open saved projects and reports"
-                >
-                  {projects.length > homeListPreviewLimit ? "View all " + projects.length : "Open reports"}
-                </Link>
+          <div className="cv-home-dashboard-primary-grid">
+            <section className="cv-card pad cv-home-dashboard-alerts" aria-labelledby="home-attention-title">
+              <div className="cv-home-section-heading">
+                <div><span className="cv-eyebrow">Review queue</span><h2 id="home-attention-title">Needs attention</h2><p>Evidence-linked BOM findings that may need engineering review.</p></div>
+                <Link className="cv-button small" href="/priority-queue">View full queue <span aria-hidden="true">→</span></Link>
               </div>
-              {projects.length ? (
-                <>
-                  <div className="cv-table-wrap cv-table-wrap--actions" id="home-active-projects-list">
-                    <table className="cv-table cv-table-actions">
-                      <thead>
-                        <tr>
-                          <th>Project</th>
-                          <th>BOMs</th>
-                          <th>Latest health</th>
-                          <th className="cv-table-action">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {visibleProjects.map((project) => {
-                          const boms = (project.boms || []) as Array<
-                            Record<string, unknown>
-                          >;
-                          const first = boms[0];
-                          const analysisId = first?.latest_analysis_id;
-                          return (
-                            <tr key={String(project.id)}>
-                              <td>
-                                <strong>{userFacingLabel(project.name, "Project")}</strong>
-                              </td>
-                              <td>{String(project.bom_count ?? boms.length)}</td>
-                              <td>
-                                {first?.health_score == null
-                                  ? "—"
-                                  : String(first.health_score)}
-                                {first?.top_rolled_risk
-                                  ? ` · ${String(first.top_rolled_risk)}`
-                                  : ""}
-                              </td>
-                              <td className="cv-table-action">
-                                {analysisId ? (
-                                  <Link
-                                    className="cv-table-open"
-                                    href={`/reports/${String(analysisId)}`}
-                                  >
-                                    Open
-                                  </Link>
-                                ) : (
-                                  "—"
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                  <p className="cv-home-list-summary" aria-live="polite">
-                    Showing {visibleProjects.length} of {projects.length} project{projects.length === 1 ? "" : "s"}
-                  </p>
-                </>
-              ) : (
-                <div className="cv-empty" style={{ border: 0, padding: 0 }}>
-                  No projects yet.{" "}
-                  <Link href="/bom-analyzer">Analyze a BOM</Link> with a project
-                  name to create one.
-                </div>
-              )}
-            </section>
-
-            <section className="cv-card pad cv-priority-panel" id="priority-queue">
-              <div className="cv-priority-heading">
-                <div className="cv-home-panel-copy">
-                  <h3 className="cv-card-title">Priority queue</h3>
-                  <p className="cv-card-subtitle">
-                    Recent evidence-linked risks and findings that need review.
-                  </p>
-                </div>
-                <div className="cv-priority-actions">
-                  <span className="cv-priority-count">
-                    {priorityTotal} active {priorityTotal === 1 ? "signal" : "signals"}
-                  </span>
-                  <Link
-                    className="cv-button small cv-home-view-toggle"
-                    href="/priority-queue"
-                    aria-label="View the full priority queue"
-                  >
-                    View full queue
-                  </Link>
-                </div>
-              </div>
-              {severityTotal > 0 ? (
-                <div className="cv-priority-summary" aria-label="Priority queue severity breakdown">
-                  <div className="cv-priority-bar" aria-hidden="true">
-                    {severityLegend.map((item) => (
-                      <span
-                        className={`cv-priority-segment ${item.key}`}
-                        key={item.key}
-                        style={{ flexBasis: `${(item.count / severityTotal) * 100}%` }}
-                      />
-                    ))}
-                  </div>
-                  <div className="cv-priority-legend">
-                    {severityLegend.filter((item) => item.count > 0).map((item) => (
-                      <span className={item.key} key={item.key}>
-                        {item.label} <strong>{item.count}</strong>
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
               {priorityRisks.length ? (
-                <>
-                  <div className="cv-priority-list" id="home-priority-risks-list">
-                    {visiblePriorityRisks.map((item, index) => {
-                      const level = String(item.risk_level || "Needs verification");
-                      const severity = prioritySeverityClass(level);
-                      return (
-                        <div className="cv-priority-row" key={index}>
-                          <div className="cv-priority-row-main">
-                            <div className="cv-priority-row-heading">
-                              <span className={"cv-priority-severity " + severity}>
-                                {level}
-                              </span>
-                              <div className="cv-priority-title">
-                                {item.why
-                                  ? cleanUserText(item.why)
-                                  : userFacingLabel(item.bom_name, "BOM")}
-                              </div>
-                            </div>
-                            <div className="cv-priority-meta">
-                              {item.mpn ? String(item.mpn) + " · " : ""}
-                              {userFacingLabel(item.project_name, "")}
-                            </div>
-                            <div className="cv-evidence-chips">
-                              <span className="cv-evidence-chip">
-                                {evidenceSourceLabel(item.evidence_source)}
-                              </span>
-                            </div>
-                          </div>
-                          {item.analysis_id ? (
-                            <Link
-                              className="cv-button small cv-priority-row-action"
-                              href={"/reports/" + String(item.analysis_id)}
-                              aria-label="Review evidence"
-                            >
-                              Review
-                            </Link>
-                          ) : (
-                            <span className="cv-badge gray">No report link</span>
-                          )}
+                <div className="cv-home-priority-list">
+                  {priorityRisks.slice(0, 4).map((item, index) => {
+                    const level = String(item.risk_level || "Needs verification");
+                    const id = String(item.analysis_id || "");
+                    return (
+                      <article className="cv-home-priority-row" key={`${id}-${String(item.mpn || index)}`}>
+                        <span className={`cv-priority-severity ${prioritySeverityClass(level)}`}>{level}</span>
+                        <div className="cv-home-priority-copy">
+                          <strong>{item.why ? cleanUserText(item.why) : userFacingLabel(item.bom_name, "BOM finding")}</strong>
+                          <small>{[item.mpn ? String(item.mpn) : "", userFacingLabel(item.project_name, "")].filter(Boolean).join(" · ") || evidenceSourceLabel(item.evidence_source)}</small>
                         </div>
-                      );
-                    })}
-                  </div>
-                  <p className="cv-home-list-summary" aria-live="polite">
-                    Previewing {visiblePriorityRisks.length} recent priority items.
-                  </p>
-                </>
+                        {id ? <Link className="cv-table-open" href={reportHref(id)}>Review</Link> : <span className="cv-badge gray">No report</span>}
+                      </article>
+                    );
+                  })}
+                </div>
               ) : (
-                <div className="cv-empty" style={{ border: 0, minHeight: 120, padding: 18 }}>
-                  <h3 style={{ fontSize: 14 }}>{hasSaved ? "No priority risks identified" : "No analysis to review yet"}</h3>
-                  <p>{hasSaved ? "Your saved analyses did not produce high or medium priority items." : "Save a BOM analysis to populate this queue."}</p>
+                <div className="cv-home-queue-empty">
+                  <span className="cv-home-empty-mark" aria-hidden="true">✓</span>
+                  <div><strong>{Number(metrics.saved_analyses || 0) ? "No priority findings" : "Your review queue is ready"}</strong><p>{Number(metrics.saved_analyses || 0) ? "No high or medium priority findings are waiting in saved analyses." : "Analyze a BOM to see evidence-linked items that may need review."}</p></div>
+                  {!Number(metrics.saved_analyses || 0) ? <PrimaryLink href="/bom-analyzer">Analyze a BOM</PrimaryLink> : null}
                 </div>
               )}
+              <div className="cv-home-queue-footer"><span>{priorityTotal} active {priorityTotal === 1 ? "signal" : "signals"} across this workspace</span><Link href="/engineering-decisions">Engineering decisions →</Link></div>
+            </section>
+
+            <section className="cv-card pad cv-home-dashboard-monitoring" aria-labelledby="home-monitoring-title">
+              <div className="cv-home-section-heading">
+                <div><span className="cv-eyebrow">Supplier and lifecycle signals</span><h2 id="home-monitoring-title">Monitoring</h2></div>
+                <span className={`cv-badge ${schedulerReady ? "green" : "gray"}`}>{schedulerReady ? "Scheduled checks ready" : "Setup status"}</span>
+              </div>
+              <p className="cv-card-subtitle">{schedulerReady ? "Scheduled checks run for opted-in workspaces." : "Review supplier checks and alert delivery preferences for your workspace."}</p>
+              <div className="cv-home-monitoring-summary">
+                <div><span>Latest BOM</span><strong>{latestAnalysis ? userFacingLabel(latestAnalysis.bom_name || latestAnalysis.project_name || latestAnalysis.filename, "Saved analysis") : "No analysis yet"}</strong></div>
+                <div><span>Last refresh</span><strong>{String((monitoring?.freshness as Record<string, unknown> | undefined)?.last_refresh_at || "Not refreshed")}</strong></div>
+              </div>
+              <div className="cv-home-monitoring-status">
+                <span className={`cv-status-dot ${preferences.supplier_checks ? "is-on" : ""}`} aria-hidden="true" />
+                <span>Automatic supplier checks</span><strong>{preferences.supplier_checks ? (schedulerReady ? "On" : "Opted in · awaiting setup") : "Off"}</strong>
+              </div>
+              <div className="cv-home-monitoring-actions">
+                <button className="cv-button primary" type="button" onClick={() => setSettingsOpen(true)}>Monitoring settings</button>
+                <Link className="cv-button" href={monitoringHref}>Open Monitoring</Link>
+              </div>
             </section>
           </div>
 
-          <div className="cv-section-heading" style={{ marginTop: 28 }}>
-            <div>
-              <h2>Next actions</h2>
-              <p>Available actions and staged items, with their status clearly labeled.</p>
-            </div>
-          </div>
-          <div className="cv-next-actions-grid">
-            {(data.next_actions || []).map((action, index) => {
-              const live = Boolean(action.live);
-              const links = (Array.isArray(action.links)
-                ? action.links
-                : action.href
-                  ? [action]
-                  : []) as Array<Record<string, unknown>>;
-              return (
-                <section className="cv-card pad cv-next-action-card" key={index}>
-                  <div className={`cv-next-action-state ${live ? "is-live" : "is-staged"}`}>
-                    {live ? "Available now" : "Staged — not live"}
-                  </div>
-                  <div className="cv-next-action-copy">
-                    <h3 className="cv-card-title" style={{ fontSize: 16 }}>
-                      {String(action.title)}
-                    </h3>
-                    <p className="cv-card-subtitle">{cleanUserText(action.detail)}</p>
-                  </div>
-                  {live ? (
-                    <div className="cv-next-action-links">
-                      {links.map((link, linkIndex) => {
-                        const href =
-                          link.href_kind === "report"
-                            ? `/reports/${String(link.href)}`
-                            : String(link.href || "/");
+          <div className="cv-home-dashboard-secondary-grid">
+            <section className="cv-card pad" aria-labelledby="home-recent-title">
+              <div className="cv-home-section-heading">
+                <div><span className="cv-eyebrow">Saved work</span><h2 id="home-recent-title">Recent BOM reviews</h2><p>Open a saved analysis to continue reviewing its evidence.</p></div>
+                <Link className="cv-button small" href="/reports">All reports <span aria-hidden="true">→</span></Link>
+              </div>
+              {recentAnalyses.length ? (
+                <div className="cv-table-wrap cv-home-recent-table-wrap">
+                  <table className="cv-table cv-home-recent-table">
+                    <thead><tr><th>BOM / project</th><th>Parts</th><th>Health</th><th>Report</th></tr></thead>
+                    <tbody>
+                      {recentAnalyses.slice(0, 5).map((analysis, index) => {
+                        const id = String(analysis.id || analysis.analysis_id || "");
                         return (
-                          <SecondaryLink href={href} key={linkIndex}>
-                            {String(link.label || "Open")}
-                          </SecondaryLink>
+                          <tr key={id || index}>
+                            <td><strong>{userFacingLabel(analysis.bom_name || analysis.project_name || analysis.filename, "Saved BOM")}</strong><small>{[analysis.project_name, analysis.revision ? `rev ${String(analysis.revision)}` : ""].filter(Boolean).map((value) => cleanUserText(value)).join(" · ")}</small></td>
+                            <td>{String(analysis.total_parts ?? "—")}</td>
+                            <td>{analysis.health_score == null ? "—" : `${String(Math.round(Number(analysis.health_score)))}/100`}</td>
+                            <td>{id ? <Link className="cv-table-open" href={reportHref(id)}>Open</Link> : "—"}</td>
+                          </tr>
                         );
                       })}
-                    </div>
-                  ) : (
-                    <p className="cv-small-note cv-next-action-note">
-                      Shown for roadmap visibility only.
-                    </p>
-                  )}
-                </section>
-              );
-            })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <div className="cv-empty" style={{ border: 0, padding: 0 }}>No saved analyses yet. <Link href="/bom-analyzer">Analyze a BOM</Link> to create the first review.</div>}
+            </section>
+
+            <section className="cv-card pad cv-home-workspace-pulse" aria-labelledby="home-pulse-title">
+              <div className="cv-home-section-heading"><div><span className="cv-eyebrow">Workspace pulse</span><h2 id="home-pulse-title">Current review state</h2><p>Counts reflect saved workspace records.</p></div></div>
+              <Link href="/engineering-decisions" className="cv-home-pulse-row"><span className="cv-home-pulse-icon is-blue" aria-hidden="true">✓</span><span><strong>Awaiting approvals</strong><small>Decision records assigned for review</small></span><b>{Number(metrics.awaiting_approvals || 0)}</b></Link>
+              <Link href="/priority-queue" className="cv-home-pulse-row"><span className="cv-home-pulse-icon is-amber" aria-hidden="true">!</span><span><strong>Open blockers</strong><small>High-severity items not yet resolved</small></span><b>{Number(metrics.open_blockers || 0)}</b></Link>
+              <Link href="/reports" className="cv-home-pulse-row"><span className="cv-home-pulse-icon" aria-hidden="true">▤</span><span><strong>Saved analyses</strong><small>Reports available to reopen</small></span><b>{Number(metrics.saved_analyses || 0)}</b></Link>
+            </section>
           </div>
+
+          <section className="cv-home-get-started" aria-labelledby="home-start-title">
+            <div className="cv-home-get-started-heading"><div><span className="cv-eyebrow">Keep work moving</span><h2 id="home-start-title">Your engineering workflow</h2></div><span className="cv-home-workspace-count">{Number(metrics.saved_analyses || 0)} saved analyses</span></div>
+            <div className="cv-home-workflow-steps">
+              <Link href="/bom-analyzer" className="cv-home-workflow-step"><span>01</span><div><strong>Analyze a BOM</strong><small>Review supplier, lifecycle, and risk evidence.</small></div><b aria-hidden="true">→</b></Link>
+              <Link href={latestAnalysisId ? reportHref(latestAnalysisId) : "/reports"} className="cv-home-workflow-step"><span>02</span><div><strong>Review the evidence</strong><small>Open a saved analysis and follow its findings.</small></div><b aria-hidden="true">→</b></Link>
+              <button type="button" className="cv-home-workflow-step" onClick={() => setSettingsOpen(true)}><span>03</span><div><strong>Set up monitoring</strong><small>Choose how Cadivor checks and reports changes.</small></div><b aria-hidden="true">→</b></button>
+            </div>
+          </section>
         </>
       ) : null}
+
+      <MonitoringSettingsDialog
+        open={settingsOpen}
+        session={session}
+        analysisId={analysisId || undefined}
+        onClose={closeSettings}
+        onSaved={() => {
+          if (accessToken) void fetchMonitoring(accessToken, analysisId || undefined).then(setMonitoring).catch(() => undefined);
+        }}
+      />
     </Shell>
   );
 }
-
