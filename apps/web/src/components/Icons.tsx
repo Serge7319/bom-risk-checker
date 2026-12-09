@@ -24,6 +24,9 @@ export type IconName =
   | "download"
   | "check"
   | "box"
+  | "layers"
+  | "chip"
+  | "flag"
   | "bell"
   | "menu"
   | "api";
@@ -141,6 +144,24 @@ const glyph: Record<IconName, ReactNode> = {
     <>
       <path d="m12 3 9 5-9 5-9-5z" />
       <path d="M3 8v9l9 5 9-5V8M12 13v9" />
+    </>
+  ),
+  layers: (
+    <>
+      <path d="m12 3 9 5-9 5-9-5z" />
+      <path d="m3 12 9 5 9-5M3 16l9 5 9-5" />
+    </>
+  ),
+  chip: (
+    <>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <path d="M9 9h6v6H9zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4" />
+    </>
+  ),
+  flag: (
+    <>
+      <path d="M5 21V4" />
+      <path d="M5 5c4-3 7 3 11 0l3 1v10c-4 2-7-4-11-1l-3-1" />
     </>
   ),
   bell: (

@@ -7018,3 +7018,66 @@ button {
   .cv-monitoring-setting { align-items: flex-start; gap: 12px; padding: 12px; }
   .cv-monitoring-dialog-actions { bottom: -18px; align-items: stretch; flex-direction: column-reverse; margin: 12px -18px -18px; padding: 12px 18px 14px; }
 }
+
+/* Match the approved Home dashboard mockup. */
+.cv-home-dashboard-kpi .cv-kpi--dashboard { display: flex; flex-direction: column; justify-content: center; gap: 11px; padding: 16px 18px; }
+.cv-kpi-dashboard-main { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.cv-kpi--dashboard .cv-kpi-icon { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border: 1px solid #d7e5f8; border-radius: 13px; background: #edf4ff; color: #2869e8; }
+.cv-kpi--dashboard .cv-kpi-icon svg { width: 21px; height: 21px; }
+.cv-kpi--dashboard .cv-kpi-icon--blue { border-color: #d5e4fb; background: #eaf2ff; color: #2869e8; }
+.cv-kpi--dashboard .cv-kpi-icon--green { border-color: #cfeade; background: #eaf8f1; color: #168457; }
+.cv-kpi--dashboard .cv-kpi-icon--amber { border-color: #f0ddba; background: #fff4df; color: #b36a09; }
+.cv-kpi--dashboard .cv-kpi-icon--red { border-color: #f2d1cf; background: #fff0ef; color: #bd3439; }
+.cv-kpi--dashboard .cv-kpi-icon--purple { border-color: #e2d9f5; background: #f3effb; color: #7851bd; }
+.cv-kpi-dashboard-copy { display: grid; gap: 3px; min-width: 0; }
+.cv-kpi-dashboard-label { overflow: hidden; color: #61748e; font-size: 12px; font-weight: 720; text-overflow: ellipsis; white-space: nowrap; }
+.cv-kpi--dashboard .cv-kpi-dashboard-copy strong { color: var(--navy-950); font-size: 29px; line-height: 1.03; letter-spacing: -.04em; }
+.cv-home-attention-table-wrap { margin-top: 16px; overflow-x: auto; border: 1px solid #e1e9f3; border-radius: 13px; background: #fff; }
+.cv-home-attention-table { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; }
+.cv-home-attention-table th { padding: 11px 13px; border-bottom: 1px solid #dfe8f3; background: #f3f7fc; color: #6b7e98; font-size: 9px; font-weight: 820; letter-spacing: .085em; text-align: left; text-transform: uppercase; white-space: nowrap; }
+.cv-home-attention-table th:first-child { border-top-left-radius: 12px; }
+.cv-home-attention-table th:last-child { border-top-right-radius: 12px; }
+.cv-home-attention-table td { padding: 12px 13px; border-bottom: 1px solid #e9eef5; color: #38516f; font-size: 11px; line-height: 1.45; vertical-align: middle; }
+.cv-home-attention-table tr:last-child td { border-bottom: 0; }
+.cv-home-attention-table tbody tr:hover td { background: #f8faff; }
+.cv-home-attention-table td:first-child { min-width: 145px; }
+.cv-home-attention-table td:first-child strong,
+.cv-home-attention-table td:first-child small { display: block; }
+.cv-home-attention-table td:first-child strong { color: #234876; font-size: 11px; }
+.cv-home-attention-table td:first-child strong a { color: #2869e8; text-decoration: none; }
+.cv-home-attention-table td:first-child strong a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.cv-home-attention-table td:first-child small { max-width: 220px; margin-top: 3px; overflow: hidden; color: #8492a7; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.cv-home-risk-issue { min-width: 230px; color: #526984 !important; }
+.cv-home-severity-chip { display: inline-flex; align-items: center; min-height: 23px; padding: 4px 9px; border: 1px solid transparent; border-radius: 999px; font-size: 9px; font-weight: 820; line-height: 1.2; white-space: nowrap; }
+.cv-home-severity-chip.critical,
+.cv-home-severity-chip.high { border-color: #f7d6d2; background: #fff0ef; color: #bd3439; }
+.cv-home-severity-chip.medium { border-color: #f2e1bd; background: #fff6e4; color: #a7680b; }
+.cv-home-severity-chip.low { border-color: #cfebdc; background: #eaf8f1; color: #168457; }
+.cv-home-severity-chip.needs_verification { border-color: #dce5ef; background: #f1f5f9; color: #5c6f86; }
+.cv-home-review-action,
+.cv-home-report-action { display: inline-flex; align-items: center; gap: 5px; color: #2869e8; font-size: 10px; font-weight: 780; text-decoration: none; white-space: nowrap; }
+.cv-home-review-action:hover,
+.cv-home-report-action:hover { color: #174fb8; text-decoration: underline; text-underline-offset: 2px; }
+.cv-home-recent-table-wrap { margin-top: 15px; overflow-x: auto; border: 1px solid #e1e9f3; border-radius: 13px; background: #fff; }
+.cv-home-recent-table { min-width: 760px; border-collapse: separate; border-spacing: 0; }
+.cv-home-recent-table th { border-right: 0; border-bottom-color: #dfe8f3; background: #f3f7fc; color: #6b7e98; font-size: 9px; letter-spacing: .085em; }
+.cv-home-recent-table th:first-child { border-top-left-radius: 12px; }
+.cv-home-recent-table th:last-child { border-top-right-radius: 12px; }
+.cv-home-recent-table td { padding: 13px 13px; border-right: 0; border-bottom-color: #e9eef5; }
+.cv-home-recent-table td:first-child { min-width: 150px; }
+.cv-home-recent-table td:nth-child(2) { min-width: 150px; }
+.cv-home-recent-table td:nth-child(2) strong,
+.cv-home-recent-table td:nth-child(2) small { display: block; }
+.cv-home-recent-table td:first-child strong,
+.cv-home-recent-table td:nth-child(2) strong { color: #2c4566; font-size: 11px; }
+.cv-home-recent-table td:nth-child(2) small { margin-top: 3px; color: #8492a7; font-size: 9px; }
+.cv-home-health-chip { display: inline-flex; align-items: baseline; gap: 3px; padding: 4px 8px; border-radius: 999px; background: #f1f5f9; color: #5b6d84; font-size: 10px; font-weight: 800; white-space: nowrap; }
+.cv-home-health-chip small { color: inherit; font-size: 8px; font-weight: 700; opacity: .76; }
+.cv-home-health-chip.is-green { background: #eaf8f1; color: #168457; }
+.cv-home-health-chip.is-amber { background: #fff6e4; color: #a7680b; }
+.cv-home-health-chip.is-red { background: #fff0ef; color: #bd3439; }
+.cv-home-health-chip.is-gray { background: #f1f5f9; color: #65758a; }
+@media (max-width: 560px) {
+  .cv-home-dashboard-kpi .cv-kpi--dashboard { min-height: 118px; }
+  .cv-kpi--dashboard .cv-kpi-footnote--status { padding-left: 57px; }
+}
