@@ -12,7 +12,7 @@
       hint: "Find issues and context",
       summary: "Start with a real or sample BOM, then inspect part documents and find the saved designs affected by a component.",
       sections: [0, 4],
-      visual: '<div class="fv-window"><div class="fv-window-head"><b>BOM REVIEW</b><span>ILLUSTRATIVE SAMPLE</span></div><div class="fv-table"><div class="fv-row fv-row-head"><span>ROW</span><span>IDENTITY</span><span>REVIEW</span></div><div class="fv-row"><strong>U3</strong><span>Exact MPN</span><em>Matched</em></div><div class="fv-row"><strong>R14</strong><span>Supplier data</span><em class="fv-warn">Check</em></div><div class="fv-row"><strong>C02</strong><span>Lifecycle</span><em class="fv-neutral">Unknown</em></div></div><div class="fv-window-foot"><span>Evidence stays linked to the BOM row</span></div></div>'
+      visual: '<div class="fv-window"><div class="fv-window-head"><b>BOM REVIEW</b><span>WORKFLOW PREVIEW</span></div><div class="fv-table"><div class="fv-row fv-row-head"><span>ROW</span><span>IDENTITY</span><span>REVIEW</span></div><div class="fv-row"><strong>U3</strong><span>Exact MPN</span><em>Matched</em></div><div class="fv-row"><strong>R14</strong><span>Supplier data</span><em class="fv-warn">Check</em></div><div class="fv-row"><strong>C02</strong><span>Lifecycle</span><em class="fv-neutral">Unknown</em></div></div><div class="fv-window-foot"><span>Evidence stays linked to the BOM row</span></div></div>'
     },
     {
       key: "decide",
@@ -143,7 +143,7 @@
     art.setAttribute("aria-hidden", "true");
     const visual = make("div", "features-journey-visual");
     visual.innerHTML = group.visual;
-    const caption = make("p", "features-journey-caption", "Illustrative workflow · not a live product screen");
+    const caption = make("p", "features-journey-caption", "Workflow preview · not a live product screen");
     art.append(visual, caption);
     detail.append(art, panels);
     panels.setAttribute("aria-live", "polite");

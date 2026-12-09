@@ -404,7 +404,6 @@
 .ds-hero-actions .seo-button:not(.seo-button-primary){border-color:rgba(220,233,255,.35);background:rgba(255,255,255,.06);color:#f1f6ff}
 .ds-evidence-visual{position:relative;max-width:600px;justify-self:end;width:100%;padding:23px;border:1px solid rgba(216,232,255,.2);border-radius:14px;background:linear-gradient(145deg,rgba(255,255,255,.12),rgba(255,255,255,.055));box-shadow:0 28px 60px rgba(0,0,0,.2);backdrop-filter:blur(10px)}
 .ds-visual-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:17px;border-bottom:1px solid rgba(224,235,250,.18);color:#d7e4f7;font-size:10px;font-weight:850;letter-spacing:.14em}
-.ds-illustrative{padding:5px 8px;border:1px solid rgba(200,218,245,.24);border-radius:5px;color:#aebfda;font-size:8px;letter-spacing:.1em}
 .ds-part-identity{display:grid;grid-template-columns:1fr auto;gap:6px 14px;padding:20px 0 17px}
 .ds-part-identity>span{grid-column:1/-1;color:#8fb4fa;font-size:9px;font-weight:850;letter-spacing:.12em}
 .ds-part-identity strong{color:#fff;font-size:16px;line-height:1.4}

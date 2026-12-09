@@ -46,7 +46,7 @@
 .features-explorer-panel p+p{margin-top:12px}
 .features-explorer-panel a{font-weight:800}
 
-/* Small illustrative diagrams: clearly labeled as concepts rather than product screenshots. */
+/* Concept diagrams: clearly labeled as concepts rather than product screenshots. */
 .fv-window,.fv-decision,.fv-monitor,.fv-workflow,.fv-review,.fv-evidence,.fv-compare,.fv-cost{
   width:min(100%,440px);padding:16px;border:1px solid rgba(31,55,91,.14);border-radius:15px;background:rgba(255,255,255,.96);box-shadow:0 16px 38px rgba(26,43,70,.12);color:#344964
 }
