@@ -385,3 +385,8 @@
   .bom-guide-callout{padding:22px 18px}
 }
 @media(prefers-reduced-motion:reduce){.bom-guide-toc a{scroll-behavior:auto}}
+
+/* v2: Keep the guide's visible question numbers from being announced twice. */
+.bom-guide-questions .seo-list{list-style:none!important;padding-left:0!important}
+.bom-guide-questions .seo-list li{list-style:none!important}
+.bom-guide-questions .seo-list li::marker{content:""}
