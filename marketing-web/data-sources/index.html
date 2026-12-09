@@ -10,35 +10,139 @@
   <meta property="og:title" content="Trust, Data Sources and Coverage | Cadivor">
   <meta property="og:description" content="Supplier coverage, refresh behavior, known limits, and the meaning behind Cadivor scores.">
   <meta property="og:url" content="https://www.cadivor.com/data-sources/">
-  <meta name="twitter:card" content="summary"><link rel="stylesheet" href="/seo-v2.css?v=20261209-visual-refresh">
+  <meta name="twitter:card" content="summary"><link rel="stylesheet" href="/seo-v2.css?v=20261209-data-sources">
 </head>
-<body>
+<body class="data-sources-page">
   <a class="seo-skip" href="#main">Skip to content</a>
   <header class="seo-header"><div class="seo-header-inner">
     <a class="seo-brand" href="/" aria-label="Cadivor home"><span class="seo-brand-mark" aria-hidden="true">C</span>Cadivor</a>
     <nav class="seo-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/features/">Features</a><a href="/product/">Product</a><a href="/solutions/">Solutions</a><a href="/pricing/">Pricing</a><a href="/resources/">Resources</a><a href="/data-sources/">Data coverage</a><a href="/security/">Security</a></nav>
     <div class="seo-header-actions"><a class="seo-button seo-button-secondary" href="https://app.cadivor.com/?auth=login">Sign in</a><a class="seo-button seo-button-primary" href="https://app.cadivor.com/?auth=signup&amp;intent=trial&amp;source=data-sources">Start free trial</a><a class="seo-button seo-button-secondary" href="/contact/?intent=demo">Book a demo</a></div>
   </div></header>
-  <main id="main" class="seo-main">
-    <section class="seo-hero"><span class="seo-eyebrow">DATA SOURCES &amp; COVERAGE</span><h1>Know what the evidence covers.</h1><p class="seo-lede">Cadivor combines exact-part supplier responses with engineering review tools. Coverage depends on the part, supplier, credentials, and fields each source returns.</p></section>
-    <section class="seo-section"><h2>Supplier sources</h2><p>Product code supports live API connections to DigiKey, Mouser, Newark, and Nexar Supply (Octopart). A source is queried only when the deployment has the required credentials and the workflow supports that source. A name in this list does not mean every source is connected or returns a match for every component.</p><div class="seo-grid seo-grid-two">
-      <article class="seo-card"><span class="seo-kicker">DISTRIBUTOR CATALOGS</span><h3>DigiKey, Mouser, and Newark</h3><p>Depending on the source response, Cadivor may show an exact manufacturer part match, stock, price, lead time, lifecycle label, datasheet, or product page. Missing fields remain unknown; they are not filled with estimates.</p></article>
-      <article class="seo-card"><span class="seo-kicker">AGGREGATED DISCOVERY</span><h3>Nexar Supply / Octopart</h3><p>Where configured, Nexar can provide catalog and distributor offers for a part. Discovery results and listings are kept distinct from verified engineering compatibility.</p></article>
-    </div><p class="seo-note">Nexar Supply aggregates catalog and seller offer data; a Nexar listing alone does not establish that an individual seller is authorized under your procurement policy. Coverage varies by manufacturer, region, package, orderable SKU, and supplier catalog. Supplier values can change after a query. Catalog or API stock snapshots are not authenticated checkout inventory, a stock reservation, or a purchasing quote.</p></section>
-    <section class="seo-section"><h2>Refresh behavior</h2><div class="seo-grid seo-grid-two">
-      <article class="seo-card"><span class="seo-kicker">ANALYSIS</span><h3>On demand</h3><p>A new analysis queries the configured sources used by that workflow. Previously saved evidence stays attached to its report so reviewers can see what supported the earlier decision.</p></article>
-      <article class="seo-card"><span class="seo-kicker">OPTIONAL MONITORING</span><h3>Opt-in scheduled checks</h3><p>Scheduled monitoring is configured on a six-hour cadence for selected, opted-in workspaces and parts. Whether a check makes supplier calls depends on deployment readiness and configured source credentials. Cadivor does not continuously refresh every catalog or every field.</p></article>
-    </div><p class="seo-note">The Monitoring and Settings pages show operational readiness. A scheduled cadence does not guarantee that a supplier has new data or that every check produces an alert.</p></section>
-    <section class="seo-section"><h2>What Cadivor scores mean</h2><div class="seo-grid seo-grid-two">
-      <article class="seo-card"><span class="seo-kicker">BOM HEALTH · 0–100</span><h3>A summary of component risk</h3><p>When every component has verified supplier evidence and complete stock data, the BOM Health score is <strong>100 minus the average component risk score</strong>, rounded to the nearest whole number. Higher means lower modeled supply risk. Cadivor withholds the numeric score when any row lacks required verification or risk-score data.</p></article>
-      <article class="seo-card"><span class="seo-kicker">ALTERNATE COMPARISON CONFIDENCE · 0–100</span><h3>Completeness of engineering evidence</h3><p>This separate score is based on compared attributes, required family fields, and documented differences. Required-field coverage has more influence than optional fields; missing required pinout evidence caps the score. Catalog listing agreement does not count as an engineering match. A score is a review aid, not an approval or probability of field success.</p></article>
-    </div><p class="seo-note">Scores are workflow-specific. They should not be compared across different BOMs or treated as a substitute for datasheet review, electrical and mechanical validation, or qualified engineering approval.</p></section>
-    <section class="seo-section"><h2>Known limits</h2><ul><li>Supplier coverage is incomplete and differs between components and regions.</li><li>Stock, price, lead time, and lifecycle fields may be absent, stale, or inconsistent between sources.</li><li>RoHS, REACH, PFAS, product change notices, last-time-buy dates, and end-of-life dates are not universally available from connected sources. Cadivor shows these only when a component-specific source record is attached; missing data stays unknown.</li><li>Exact manufacturer and part-number identity must be checked; a search result alone does not establish interchangeability.</li><li>Cadivor does not replace manufacturer notices, distributor confirmation, design validation, or purchasing review.</li><li>Illustrative website samples use example quantities and workflow outcomes; they are not customer reports or evidence of live coverage.</li></ul></section>
-    <section class="seo-section"><h2>Customer proof</h2><p>Cadivor is preparing customer proof with design partners. We will publish a testimonial, case study, or customer logo only after written approval. No real anonymized customer report is currently published; the reports shown on this site are labeled illustrative.</p><div class="seo-grid"><article class="seo-card"><span class="seo-kicker">PENDING PARTNER APPROVAL</span><h3>Testimonial slot</h3><p>Reserved for an approved, attributable design-partner quote.</p></article><article class="seo-card"><span class="seo-kicker">PENDING PARTNER APPROVAL</span><h3>Case study slot</h3><p>Reserved for an anonymized report with customer review and evidence checks.</p></article><article class="seo-card"><span class="seo-kicker">PENDING WRITTEN APPROVAL</span><h3>Customer logo slot</h3><p>Reserved for a partner-approved customer mark.</p></article></div></section>
-    <section class="seo-section"><h2>Trust and review practice</h2><div class="seo-grid seo-grid-two">
-      <article class="seo-card"><span class="seo-kicker">TRACEABLE EVIDENCE</span><h3>Keep the source attached to the claim</h3><p>When supplier evidence is available, review the exact part identity, source, returned field, and retrieval time shown with the report. Supplier values can change after a saved snapshot.</p></article>
-      <article class="seo-card"><span class="seo-kicker">ENGINEERING REVIEW</span><h3>Unknown stays unknown</h3><p>Missing or unverified evidence is not treated as a clean result. Before approving a design or purchase, confirm requirements against the manufacturer’s current datasheet and your authorized distributor or procurement process.</p></article>
-    </div><p class="seo-note">Cadivor records decision rationale and comparison evidence to support team review. A saved approval documents a human decision; it does not certify fit, compliance, availability, or future supply.</p></section>
+  <main id="main" class="seo-main ds-main">
+    <section class="seo-hero ds-hero">
+      <div class="ds-hero-copy">
+        <span class="seo-eyebrow">DATA SOURCES &amp; COVERAGE</span>
+        <h1>See what the evidence covers.</h1>
+        <p class="seo-lede">Cadivor connects supplier responses to the exact part and saved BOM they support. Coverage depends on the part, supplier, credentials, and fields each source returns.</p>
+        <div class="ds-hero-actions">
+          <a class="seo-button seo-button-primary" href="#ds-sources">Explore data sources</a>
+          <a class="seo-button" href="#ds-scoring">How scores work</a>
+        </div>
+      </div>
+      <aside class="ds-evidence-visual" aria-label="Illustration of supplier evidence attached to a part review">
+        <div class="ds-visual-top"><span>SUPPLIER EVIDENCE</span><span class="ds-illustrative">ILLUSTRATIVE</span></div>
+        <div class="ds-part-identity"><span>PART IDENTITY</span><strong>Exact manufacturer part number</strong><b>Match required</b></div>
+        <div class="ds-evidence-fields">
+          <div><span>Stock</span><strong>May be returned</strong><i class="ds-field-check">●</i></div>
+          <div><span>Lead time</span><strong>Source-dependent</strong><i class="ds-field-pending">•</i></div>
+          <div><span>Lifecycle</span><strong>Unknown if absent</strong><i class="ds-field-unknown">?</i></div>
+        </div>
+        <div class="ds-snapshot-link"><span>Source + retrieval time</span><b>Saved with the report <span aria-hidden="true">↗</span></b></div>
+        <p class="ds-visual-caption">Conceptual example only. Returned fields vary by source and part.</p>
+      </aside>
+    </section>
+
+    <section class="seo-section ds-section ds-source-section" id="ds-sources">
+      <header class="ds-section-heading">
+        <span class="ds-section-index">01 / SOURCES</span>
+        <div><h2>Supplier evidence, with its limits visible.</h2><p>Product code supports live API connections to DigiKey, Mouser, Newark, and Nexar Supply (Octopart). A source is queried only when the deployment has the required credentials and the workflow supports that source. A name in this list does not mean every source is connected or returns a match for every component.</p></div>
+      </header>
+      <div class="ds-source-grid">
+        <article class="ds-source-card ds-source-card--distributor">
+          <div class="ds-source-card-top"><span class="ds-source-mark" aria-hidden="true">D</span><span class="ds-source-label">DISTRIBUTOR CATALOGS</span><span class="ds-source-arrow" aria-hidden="true">↗</span></div>
+          <h3>DigiKey, Mouser, and Newark</h3>
+          <p>Depending on the source response, Cadivor may show an exact manufacturer part match, stock, price, lead time, lifecycle label, datasheet, or product page. Missing fields remain unknown; they are not filled with estimates.</p>
+          <div class="ds-data-tags" aria-label="Possible returned fields"><span>Part match</span><span>Stock</span><span>Price</span><span>Lead time</span><span>Lifecycle</span><span>Datasheet</span></div>
+        </article>
+        <article class="ds-source-card ds-source-card--aggregate">
+          <div class="ds-source-card-top"><span class="ds-source-mark" aria-hidden="true">N</span><span class="ds-source-label">AGGREGATED DISCOVERY</span><span class="ds-source-arrow" aria-hidden="true">↗</span></div>
+          <h3>Nexar Supply / Octopart</h3>
+          <p>Where configured, Nexar can provide catalog and distributor offers for a part. Discovery results and listings are kept distinct from verified engineering compatibility.</p>
+          <div class="ds-source-status"><span aria-hidden="true">i</span> A catalog lead is not a verified substitute.</div>
+        </article>
+      </div>
+      <aside class="ds-caution"><span class="ds-caution-icon" aria-hidden="true">!</span><p>Nexar Supply aggregates catalog and seller offer data; a Nexar listing alone does not establish that an individual seller is authorized under your procurement policy. Coverage varies by manufacturer, region, package, orderable SKU, and supplier catalog. Supplier values can change after a query. Catalog or API stock snapshots are not authenticated checkout inventory, a stock reservation, or a purchasing quote.</p></aside>
+    </section>
+
+    <section class="seo-section ds-section ds-refresh-section" id="ds-refresh">
+      <header class="ds-section-heading">
+        <span class="ds-section-index">02 / REFRESH</span>
+        <div><h2>Evidence updates when the workflow asks for it.</h2><p>Saved records preserve the evidence behind earlier reviews. New supplier checks follow the configured sources and monitoring settings.</p></div>
+      </header>
+      <div class="ds-refresh-flow">
+        <article class="ds-refresh-step">
+          <span class="ds-step-number">01</span><span class="ds-step-label">ANALYSIS</span>
+          <h3>Run on demand</h3>
+          <p>A new analysis queries the configured sources used by that workflow.</p>
+        </article>
+        <div class="ds-step-connector" aria-hidden="true"></div>
+        <article class="ds-refresh-step ds-refresh-step--saved">
+          <span class="ds-step-number">02</span><span class="ds-step-label">SAVED REPORT</span>
+          <h3>Keep the evidence attached</h3>
+          <p>Previously saved evidence stays attached to its report so reviewers can see what supported the earlier decision.</p>
+        </article>
+        <div class="ds-step-connector" aria-hidden="true"></div>
+        <article class="ds-refresh-step ds-refresh-step--monitor">
+          <span class="ds-step-number">03</span><span class="ds-step-label">OPTIONAL MONITORING</span>
+          <h3>Opt in to scheduled checks</h3>
+          <p>Scheduled monitoring is configured on a six-hour cadence for selected, opted-in workspaces and parts. Whether a check makes supplier calls depends on deployment readiness and configured source credentials. Cadivor does not continuously refresh every catalog or every field.</p>
+        </article>
+      </div>
+      <p class="ds-refresh-note"><strong>Operational readiness:</strong> The Monitoring and Settings pages show operational readiness. A scheduled cadence does not guarantee that a supplier has new data or that every check produces an alert.</p>
+    </section>
+
+    <section class="seo-section ds-section ds-scoring-section" id="ds-scoring">
+      <header class="ds-section-heading">
+        <span class="ds-section-index">03 / SCORES</span>
+        <div><h2>Two scores answer two different questions.</h2><p>Both are review aids. Neither replaces component qualification or engineering approval.</p></div>
+      </header>
+      <div class="ds-score-grid">
+        <article class="ds-score-card ds-score-card--health">
+          <div class="ds-score-card-head"><span class="ds-score-icon" aria-hidden="true">H</span><span class="ds-score-range">BOM HEALTH <b>0–100</b></span></div>
+          <h3>How much modeled supply risk is in this BOM?</h3>
+          <div class="ds-formula"><span>100</span><i aria-hidden="true">−</i><span>average component risk</span><small>rounded to nearest whole number</small></div>
+          <p>When every component has verified supplier evidence and complete stock data, the BOM Health score is <strong>100 minus the average component risk score</strong>, rounded to the nearest whole number. Higher means lower modeled supply risk.</p>
+          <div class="ds-score-gate"><b>Score availability</b><span>Cadivor withholds the numeric score when any row lacks required verification or risk-score data.</span></div>
+        </article>
+        <article class="ds-score-card ds-score-card--confidence">
+          <div class="ds-score-card-head"><span class="ds-score-icon" aria-hidden="true">E</span><span class="ds-score-range">ALTERNATE COMPARISON CONFIDENCE <b>0–100</b></span></div>
+          <h3>How complete is the engineering evidence?</h3>
+          <div class="ds-factors-label">Evidence inputs</div>
+          <div class="ds-evidence-factors"><span>Compared attributes</span><span>Required family fields</span><span>Documented differences</span></div>
+          <p>This separate score is based on compared attributes, required family fields, and documented differences. Required-field coverage has more influence than optional fields; missing required pinout evidence caps the score.</p>
+          <div class="ds-score-gate"><b>Not a compatibility verdict</b><span>Catalog listing agreement does not count as an engineering match. A score is a review aid, not an approval or probability of field success.</span></div>
+        </article>
+      </div>
+      <p class="ds-score-note">Scores are workflow-specific. They should not be compared across different BOMs or treated as a substitute for datasheet review, electrical and mechanical validation, or qualified engineering approval.</p>
+    </section>
+
+    <section class="seo-section ds-section ds-review-section" id="ds-review">
+      <div class="ds-limits">
+        <span class="ds-section-index">04 / KNOWN LIMITS</span>
+        <h2>Missing data stays visible.</h2>
+        <ul>
+          <li>Supplier coverage is incomplete and differs between components and regions.</li>
+          <li>Stock, price, lead time, and lifecycle fields may be absent, stale, or inconsistent between sources.</li>
+          <li>RoHS, REACH, PFAS, product change notices, last-time-buy dates, and end-of-life dates are not universally available from connected sources. Cadivor shows these only when a component-specific source record is attached; missing data stays unknown.</li>
+          <li>Exact manufacturer and part-number identity must be checked; a search result alone does not establish interchangeability.</li>
+          <li>Cadivor does not replace manufacturer notices, distributor confirmation, design validation, or purchasing review.</li>
+          <li>Illustrative website samples use example quantities and workflow outcomes; they are not customer reports or evidence of live coverage.</li>
+        </ul>
+      </div>
+      <aside class="ds-practice">
+        <span class="ds-practice-kicker">TRACEABLE ENGINEERING REVIEW</span>
+        <h2>Keep the source attached to the decision.</h2>
+        <div class="ds-practice-item"><span>01</span><p>When supplier evidence is available, review the exact part identity, source, returned field, and retrieval time shown with the report. Supplier values can change after a saved snapshot.</p></div>
+        <div class="ds-practice-item"><span>02</span><p>Missing or unverified evidence is not treated as a clean result. Before approving a design or purchase, confirm requirements against the manufacturer’s current datasheet and your authorized distributor or procurement process.</p></div>
+        <p class="ds-practice-note">Cadivor records decision rationale and comparison evidence to support team review. A saved approval documents a human decision; it does not certify fit, compliance, availability, or future supply.</p>
+      </aside>
+    </section>
+
+    <section class="ds-proof-strip" aria-labelledby="ds-proof-title">
+      <div><span class="ds-section-index">TRANSPARENT BY DESIGN</span><h2 id="ds-proof-title">Customer proof is published only when it is approved.</h2><p>Cadivor is preparing customer proof with design partners. We will publish a testimonial, case study, or customer logo only after written approval. No real anonymized customer report is currently published; the reports shown on this site are labeled illustrative.</p></div>
+      <div class="ds-proof-points"><span><b>Quotes</b> attributable and approved</span><span><b>Case studies</b> reviewed before publishing</span><span><b>Customer marks</b> used with written approval</span></div>
+    </section>
   </main>
   <footer class="seo-footer"><div class="seo-footer-inner"><div><a class="seo-brand" href="/" aria-label="Cadivor home"><span class="seo-brand-mark" aria-hidden="true">C</span>Cadivor</a><p>Engineering decision support for BOM risk, supplier evidence, and accountable release decisions.</p><p class="seo-disclaimer">Cadivor supports engineering review and does not replace component qualification or professional engineering judgment.</p></div><nav class="seo-footer-links" aria-label="Footer navigation"><a href="/features/">Features</a><a href="/product/">Product</a><a href="/pricing/">Pricing</a><a href="/resources/">Resources</a><a href="/data-sources/">Data coverage</a><a href="/security/">Security</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a></nav></div></footer>
 </body></html>
