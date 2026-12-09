@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { Icon } from "@/components/Icons";
 import { KpiCard } from "@/components/KpiCard";
 import { LoadingCard } from "@/components/GapBanner";
 import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
@@ -42,6 +43,20 @@ function reportHref(analysisId: string) {
   return `/reports/${encodeURIComponent(analysisId)}`;
 }
 
+function formatTimestamp(value: unknown, timeZone: string) {
+  if (value == null || value === "") return "Not refreshed";
+  const date = new Date(String(value));
+  if (!Number.isFinite(date.getTime())) return "Not refreshed";
+  return new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone }).format(date);
+}
+
+function formatActivityTimestamp(value: unknown, timeZone: string) {
+  if (value == null || value === "") return "";
+  const date = new Date(String(value));
+  if (!Number.isFinite(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone }).format(date);
+}
+
 export default function HomePage() {
   const session = useRequireSession();
   const [data, setData] = useState<HomePayload | null>(null);
@@ -50,8 +65,13 @@ export default function HomePage() {
   const [busy, setBusy] = useState(true);
   const [monitoringBusy, setMonitoringBusy] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [timeZone, setTimeZone] = useState("UTC");
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const accessToken = session?.access_token;
+
+  useEffect(() => {
+    setTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  }, []);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -108,6 +128,45 @@ export default function HomePage() {
   const monitoringHref = analysisId
     ? `/monitoring?analysis_id=${encodeURIComponent(analysisId)}`
     : "/monitoring";
+  const lastRefreshAt = String((monitoring?.freshness as Record<string, unknown> | undefined)?.last_refresh_at || "");
+  const analysisById = new Map(recentAnalyses.map((analysis) => [String(analysis.id || analysis.analysis_id || ""), analysis]));
+  const activityItems: Array<{ key: string; title: string; detail: string; href: string; timestamp: string }> = [];
+  if (Number.isFinite(Date.parse(lastRefreshAt))) {
+    activityItems.push({
+      key: "supplier-refresh",
+      title: "Supplier data refreshed",
+      detail: latestAnalysis ? userFacingLabel(latestAnalysis.bom_name || latestAnalysis.project_name || latestAnalysis.filename, "Saved analysis") : "Workspace supplier check",
+      href: monitoringHref,
+      timestamp: lastRefreshAt,
+    });
+  }
+  for (const analysis of recentAnalyses) {
+    const timestamp = String(analysis.created_at || "");
+    const id = String(analysis.id || analysis.analysis_id || "");
+    if (!id || !Number.isFinite(Date.parse(timestamp))) continue;
+    activityItems.push({
+      key: "analysis-" + id,
+      title: "BOM review saved",
+      detail: [userFacingLabel(analysis.project_name, ""), userFacingLabel(analysis.bom_name || analysis.filename, "Saved BOM")].filter(Boolean).join(" · "),
+      href: reportHref(id),
+      timestamp,
+    });
+  }
+  for (const [index, item] of priorityRisks.entries()) {
+    const id = String(item.analysis_id || "");
+    const analysis = analysisById.get(id);
+    const timestamp = String(analysis?.created_at || "");
+    const mpn = String(item.mpn || "Component");
+    if (!id || !Number.isFinite(Date.parse(timestamp))) continue;
+    activityItems.push({
+      key: "finding-" + id + "-" + mpn + "-" + index,
+      title: "Finding in " + mpn,
+      detail: item.why ? cleanUserText(item.why) : userFacingLabel(item.bom_name, "Saved BOM finding"),
+      href: reportHref(id),
+      timestamp,
+    });
+  }
+  activityItems.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 
   return (
     <Shell session={session}>
@@ -188,7 +247,7 @@ export default function HomePage() {
               <p className="cv-card-subtitle">{schedulerReady ? "Scheduled checks run for opted-in workspaces." : "Review supplier checks and alert delivery preferences for your workspace."}</p>
               <div className="cv-home-monitoring-summary">
                 <div><span>Latest BOM</span><strong>{latestAnalysis ? userFacingLabel(latestAnalysis.bom_name || latestAnalysis.project_name || latestAnalysis.filename, "Saved analysis") : "No analysis yet"}</strong></div>
-                <div><span>Last refresh</span><strong>{String((monitoring?.freshness as Record<string, unknown> | undefined)?.last_refresh_at || "Not refreshed")}</strong></div>
+                <div><span>Last refresh</span><strong><time dateTime={Number.isFinite(Date.parse(lastRefreshAt)) ? lastRefreshAt : undefined}>{formatTimestamp(lastRefreshAt, timeZone)}</time></strong></div>
               </div>
               <div className="cv-home-monitoring-status">
                 <span className={`cv-status-dot ${preferences.supplier_checks ? "is-on" : ""}`} aria-hidden="true" />
@@ -222,7 +281,7 @@ export default function HomePage() {
                             <td><strong>{userFacingLabel(analysis.bom_name || analysis.filename, "Saved BOM")}</strong><small>{analysis.revision ? `rev ${cleanUserText(analysis.revision)}` : ""}</small></td>
                             <td>{String(analysis.total_parts ?? "—")}</td>
                             <td>{score == null || !Number.isFinite(score) ? <span className="cv-home-health-chip is-gray">—</span> : <span className={`cv-home-health-chip is-${healthTone}`}>{score}<small>/100</small></span>}</td>
-                            <td>{id ? <Link className="cv-home-report-action" href={reportHref(id)}>View report <span aria-hidden="true">→</span></Link> : "—"}</td>
+                            <td>{id ? <Link className="cv-home-report-action" href={reportHref(id)}><Icon name="report" className="cv-home-report-icon" aria-hidden="true" />View report <span aria-hidden="true">→</span></Link> : "—"}</td>
                           </tr>
                         );
                       })}
@@ -232,16 +291,27 @@ export default function HomePage() {
               ) : <div className="cv-empty" style={{ border: 0, padding: 0 }}>No saved analyses yet. <Link href="/bom-analyzer">Analyze a BOM</Link> to create the first review.</div>}
             </section>
 
-            <section className="cv-card pad cv-home-workspace-pulse" aria-labelledby="home-pulse-title">
-              <div className="cv-home-section-heading"><div><span className="cv-eyebrow">Workspace pulse</span><h2 id="home-pulse-title">Current review state</h2><p>Counts reflect saved workspace records.</p></div></div>
-              <Link href="/engineering-decisions" className="cv-home-pulse-row"><span className="cv-home-pulse-icon is-blue" aria-hidden="true">✓</span><span><strong>Awaiting approvals</strong><small>Decision records assigned for review</small></span><b>{Number(metrics.awaiting_approvals || 0)}</b></Link>
-              <Link href="/priority-queue" className="cv-home-pulse-row"><span className="cv-home-pulse-icon is-amber" aria-hidden="true">!</span><span><strong>Open blockers</strong><small>High-severity items not yet resolved</small></span><b>{Number(metrics.open_blockers || 0)}</b></Link>
-              <Link href="/reports" className="cv-home-pulse-row"><span className="cv-home-pulse-icon" aria-hidden="true">▤</span><span><strong>Saved analyses</strong><small>Reports available to reopen</small></span><b>{Number(metrics.saved_analyses || 0)}</b></Link>
+                        <section className="cv-card pad cv-home-workspace-activity" aria-labelledby="home-activity-title">
+              <div className="cv-home-section-heading"><div><span className="cv-eyebrow">Recent updates</span><h2 id="home-activity-title">Workspace activity</h2><p>Current review state and recent saved work.</p></div></div>
+              {activityItems.length ? (
+                <ol className="cv-home-activity-list" aria-label="Recent workspace activity">
+                  {activityItems.slice(0, 4).map((item) => (
+                    <li className="cv-home-activity-item" key={item.key}>
+                      <span className="cv-home-activity-dot" aria-hidden="true" />
+                      <Link href={item.href}>
+                        <strong>{item.title}</strong>
+                        <small>{item.detail}</small>
+                        <time dateTime={item.timestamp}>{formatActivityTimestamp(item.timestamp, timeZone)}</time>
+                      </Link>
+                    </li>
+                  ))}
+                </ol>
+              ) : <p className="cv-home-activity-empty">Save a BOM analysis or refresh supplier data to see activity here.</p>}
             </section>
           </div>
 
           <section className="cv-home-get-started" aria-labelledby="home-start-title">
-            <div className="cv-home-get-started-heading"><div><span className="cv-eyebrow">Keep work moving</span><h2 id="home-start-title">Your engineering workflow</h2></div><span className="cv-home-workspace-count">{Number(metrics.saved_analyses || 0)} saved analyses</span></div>
+            <div className="cv-home-get-started-heading"><div><span className="cv-eyebrow">Your next steps</span><h2 id="home-start-title">Get started</h2></div><span className="cv-home-workspace-count">{Number(metrics.saved_analyses || 0)} saved analyses</span></div>
             <div className="cv-home-workflow-steps">
               <Link href="/bom-analyzer" className="cv-home-workflow-step"><span>01</span><div><strong>Analyze a BOM</strong><small>Review supplier, lifecycle, and risk evidence.</small></div><b aria-hidden="true">→</b></Link>
               <Link href={latestAnalysisId ? reportHref(latestAnalysisId) : "/reports"} className="cv-home-workflow-step"><span>02</span><div><strong>Review the evidence</strong><small>Open a saved analysis and follow its findings.</small></div><b aria-hidden="true">→</b></Link>
