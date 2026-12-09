@@ -314,13 +314,15 @@
 .features-journey-body--monitor .features-journey-feature-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 
 /* Connect and plan uses a horizontal integration map with two grouped feature families. */
-.features-journey-body--connect{grid-template-columns:minmax(0,1.45fr) minmax(260px,.75fr)}
+.features-journey-body--connect{grid-template-columns:1fr;grid-template-rows:auto 1fr}
 .features-journey-body--connect .features-journey-content{grid-template-columns:repeat(2,minmax(0,1fr))}
 .features-journey-body--connect .features-journey-feature-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .features-journey-body--connect .features-journey-card:last-child{grid-column:1/-1}
-.features-journey-body--connect .features-journey-art{order:2;min-height:260px}
+.features-journey-body--connect .features-journey-art{order:0;min-height:155px}
+.features-journey-body--connect .features-journey-visual{height:115px;overflow:hidden}
+.features-journey-body--connect .features-journey-visual .fv-workflow{transform:scale(.82)}
 
-@media(max-width:1120px){
+@media(max-width:1380px){
   .features-page-main .features-journey-section{grid-column:1/-1}
   .features-journey-body--analyze{grid-template-columns:minmax(220px,.65fr) minmax(0,1.35fr)}
 }
@@ -329,6 +331,8 @@
   .features-page-main .features-journey-section{grid-column:1;padding:21px!important;border-radius:18px!important}
   .features-journey-body,.features-journey-body--analyze,.features-journey-body--decide,.features-journey-body--monitor,.features-journey-body--connect{grid-template-columns:1fr;grid-template-rows:auto auto}
   .features-journey-body--connect .features-journey-art{order:0;min-height:190px}
+  .features-journey-body--connect .features-journey-visual{height:auto;overflow:visible}
+  .features-journey-body--connect .features-journey-visual .fv-workflow{transform:none}
   .features-journey-art{min-height:190px}
 }
 @media(max-width:540px){
