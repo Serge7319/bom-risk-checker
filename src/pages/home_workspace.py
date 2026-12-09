@@ -309,7 +309,7 @@ def render_returning_home(
         for index, (label, value, detail, icon) in enumerate(metrics):
             with metric_cols[index]:
                 st.markdown(
-                    f"""<section class="cv-home-v3-metric" aria-label="{html.escape(label)}">
+                    f"""<section class="cv-home-v3-metric cv-home-v3-metric--{icon}" aria-label="{html.escape(label)}">
                       <span class="cv-home-v3-metric-icon cv-home-v3-icon--{icon}" aria-hidden="true"></span>
                       <p>{html.escape(label)}</p>
                       <strong>{html.escape(value)}</strong>
