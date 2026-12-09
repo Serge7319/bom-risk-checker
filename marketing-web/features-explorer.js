@@ -63,7 +63,7 @@
 
   const header = make("header", "features-journey-header");
   const eyebrow = make("span", "seo-eyebrow", "FEATURES BY WORKFLOW");
-  const heading = make("h2", "", "From a BOM finding to a decision your team can follow");
+  const heading = make("h2", "", "Explore Cadivor by workflow");
   heading.id = "features-journey-heading";
   const intro = make("p", "", "Choose a workflow stage, then select a capability to see how it fits into your team's review.");
   header.append(eyebrow, heading, intro);
@@ -176,8 +176,7 @@
     const item = make("li", "features-journey-step-item");
     const button = make("button", "features-journey-step-button");
     button.type = "button";
-    button.setAttribute("aria-pressed", index === 0 ? "true" : "false");
-    button.setAttribute("aria-current", index === 0 ? "step" : "false");
+        button.setAttribute("aria-current", index === 0 ? "step" : "false");
     button.setAttribute("aria-controls", "features-journey-menu-" + index);
 
     const number = make("span", "features-journey-step-number", String(index + 1).padStart(2, "0"));
@@ -224,8 +223,7 @@
     journey.className = "features-journey-section features-journey--" + group.key;
     stepButtons.forEach((button, buttonIndex) => {
       const selected = buttonIndex === index;
-      button.setAttribute("aria-pressed", selected ? "true" : "false");
-      button.setAttribute("aria-current", selected ? "step" : "false");
+            button.setAttribute("aria-current", selected ? "step" : "false");
     });
     menusByGroup.forEach((menu, menuIndex) => { menu.hidden = menuIndex !== index; });
     visual.innerHTML = group.visual;
