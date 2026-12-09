@@ -58,62 +58,132 @@
     return element;
   };
 
-  const journey = make("div", "features-journey-grid");
+  const journey = make("div", "features-journey-list");
+  journey.setAttribute("role", "region");
   journey.setAttribute("aria-label", "Cadivor features by workflow");
+  const anchorGroups = new Map();
+  const anchorTabs = new Map();
+  const stageModels = [];
+  let featureCounter = 0;
 
   groups.forEach((group, index) => {
     const stage = make("section", `seo-section features-journey-section features-journey--${group.key}`);
     stage.id = `workflow-${group.key}`;
     stage.setAttribute("aria-labelledby", `${stage.id}-heading`);
 
-    const header = make("header", "features-journey-header");
-    const eyebrow = make("span", "seo-eyebrow", `${String(index + 1).padStart(2, "0")} · ${group.label.toUpperCase()}`);
+    const layout = make("div", "features-journey-layout");
+    const intro = make("div", "features-journey-intro");
+    const introEyebrow = make("p", "features-journey-intro-eyebrow", `WORKFLOW ${String(index + 1).padStart(2, "0")} / 04`);
+    const number = make("span", "features-journey-stage-number", String(index + 1).padStart(2, "0"));
     const heading = make("h2", "", group.label);
     heading.id = `${stage.id}-heading`;
-    const summary = make("p", "", group.summary);
-    header.append(eyebrow, heading, summary);
+    const hint = make("p", "features-journey-stage-hint", group.hint);
+    const summary = make("p", "features-journey-summary", group.summary);
+    intro.append(introEyebrow, number, heading, hint, summary);
 
-    const body = make("div", `features-journey-body features-journey-body--${group.key}`);
+    const menuColumn = make("div", "features-journey-menu-column");
+    menuColumn.append(make("p", "features-journey-column-label", "FEATURES IN THIS WORKFLOW"));
+    const menusByFamily = make("div", "features-journey-families");
+    const panels = make("div", "features-journey-panels");
+    const tabs = [];
+    const groupNotes = [];
+    const stageModel = { stage, tabs, panels: [] };
+
+    group.sections.forEach(familyIndex => {
+      const family = families[familyIndex];
+      const familyBlock = make("section", "features-journey-family");
+      const familyHeading = make("h3", "features-journey-family-heading", family.heading);
+      if (family.id) {
+        familyHeading.id = family.id;
+        anchorGroups.set(family.id, stage);
+      } else {
+        familyHeading.id = `features-journey-family-${index}-${familyIndex}`;
+      }
+      familyBlock.append(familyHeading);
+
+      const tabList = make("div", "features-journey-feature-list");
+      tabList.setAttribute("role", "group");
+      tabList.setAttribute("aria-label", family.heading);
+
+      family.cards.forEach(card => {
+        const tab = make("button", "features-journey-feature-button");
+        tab.type = "button";
+        tab.id = `features-journey-tab-${featureCounter}`;
+        tab.setAttribute("aria-pressed", "false");
+        tab.setAttribute("aria-expanded", "false");
+
+        const kicker = make("span", "features-journey-feature-kicker", card.querySelector(".seo-kicker")?.textContent.trim() || "FEATURE");
+        const title = make("span", "features-journey-feature-title", card.querySelector("h3")?.textContent.trim() || "Feature");
+        const arrow = make("span", "features-journey-feature-arrow", "›");
+        arrow.setAttribute("aria-hidden", "true");
+        tab.append(kicker, title, arrow);
+
+        if (!card.id) card.id = `features-journey-panel-${featureCounter}`;
+        card.classList.add("features-journey-panel");
+        card.setAttribute("aria-labelledby", tab.id);
+        card.tabIndex = 0;
+        card.hidden = true;
+        tab.setAttribute("aria-controls", card.id);
+        tab.addEventListener("click", () => activateFeature(stageModel, tab));
+        if (card.id && card.hasAttribute("id")) anchorTabs.set(card.id, { stage, tab });
+
+        tabList.append(tab);
+        panels.append(card);
+        tabs.push(tab);
+        featureCounter += 1;
+      });
+      familyBlock.append(tabList);
+      menusByFamily.append(familyBlock);
+      groupNotes.push(...family.notes);
+    });
+
+    menuColumn.append(menusByFamily);
+
+    const detail = make("div", "features-journey-detail");
     const art = make("div", "features-journey-art");
     art.setAttribute("aria-hidden", "true");
     const visual = make("div", "features-journey-visual");
     visual.innerHTML = group.visual;
     const caption = make("p", "features-journey-caption", "Illustrative workflow · not a live product screen");
     art.append(visual, caption);
+    detail.append(art, panels);
+    panels.setAttribute("aria-live", "polite");
 
-    const content = make("div", "features-journey-content");
-    group.sections.forEach(familyIndex => {
-      const family = families[familyIndex];
-      const familySection = make("section", "features-journey-family");
-      const familyHeading = make("h3", "features-journey-family-heading", family.heading);
-      if (family.id) familyHeading.id = family.id;
-      familySection.append(familyHeading);
-
-      const cardGrid = make("div", "features-journey-feature-grid");
-      family.cards.forEach(card => {
-        card.classList.add("features-journey-card");
-        cardGrid.append(card);
-      });
-      familySection.append(cardGrid);
-
-      family.notes.forEach(note => {
-        note.classList.add("features-journey-note");
-        familySection.append(note);
-      });
-      content.append(familySection);
-    });
-
-    body.append(art, content);
-    stage.append(header, body);
+    layout.append(intro, menuColumn, detail);
+    stage.append(layout);
+    if (groupNotes.length) {
+      const footnotes = make("div", "features-journey-footnotes");
+      groupNotes.forEach(note => footnotes.append(note));
+      stage.append(footnotes);
+    }
     journey.append(stage);
+
+    stageModel.panels = Array.from(panels.children);
+    stageModels.push(stageModel);
   });
+
+  function activateFeature(stageModel, tab) {
+    if (!stageModel || !tab) return;
+    const selectedPanelId = tab.getAttribute("aria-controls");
+    stageModel.tabs.forEach(button => {
+      const selected = button === tab;
+      button.setAttribute("aria-pressed", selected ? "true" : "false");
+      button.setAttribute("aria-expanded", selected ? "true" : "false");
+    });
+    stageModel.panels.forEach(panel => { panel.hidden = panel.id !== selectedPanelId; });
+  }
 
   sourceSections[0].before(journey);
   sourceSections.forEach(section => section.remove());
+  stageModels.forEach(stageModel => activateFeature(stageModel, stageModel.tabs[0]));
 
   const targetAnchor = decodeURIComponent(window.location.hash.replace(/^#/, ""));
-  if (targetAnchor) {
-    const target = document.getElementById(targetAnchor);
-    if (target) requestAnimationFrame(() => target.scrollIntoView({ block: "start" }));
+  const anchoredTab = anchorTabs.get(targetAnchor);
+  const anchorStage = anchoredTab?.stage || anchorGroups.get(targetAnchor);
+  if (anchorStage) {
+    const stageModel = stageModels.find(model => model.stage === anchorStage);
+    const tab = anchoredTab?.tab || stageModel?.tabs[0];
+    activateFeature(stageModel, tab);
+    requestAnimationFrame(() => document.getElementById(targetAnchor)?.scrollIntoView({ block: "start" }));
   }
 })();
