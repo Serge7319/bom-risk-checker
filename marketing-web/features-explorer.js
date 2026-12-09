@@ -78,7 +78,7 @@
       const tabArrow = document.createElement("span");
       tabArrow.className = "features-explorer-tab-arrow";
       tabArrow.setAttribute("aria-hidden", "true");
-      tabArrow.textContent = "↗";
+      tabArrow.textContent = ">";
       tab.append(tabKicker, tabTitle, tabArrow);
 
       card.classList.add("features-explorer-panel");
