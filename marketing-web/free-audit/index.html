@@ -7,25 +7,63 @@
   <meta name="robots" content="index,follow,max-image-preview:large">
   <link rel="canonical" href="https://www.cadivor.com/free-audit/">
   <meta property="og:type" content="website"><meta property="og:site_name" content="Cadivor"><meta property="og:title" content="Free BOM Risk Audit | Cadivor"><meta property="og:description" content="Check a BOM of up to 30 rows and review the five highest-priority findings."><meta property="og:url" content="https://www.cadivor.com/free-audit/"><meta name="twitter:card" content="summary">
-  <link rel="stylesheet" href="/seo-v2.css?v=20261123-inline-free-audit">
+  <link rel="stylesheet" href="/seo-v2.css?v=20261209-free-audit-refresh">
 </head>
-<body>
+<body class="free-audit-page">
   <a class="seo-skip" href="#main">Skip to content</a>
   <header class="seo-header"><div class="seo-header-inner">
     <a class="seo-brand" href="/" aria-label="Cadivor home"><span class="seo-brand-mark" aria-hidden="true">C</span>Cadivor</a>
     <nav class="seo-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/features/">Features</a><a href="/product/">Product</a><a href="/pricing/">Pricing</a><a href="/data-sources/">Data coverage</a><a href="/security/">Security</a></nav>
     <div class="seo-header-actions"><a class="seo-button seo-button-secondary" href="https://app.cadivor.com/?auth=login">Sign in</a><a class="seo-button seo-button-primary" href="#free-audit-form">Run free audit</a><a class="seo-button seo-button-secondary" href="/contact/?intent=demo">Book a demo</a></div>
   </div></header>
-  <main id="main" class="seo-main">
-    <section class="seo-hero"><span class="seo-eyebrow">FREE BOM AUDIT</span><h1>Find the parts that deserve attention first.</h1><p class="seo-lede">Upload a CSV or Excel BOM with up to 30 component rows. Cadivor checks the accepted rows against configured supplier evidence, then ranks the five highest-priority findings for your preview.</p><div class="seo-actions"><a class="seo-button seo-button-primary" href="#free-audit-form">Start the free audit</a><a class="seo-button" href="/data-sources/">How source coverage works</a></div><p class="seo-note">No account is needed to start. Confirm your email to save and unlock all checked component details. Supplier lookups may take several minutes.</p></section>
-    <section class="seo-free-audit-embed" id="free-audit-form" aria-labelledby="free-audit-form-title">
-      <div class="seo-free-audit-embed-heading"><span class="seo-kicker">START HERE</span><h2 id="free-audit-form-title">Run your free BOM audit</h2><p>Drop a CSV or XLSX file below, or choose it from your device. Your five highest-priority findings will appear here.</p></div>
+  <main id="main" class="seo-main free-audit-main">
+    <section class="seo-hero free-audit-hero">
+      <div class="free-audit-hero-copy">
+        <span class="seo-eyebrow">FREE BOM AUDIT</span>
+        <h1>Find the parts that deserve attention first.</h1>
+        <p class="seo-lede">Upload a CSV or Excel BOM with up to 30 component rows. Cadivor checks the accepted rows against configured supplier evidence, then ranks the five highest-priority findings for your preview.</p>
+        <div class="seo-actions"><a class="seo-button seo-button-primary" href="#free-audit-form">Start the free audit</a><a class="seo-button" href="/data-sources/">How source coverage works</a></div>
+        <p class="seo-note">No account is needed to start. Confirm your email to save and unlock all checked component details. Supplier lookups may take several minutes.</p>
+      </div>
+      <aside class="free-audit-preview-visual" aria-label="Illustrative example of prioritized BOM audit findings">
+        <div class="free-audit-preview-head"><span>FIVE FINDINGS</span><span>ILLUSTRATIVE EXAMPLE</span></div>
+        <div class="free-audit-preview-row free-audit-preview-row--high"><b>01</b><span><strong>Lifecycle signal</strong><small>Verified supplier evidence</small></span><em>High</em></div>
+        <div class="free-audit-preview-row free-audit-preview-row--medium"><b>02</b><span><strong>Lead-time evidence</strong><small>Supplier field needs review</small></span><em>Review</em></div>
+        <div class="free-audit-preview-row free-audit-preview-row--check"><b>03</b><span><strong>Part identity</strong><small>Exact match not confirmed</small></span><em>Check</em></div>
+        <div class="free-audit-preview-row"><b>04</b><span><strong>Inventory field</strong><small>Not returned by this source</small></span><em>Unknown</em></div>
+        <div class="free-audit-preview-row"><b>05</b><span><strong>Lower-priority row</strong><small>Shown after higher-priority signals</small></span><em>Lower</em></div>
+        <p>Example statuses only. This is not a live audit or customer BOM.</p>
+      </aside>
+    </section>
+    <section class="seo-free-audit-embed free-audit-form-panel" id="free-audit-form" aria-labelledby="free-audit-form-title">
+      <div class="free-audit-form-intro">
+        <div class="seo-free-audit-embed-heading"><span class="seo-kicker">START HERE</span><h2 id="free-audit-form-title">Run your free BOM audit</h2><p>Drop a CSV or XLSX file below, or choose it from your device. Your five highest-priority findings will appear here.</p></div>
+        <ol class="free-audit-steps" aria-label="Audit steps">
+          <li><span>01</span><div><strong>Upload a BOM</strong><small>CSV or XLSX · up to 30 rows · 1 MB</small></div></li>
+          <li><span>02</span><div><strong>Review your preview</strong><small>See the five highest-priority findings</small></div></li>
+          <li><span>03</span><div><strong>Unlock full details</strong><small>Confirm your email to save the audit</small></div></li>
+        </ol>
+      </div>
       <div class="seo-free-audit-embed-frame"><iframe id="freeAuditFrame" title="Free BOM audit upload and results" loading="eager" referrerpolicy="origin" data-testid="free-audit-iframe"></iframe></div>
       <noscript><p class="seo-note">Enable JavaScript to run the audit here, or <a href="https://app.cadivor.com/public-bom-audit?embed=true&amp;source=free-audit-page">open the free audit in Cadivor</a>.</p></noscript>
     </section>
-    <section class="seo-section"><h2>What the preview shows</h2><div class="seo-grid seo-grid-two"><article class="seo-card"><span class="seo-kicker">PRIORITIZED REVIEW</span><h3>High and medium risk first</h3><p>Verified high and medium findings rank before exact-part verification gaps and verified low-risk rows. The preview labels unknown evidence instead of guessing a component risk.</p></article><article class="seo-card"><span class="seo-kicker">SOURCE CONTEXT</span><h3>See what suppliers reported</h3><p>Review available lifecycle, inventory, lead-time, supplier-count, and risk-driver fields. Blank values stay blank when configured sources do not return usable evidence.</p></article></div></section>
-    <section class="seo-section"><h2>Limits and evidence</h2><ul><li>CSV or XLSX, up to 30 rows and 1 MB.</li><li>Two anonymous audits per connection in a rolling 24-hour window; supplier-enriched rows also count toward a shared daily capacity.</li><li>The free audit does not search for replacement parts.</li><li>Supplier snapshots vary by source, part, region, and time. They are not checkout inventory or a purchasing quote.</li><li>Do not upload regulated or export-controlled designs.</li></ul><p class="seo-note">See the <a href="/data-sources/">Data Sources, Coverage and Confidence page</a> for providers, refresh behavior, score meaning, and known limits.</p></section>
-    <section class="seo-callout"><div><h2>Want the full one-time report?</h2><p>Get a complete report with standard downloads without starting a recurring subscription.</p></div><div class="seo-actions"><a class="seo-button seo-button-primary" href="/one-time-report/">Explore one-time reports</a><a class="seo-button" href="/contact/?intent=demo">Talk through your workflow</a></div></section>
+    <section class="seo-section free-audit-explainer">
+      <header class="free-audit-section-heading"><span class="seo-kicker">WHAT YOU GET</span><h2>Know what the preview can tell you.</h2><p>Start with prioritized signals, then follow the source context before deciding what needs engineering review.</p></header>
+      <div class="seo-grid seo-grid-two">
+        <article class="seo-card free-audit-explainer-card free-audit-explainer-card--priority"><span class="seo-kicker">PRIORITIZED REVIEW</span><h3>High and medium risk first</h3><p>Verified high and medium findings rank before exact-part verification gaps and verified low-risk rows. The preview labels unknown evidence instead of guessing a component risk.</p></article>
+        <article class="seo-card free-audit-explainer-card free-audit-explainer-card--source"><span class="seo-kicker">SOURCE CONTEXT</span><h3>See what suppliers reported</h3><p>Review available lifecycle, inventory, lead-time, supplier-count, and risk-driver fields. Blank values stay blank when configured sources do not return usable evidence.</p></article>
+      </div>
+    </section>
+    <section class="seo-section free-audit-limits-section">
+      <div class="free-audit-limits-copy"><span class="seo-kicker">BOUNDARIES &amp; EVIDENCE</span><h2>Useful signals, with clear limits.</h2><ul>
+        <li>CSV or XLSX, up to 30 rows and 1 MB.</li>
+        <li>Two anonymous audits per connection in a rolling 24-hour window; supplier-enriched rows also count toward a shared daily capacity.</li>
+        <li>The free audit does not search for replacement parts.</li>
+        <li>Supplier snapshots vary by source, part, region, and time. They are not checkout inventory or a purchasing quote.</li>
+        <li>Do not upload regulated or export-controlled designs.</li>
+      </ul><p class="seo-note">See the <a href="/data-sources/">Data Sources, Coverage and Confidence page</a> for providers, refresh behavior, score meaning, and known limits.</p></div>
+      <aside class="seo-callout free-audit-report-callout"><span class="seo-kicker">NEED THE FULL REVIEW?</span><h2>Want the full one-time report?</h2><p>Get a complete report with standard downloads without starting a recurring subscription.</p><div class="seo-actions"><a class="seo-button seo-button-primary" href="/one-time-report/">Explore one-time reports</a><a class="seo-button" href="/contact/?intent=demo">Talk through your workflow</a></div></aside>
+    </section>
   </main>
   <footer class="seo-footer"><div class="seo-footer-inner"><div><a class="seo-brand" href="/"><span class="seo-brand-mark" aria-hidden="true">C</span>Cadivor</a><p>Engineering decision support for BOM risk, supplier evidence, and accountable release decisions.</p><p class="seo-disclaimer">Cadivor supports engineering review and does not replace component qualification or professional engineering judgment.</p></div><nav class="seo-footer-links" aria-label="Footer navigation"><a href="/free-audit/">Free audit</a><a href="/one-time-report/">One-time report</a><a href="/pricing/">Pricing</a><a href="/data-sources/">Data coverage</a><a href="/contact/">Contact</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a></nav></div></footer>
   <aside id="seoAnalyticsConsent" class="seo-analytics-consent" aria-label="Optional analytics choice" hidden><div><strong>Help improve Cadivor</strong><p>Allow anonymous first-party usage events. BOM contents, component part numbers, and contact details are not sent as analytics.</p></div><div class="seo-analytics-actions"><button type="button" data-seo-consent="rejected">Essential only</button><button type="button" class="primary" data-seo-consent="accepted">Allow analytics</button></div></aside><button id="seoPrivacyChoices" class="seo-privacy-choice" type="button" hidden>Privacy choices</button>
