@@ -244,3 +244,94 @@
   .features-journey-step-button,.features-journey-feature-button{transition:none}
   .features-journey-step-button:hover{transform:none}
 }
+
+/* Keep each workflow stage as its own section with all related features visible inside it. */
+.features-page-main .features-journey-grid{
+  display:grid;
+  grid-template-columns:repeat(12,minmax(0,1fr));
+  gap:20px;
+  width:min(1580px,100%);
+  margin:24px auto 28px;
+  align-items:stretch
+}
+.features-page-main .features-journey-section{
+  --journey-accent:#6840a1;--journey-deep:#492775;--journey-tint:#f4edfb;--journey-line:#e6d8f2;
+  grid-column:span 6;
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  margin:0!important;
+  padding:clamp(20px,2.2vw,30px)!important;
+  overflow:hidden;
+  border:1px solid var(--journey-line)!important;
+  border-radius:21px!important;
+  background:radial-gradient(ellipse at 100% 0%,color-mix(in srgb,var(--journey-accent) 10%,transparent),transparent 42%),linear-gradient(140deg,var(--journey-tint),#fff 78%)!important;
+  box-shadow:0 14px 34px rgba(23,43,77,.07)!important
+}
+.features-page-main .features-journey--analyze,.features-page-main .features-journey--connect{grid-column:1/-1}
+.features-page-main .features-journey--analyze{--journey-accent:#6840a1;--journey-deep:#492775;--journey-tint:#f4edfb;--journey-line:#e6d8f2}
+.features-page-main .features-journey--decide{--journey-accent:#2866d5;--journey-deep:#163e7a;--journey-tint:#edf4ff;--journey-line:#d6e2f5}
+.features-page-main .features-journey--monitor{--journey-accent:#168575;--journey-deep:#10594e;--journey-tint:#eaf8f4;--journey-line:#d0ece4}
+.features-page-main .features-journey--connect{--journey-accent:#b56a1e;--journey-deep:#754212;--journey-tint:#fff5e9;--journey-line:#f0dfc7}
+.features-journey-header{max-width:880px;margin:0 0 17px}
+.features-journey-header .seo-eyebrow{display:inline-flex;align-items:center;gap:8px;margin:0 0 7px;color:var(--journey-accent);font-size:10px;font-weight:900;letter-spacing:.14em}
+.features-journey-header h2{max-width:850px;margin:0 0 8px;color:var(--journey-deep);font-size:clamp(23px,2.2vw,31px);line-height:1.17;letter-spacing:-.025em}
+.features-journey-header p{max-width:820px;margin:0;color:#586b84;font-size:13px;line-height:1.6}
+.features-journey-body{display:grid;grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr);gap:15px;align-items:stretch;min-width:0;flex:1}
+.features-journey-art{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-width:0;min-height:210px;padding:15px;border:1px solid color-mix(in srgb,var(--journey-accent) 13%,white);border-radius:15px;background:radial-gradient(circle at 90% 7%,rgba(255,255,255,.76),transparent 28%),linear-gradient(145deg,color-mix(in srgb,var(--journey-accent) 12%,white),color-mix(in srgb,var(--journey-accent) 4%,white))}
+.features-journey-visual{display:grid;place-items:center;width:100%;min-width:0;min-height:0}
+.features-journey-visual .fv-window,.features-journey-visual .fv-decision,.features-journey-visual .fv-monitor,.features-journey-visual .fv-workflow{width:min(100%,440px);padding:12px;border-radius:12px}
+.features-journey-caption{margin:0;color:#71819a;font-size:8px;font-weight:750;letter-spacing:.035em;text-align:center}
+.features-journey-content{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px;align-content:start;min-width:0}
+.features-journey-family{min-width:0;padding:14px;border:1px solid color-mix(in srgb,var(--journey-accent) 13%,white);border-radius:14px;background:rgba(255,255,255,.72)}
+.features-journey-family-heading{margin:0 0 9px;color:var(--journey-deep);font-size:12px;font-weight:850;line-height:1.4}
+.features-journey-feature-grid{display:grid;grid-template-columns:1fr;gap:8px;min-width:0}
+.features-journey-card.seo-card{min-width:0;margin:0!important;padding:12px!important;border:1px solid rgba(31,55,91,.1)!important;border-radius:11px!important;background:#fff!important;box-shadow:0 5px 14px rgba(23,43,77,.045)!important}
+.features-journey-card .seo-kicker{margin:0 0 5px;color:var(--journey-accent);font-size:8px;font-weight:850;letter-spacing:.12em}
+.features-journey-card h3{margin:0 0 6px;color:#263f5d;font-size:13px;line-height:1.35}
+.features-journey-card p{margin:0;color:#5d718a;font-size:11px;line-height:1.55}
+.features-journey-card p+p{margin-top:7px}
+.features-journey-card a{font-weight:800}
+.features-journey-note{grid-column:1/-1;margin:9px 0 0;color:#667a94;font-size:10px;line-height:1.5}
+
+/* Analyze uses a split review board; the two original feature families stay grouped. */
+.features-journey-body--analyze{grid-template-columns:minmax(250px,.7fr) minmax(0,1.7fr)}
+.features-journey-body--analyze .features-journey-content{grid-template-columns:repeat(2,minmax(0,1fr))}
+.features-journey-body--analyze .features-journey-feature-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.features-journey-body--analyze .features-journey-card:first-child{grid-column:1/-1}
+
+/* Decisions put the record sequence first, then keep every decision capability visible. */
+.features-journey-body--decide{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+.features-journey-body--decide .features-journey-art{min-height:160px}
+.features-journey-body--decide .features-journey-visual .fv-decision{width:min(100%,480px)}
+.features-journey-body--decide .features-journey-content{grid-template-columns:repeat(2,minmax(0,1fr))}
+
+/* Monitoring keeps the live-signal illustration beside its evidence and delivery details. */
+.features-journey-body--monitor{grid-template-columns:minmax(190px,.68fr) minmax(0,1.32fr)}
+.features-journey-body--monitor .features-journey-content{grid-template-columns:1fr}
+.features-journey-body--monitor .features-journey-feature-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+
+/* Connect and plan uses a horizontal integration map with two grouped feature families. */
+.features-journey-body--connect{grid-template-columns:minmax(0,1.45fr) minmax(260px,.75fr)}
+.features-journey-body--connect .features-journey-content{grid-template-columns:repeat(2,minmax(0,1fr))}
+.features-journey-body--connect .features-journey-feature-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.features-journey-body--connect .features-journey-card:last-child{grid-column:1/-1}
+.features-journey-body--connect .features-journey-art{order:2;min-height:260px}
+
+@media(max-width:1120px){
+  .features-page-main .features-journey-section{grid-column:1/-1}
+  .features-journey-body--analyze{grid-template-columns:minmax(220px,.65fr) minmax(0,1.35fr)}
+}
+@media(max-width:760px){
+  .features-page-main .features-journey-grid{grid-template-columns:1fr;gap:15px;margin-top:18px}
+  .features-page-main .features-journey-section{grid-column:1;padding:21px!important;border-radius:18px!important}
+  .features-journey-body,.features-journey-body--analyze,.features-journey-body--decide,.features-journey-body--monitor,.features-journey-body--connect{grid-template-columns:1fr;grid-template-rows:auto auto}
+  .features-journey-body--connect .features-journey-art{order:0;min-height:190px}
+  .features-journey-art{min-height:190px}
+}
+@media(max-width:540px){
+  .features-page-main .features-journey-section{padding:18px!important}
+  .features-journey-content,.features-journey-body--analyze .features-journey-content,.features-journey-body--decide .features-journey-content,.features-journey-body--monitor .features-journey-content,.features-journey-body--connect .features-journey-content{grid-template-columns:1fr}
+  .features-journey-body--analyze .features-journey-feature-grid,.features-journey-body--monitor .features-journey-feature-grid,.features-journey-body--connect .features-journey-feature-grid{grid-template-columns:1fr}
+  .features-journey-body--analyze .features-journey-card:first-child,.features-journey-body--connect .features-journey-card:last-child{grid-column:auto}
+}
