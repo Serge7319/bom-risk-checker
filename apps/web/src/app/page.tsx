@@ -130,16 +130,16 @@ export default function HomePage() {
         <>
           <div className="cv-home-dashboard-kpis" aria-label="Workspace summary">
             <Link className="cv-home-dashboard-kpi" href="/reports" aria-label={`${Number(metrics.saved_boms || 0)} saved BOMs`}>
-              <KpiCard icon="box" label="Saved BOMs" value={Number(metrics.saved_boms || 0)} status={{ label: "Workspace", tone: "blue" }} detail={`${Number(metrics.active_projects || 0)} active projects`} />
+              <KpiCard layout="dashboard" icon="layers" iconTone="blue" label="Saved BOMs" value={Number(metrics.saved_boms || 0)} status={{ label: "Workspace", tone: "blue" }} detail={`${Number(metrics.active_projects || 0)} active projects`} />
             </Link>
             <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${trackedParts} tracked components`}>
-              <KpiCard icon="monitor" tone="blue" label="Tracked components" value={monitoringBusy ? "…" : trackedParts} status={{ label: analysisId ? "Latest analysis" : "No saved analysis", tone: analysisId ? "blue" : "gray" }} detail={analysisId ? "Available to monitor" : "Analyze a BOM to get started"} />
+              <KpiCard layout="dashboard" icon="chip" iconTone="green" label="Tracked components" value={monitoringBusy ? "…" : trackedParts} status={{ label: analysisId ? "Latest analysis" : "No saved analysis", tone: analysisId ? "blue" : "gray" }} detail={analysisId ? "Available to monitor" : "Analyze a BOM to get started"} />
             </Link>
             <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${alertCount} monitoring alerts to review`}>
-              <KpiCard icon="bell" tone={alertCount ? "amber" : "green"} label="Alerts to review" value={monitoringBusy ? "…" : alertCount} status={{ label: alertCount ? "Needs attention" : "No active alerts", tone: alertCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
+              <KpiCard layout="dashboard" icon="risk" iconTone="amber" label="Alerts to review" value={monitoringBusy ? "…" : alertCount} status={{ label: alertCount ? "Needs attention" : "No active alerts", tone: alertCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
             </Link>
             <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${lifecycleCount} lifecycle flags`}>
-              <KpiCard icon="clock" tone={lifecycleCount ? "amber" : "green"} label="Lifecycle flags" value={monitoringBusy ? "…" : lifecycleCount} status={{ label: lifecycleCount ? "Changes detected" : "No changes", tone: lifecycleCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
+              <KpiCard layout="dashboard" icon="flag" iconTone="purple" label="Lifecycle flags" value={monitoringBusy ? "…" : lifecycleCount} status={{ label: lifecycleCount ? "Changes detected" : "No changes", tone: lifecycleCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
             </Link>
           </div>
 
@@ -150,21 +150,25 @@ export default function HomePage() {
                 <Link className="cv-button small" href="/priority-queue">View full queue <span aria-hidden="true">→</span></Link>
               </div>
               {priorityRisks.length ? (
-                <div className="cv-home-priority-list">
+                <div className="cv-home-attention-table-wrap">
+                  <table className="cv-home-attention-table">
+                    <thead><tr><th>Component</th><th>Issue</th><th>Severity</th><th>Action</th></tr></thead>
+                    <tbody>
                   {priorityRisks.slice(0, 4).map((item, index) => {
                     const level = String(item.risk_level || "Needs verification");
                     const id = String(item.analysis_id || "");
+                    const mpn = String(item.mpn || "Component");
                     return (
-                      <article className="cv-home-priority-row" key={`${id}-${String(item.mpn || index)}`}>
-                        <span className={`cv-priority-severity ${prioritySeverityClass(level)}`}>{level}</span>
-                        <div className="cv-home-priority-copy">
-                          <strong>{item.why ? cleanUserText(item.why) : userFacingLabel(item.bom_name, "BOM finding")}</strong>
-                          <small>{[item.mpn ? String(item.mpn) : "", userFacingLabel(item.project_name, "")].filter(Boolean).join(" · ") || evidenceSourceLabel(item.evidence_source)}</small>
-                        </div>
-                        {id ? <Link className="cv-table-open" href={reportHref(id)}>Review</Link> : <span className="cv-badge gray">No report</span>}
-                      </article>
+                      <tr className={`cv-home-risk-row cv-home-risk-row--${prioritySeverityClass(level)}`} key={`${id}-${String(item.mpn || index)}`}>
+                        <td><strong>{id ? <Link href={reportHref(id)}>{mpn}</Link> : mpn}</strong><small>{[userFacingLabel(item.project_name, ""), userFacingLabel(item.bom_name, "")].filter(Boolean).join(" · ") || evidenceSourceLabel(item.evidence_source)}</small></td>
+                        <td className="cv-home-risk-issue">{item.why ? cleanUserText(item.why) : userFacingLabel(item.bom_name, "BOM finding")}</td>
+                        <td><span className={`cv-home-severity-chip ${prioritySeverityClass(level)}`}>{level}</span></td>
+                        <td>{id ? <Link className="cv-home-review-action" href={reportHref(id)}>Review <span aria-hidden="true">→</span></Link> : <span className="cv-badge gray">No report</span>}</td>
+                      </tr>
                     );
                   })}
+                    </tbody>
+                  </table>
                 </div>
               ) : (
                 <div className="cv-home-queue-empty">
@@ -198,7 +202,7 @@ export default function HomePage() {
           </div>
 
           <div className="cv-home-dashboard-secondary-grid">
-            <section className="cv-card pad" aria-labelledby="home-recent-title">
+            <section className="cv-card pad cv-home-dashboard-recent" aria-labelledby="home-recent-title">
               <div className="cv-home-section-heading">
                 <div><span className="cv-eyebrow">Saved work</span><h2 id="home-recent-title">Recent BOM reviews</h2><p>Open a saved analysis to continue reviewing its evidence.</p></div>
                 <Link className="cv-button small" href="/reports">All reports <span aria-hidden="true">→</span></Link>
@@ -206,16 +210,19 @@ export default function HomePage() {
               {recentAnalyses.length ? (
                 <div className="cv-table-wrap cv-home-recent-table-wrap">
                   <table className="cv-table cv-home-recent-table">
-                    <thead><tr><th>BOM / project</th><th>Parts</th><th>Health</th><th>Report</th></tr></thead>
+                    <thead><tr><th>Project</th><th>BOM</th><th>Parts</th><th>Health</th><th>Report</th></tr></thead>
                     <tbody>
                       {recentAnalyses.slice(0, 5).map((analysis, index) => {
                         const id = String(analysis.id || analysis.analysis_id || "");
+                        const score = analysis.health_score == null ? null : Math.round(Number(analysis.health_score));
+                        const healthTone = score == null ? "gray" : score >= 80 ? "green" : score >= 60 ? "amber" : "red";
                         return (
                           <tr key={id || index}>
-                            <td><strong>{userFacingLabel(analysis.bom_name || analysis.project_name || analysis.filename, "Saved BOM")}</strong><small>{[analysis.project_name, analysis.revision ? `rev ${String(analysis.revision)}` : ""].filter(Boolean).map((value) => cleanUserText(value)).join(" · ")}</small></td>
+                            <td><strong>{userFacingLabel(analysis.project_name, "—")}</strong></td>
+                            <td><strong>{userFacingLabel(analysis.bom_name || analysis.filename, "Saved BOM")}</strong><small>{analysis.revision ? `rev ${cleanUserText(analysis.revision)}` : ""}</small></td>
                             <td>{String(analysis.total_parts ?? "—")}</td>
-                            <td>{analysis.health_score == null ? "—" : `${String(Math.round(Number(analysis.health_score)))}/100`}</td>
-                            <td>{id ? <Link className="cv-table-open" href={reportHref(id)}>Open</Link> : "—"}</td>
+                            <td>{score == null || !Number.isFinite(score) ? <span className="cv-home-health-chip is-gray">—</span> : <span className={`cv-home-health-chip is-${healthTone}`}>{score}<small>/100</small></span>}</td>
+                            <td>{id ? <Link className="cv-home-report-action" href={reportHref(id)}>View report <span aria-hidden="true">→</span></Link> : "—"}</td>
                           </tr>
                         );
                       })}
