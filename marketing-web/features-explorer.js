@@ -72,7 +72,7 @@
   const stepNav = make("nav", "features-journey-stepnav");
   stepNav.setAttribute("aria-label", "Workflow stages");
   const stepLabel = make("p", "features-journey-column-label", "WORKFLOW");
-  const stepList = make("ol", "features-journey-steps");
+  const stepList = make("ol", "features-journey-step-list");
   const menuColumn = make("div", "features-journey-menu-column");
   const detail = make("div", "features-journey-detail");
   const art = make("div", "features-journey-art");
@@ -172,7 +172,6 @@
     return menu;
   };
 
-  const stepButtonsContainer = make("div", "features-journey-step-list");
   groups.forEach((group, index) => {
     const item = make("li", "features-journey-step-item");
     const button = make("button", "features-journey-step-button");
@@ -191,12 +190,11 @@
     button.append(number, copy, arrow);
     button.addEventListener("click", () => activateStep(index, false));
     item.append(button);
-    stepButtonsContainer.append(item);
+    stepList.append(item);
     stepButtons.push(button);
   });
 
   stepNav.append(stepLabel, stepList);
-  stepList.append(stepButtonsContainer);
 
   groups.forEach((group, index) => createGroupMenu(group, index));
   menuColumn.append(...menusByGroup);
