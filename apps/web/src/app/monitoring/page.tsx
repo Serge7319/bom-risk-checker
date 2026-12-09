@@ -1,11 +1,12 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AnalysisStageNavigation } from "@/components/AnalysisStageNavigation";
 import { Shell } from "@/components/Shell";
 import { EmptyState } from "@/components/EmptyState";
 import { EvidenceNotice, LoadingCard } from "@/components/GapBanner";
+import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
 import { KpiCard } from "@/components/KpiCard";
 import { StatusPill } from "@/components/StatusPill";
 import { PageHeader, PrimaryLink } from "@/components/PageHeader";
@@ -15,8 +16,6 @@ import {
   notifyMonitoringAlert,
   refreshLiveMonitoring,
   refreshMonitoring,
-  updateMonitoringPreferences,
-  updateMonitoringSlack,
 } from "@/lib/api";
 import { markReviewProgress, readReviewProgress } from "@/lib/bomDraft";
 import { cleanUserText, evidenceSourceLabel } from "@/lib/display";
@@ -37,16 +36,14 @@ function MonitoringPageInner() {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [activeAnalysisId, setActiveAnalysisId] = useState<string>("");
   const [refreshing, setRefreshing] = useState<string>("");
   const [notifying, setNotifying] = useState<string>("");
-  const [savingPreferences, setSavingPreferences] = useState<string>("");
   const [slackIntegration, setSlackIntegration] = useState<{
     enabled: boolean; configured: boolean; encryption_ready: boolean; can_manage: boolean;
   } | null>(null);
-  const [slackEnabled, setSlackEnabled] = useState(false);
-  const [slackWebhookUrl, setSlackWebhookUrl] = useState("");
-  const [savingSlack, setSavingSlack] = useState(false);
   const [refreshNote, setRefreshNote] = useState("");
   const [monitoringActionNote, setMonitoringActionNote] = useState("");
   const [liveRefreshOutcome, setLiveRefreshOutcome] = useState<{
@@ -111,7 +108,6 @@ function MonitoringPageInner() {
       .then((result) => {
         if (!active) return;
         setSlackIntegration(result.integration);
-        setSlackEnabled(Boolean(result.integration.enabled));
       })
       .catch(() => {
         if (active) setSlackIntegration(null);
@@ -172,15 +168,6 @@ function MonitoringPageInner() {
   const liveRefresh = (data?.live_refresh || {}) as Record<string, unknown>;
   const scheduler = (data?.scheduler || {}) as Record<string, unknown>;
   const schedulerReady = scheduler.status === "ready";
-  const emailReady = preferences.email_delivery_enabled === true
-    && preferences.email_transport_ready === true;
-  const emailAlertStatus = preferences.email_alerts === true
-    ? emailReady
-      ? "Email alerts are on and ready to send when new alerts are found."
-      : "Email alerts are enabled, but email delivery is not ready. No alerts will be sent yet."
-    : emailReady
-      ? "Email alerts are off. Turn this on to receive new-alert emails."
-      : "Email alerts are off, and email delivery is not available yet.";
   const failedParts = partStatus.filter((row) => row.provider_failure === true);
   const lastRefreshAt = typeof freshness.last_refresh_at === "string" ? freshness.last_refresh_at : "";
   const visibleLiveEvidence = requestedPartNumber
@@ -283,43 +270,6 @@ function MonitoringPageInner() {
     }
   }
 
-  async function savePreference(name: string, value: boolean) {
-    if (!session || savingPreferences) return;
-    setSavingPreferences(name);
-    setError("");
-    setRefreshNote("");
-    try {
-      const result = await updateMonitoringPreferences(session.access_token, { [name]: value });
-      setData((current) => current ? { ...current, preferences: result.preferences } : current);
-      setRefreshNote("Monitoring preference saved.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save monitoring preference");
-    } finally {
-      setSavingPreferences("");
-    }
-  }
-
-  async function saveSlackIntegration(clear = false) {
-    if (!session || savingSlack) return;
-    setSavingSlack(true);
-    setError("");
-    try {
-      const result = await updateMonitoringSlack(session.access_token, {
-        enabled: clear ? false : slackEnabled,
-        ...(clear ? { clear: true } : {}),
-        ...(!clear && slackWebhookUrl.trim() ? { webhook_url: slackWebhookUrl.trim() } : {}),
-      });
-      setSlackIntegration(result.integration);
-      setSlackEnabled(Boolean(result.integration.enabled));
-      setSlackWebhookUrl("");
-      setRefreshNote(clear ? "Slack connection removed." : "Slack alert settings saved.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save Slack alert settings.");
-    } finally {
-      setSavingSlack(false);
-    }
-  }
-
   async function runNotify(alertId: string) {
     if (!session || !alertId || notifying) return;
     setNotifying(alertId);
@@ -341,7 +291,12 @@ function MonitoringPageInner() {
     <Shell session={session}>
       <PageHeader
         meta={PAGE_META.monitoring}
-        actions={<PrimaryLink href="/reports">View saved reports</PrimaryLink>}
+        actions={
+          <>
+            <button className="cv-button" type="button" onClick={() => setSettingsOpen(true)}>Monitoring settings</button>
+            <PrimaryLink href="/reports">View saved reports</PrimaryLink>
+          </>
+        }
       />
       {requestedPartNumber ? (
         <section
@@ -616,88 +571,15 @@ function MonitoringPageInner() {
               </p>
             ) : null}
           </section>
-          <section className="cv-card pad" aria-label="Monitoring preferences">
-            <h3 className="cv-card-title">Scheduled monitoring and email</h3>
-            <p className="cv-card-subtitle">
-              {schedulerReady
-                ? "Automatic supplier checks run every six hours for saved analyses in this workspace after you opt in."
-                : "Automatic supplier checks are not running yet. Your preference will take effect when scheduled monitoring is enabled."}{" "}
-              Email alerts go only to your verified Cadivor account address: <strong>{String(preferences.email || session.email)}</strong>.
-            </p>
-            <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
-              <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(preferences.supplier_checks)}
-                  disabled={Boolean(savingPreferences)}
-                  onChange={(event) => void savePreference("supplier_checks", event.target.checked)}
-                />
-                <span><strong>{schedulerReady ? "Automatically check supplier data" : "Enable automatic supplier checks when available"}</strong><br /><small className="cv-small-note">Only exact, identity-matched results update the monitoring snapshot.</small></span>
-              </label>
-              <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(preferences.email_alerts)}
-                  disabled={Boolean(savingPreferences)}
-                  onChange={(event) => void savePreference("email_alerts", event.target.checked)}
-                />
-                <span><strong>Email me when a new monitoring alert is found</strong><br /><small className="cv-small-note">{emailAlertStatus}</small></span>
-              </label>
-              <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(preferences.weekly_digest)}
-                  disabled={Boolean(savingPreferences) || !Boolean(preferences.email_alerts)}
-                  onChange={(event) => void savePreference("weekly_digest", event.target.checked)}
-                />
-                <span><strong>Send me a weekly monitoring digest</strong><br /><small className="cv-small-note">Sent at most once every seven days to your verified account email. Turn on alert emails first; the digest includes active changes from the prior week.</small></span>
-              </label>
+          <section className="cv-card pad cv-monitoring-settings-summary" aria-label="Monitoring settings summary">
+            <div><span className="cv-eyebrow">Workspace preferences</span><h3 className="cv-card-title">Scheduled checks and delivery</h3><p className="cv-card-subtitle">Configure supplier checks, email alerts, weekly digests, and Slack delivery in one place.</p></div>
+            <div className="cv-monitoring-summary-badges">
+              <span className={`cv-badge ${schedulerReady ? "green" : "gray"}`}>{schedulerReady ? "Scheduler ready" : "Scheduler not ready"}</span>
+              <span className={`cv-badge ${preferences.supplier_checks ? "blue" : "gray"}`}>Supplier checks {preferences.supplier_checks ? "on" : "off"}</span>
+              <span className={`cv-badge ${preferences.email_alerts ? "blue" : "gray"}`}>Email alerts {preferences.email_alerts ? "on" : "off"}</span>
+              <span className={`cv-badge ${slackIntegration?.configured ? "green" : "gray"}`}>Slack {slackIntegration?.configured ? "connected" : "not connected"}</span>
             </div>
-          </section>
-          <section className="cv-card pad" aria-label="Slack alerts">
-            <h3 className="cv-card-title">Slack alerts</h3>
-            <p className="cv-card-subtitle">
-              Send one channel message when a scheduled supplier check finds new alerts. Messages include alert counts and a Cadivor link; part numbers, BOM names, and supplier values stay in Cadivor.
-            </p>
-            {!slackIntegration ? (
-              <p className="cv-small-note" role="status">Slack connection status is unavailable. Reload to try again.</p>
-            ) : slackIntegration.can_manage ? (
-              <div style={{ display: "grid", gap: 10, maxWidth: 620, marginTop: 12 }}>
-                <label style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                  <input
-                    type="checkbox"
-                    checked={slackEnabled}
-                    disabled={savingSlack || !slackIntegration.encryption_ready}
-                    onChange={(event) => setSlackEnabled(event.target.checked)}
-                  />
-                  <span><strong>Enable Slack alert delivery</strong><br /><small className="cv-small-note">{slackIntegration.configured ? "A workspace webhook is saved." : "No Slack channel is connected."}</small></span>
-                </label>
-                <label className="cv-field" htmlFor="monitoring-slack-webhook">
-                  <span>Slack incoming webhook URL</span>
-                  <input
-                    id="monitoring-slack-webhook"
-                    type="password"
-                    autoComplete="new-password"
-                    value={slackWebhookUrl}
-                    placeholder={slackIntegration.configured ? "Saved securely · enter a new URL to replace" : "https://hooks.slack.com/services/…"}
-                    onChange={(event) => setSlackWebhookUrl(event.target.value)}
-                  />
-                </label>
-                {!slackIntegration.encryption_ready ? <p className="cv-small-note">Cadivor’s Slack webhook encryption key is not configured yet.</p> : null}
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <button className="cv-button primary" type="button" disabled={savingSlack || !slackIntegration.encryption_ready} onClick={() => void saveSlackIntegration()}>
-                    {savingSlack ? "Saving…" : "Save Slack settings"}
-                  </button>
-                  {slackIntegration.configured ? (
-                    <button className="cv-button" type="button" disabled={savingSlack} onClick={() => void saveSlackIntegration(true)}>Disconnect Slack</button>
-                  ) : null}
-                </div>
-              </div>
-            ) : (
-              <p className="cv-small-note" style={{ marginTop: 10 }}>
-                {slackIntegration.enabled ? "Slack alerts are enabled for this workspace." : "Ask a workspace owner or admin to connect Slack."}
-              </p>
-            )}
+            <button className="cv-button primary" type="button" onClick={() => setSettingsOpen(true)}>Open monitoring settings</button>
           </section>
           <section className="cv-card pad" id="monitoring-alerts" aria-label="Alerts and changes">
             <h3 className="cv-card-title">Alerts and changes</h3>
@@ -786,6 +668,13 @@ function MonitoringPageInner() {
           </section>
         </>
       ) : null}
+      <MonitoringSettingsDialog
+        open={settingsOpen}
+        session={session}
+        analysisId={activeAnalysisId || undefined}
+        onClose={closeSettings}
+        onSaved={() => setReloadTick((n) => n + 1)}
+      />
     </Shell>
   );
 }
