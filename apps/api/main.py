@@ -3293,7 +3293,12 @@ def plan_usage_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
-    return _json({"ok": True, **plan_limits.usage_snapshot(ctx["workspace_id"], ctx)})
+    return _json({
+        "ok": True,
+        **plan_limits.usage_snapshot(
+            ctx["workspace_id"], ctx, include_ai_credit_history=True
+        ),
+    })
 
 
 def _sync_workspace_monitoring_entitlement(

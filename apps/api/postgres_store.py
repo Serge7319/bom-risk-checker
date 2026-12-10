@@ -99,6 +99,30 @@ class PostgresWorkspaceStore:
             ).fetchone()
             return max(0, int(row["used_credits"] or 0)) if row else 0
 
+    def get_ai_credit_usage_history(
+        self, *, user_id: str, start_month: str, end_month: str
+    ) -> list[dict[str, Any]]:
+        """Return stored monthly Ask Cadivor credit totals for one user."""
+        uid = str(user_id or "").strip()
+        start = str(start_month or "").strip()
+        end = str(end_month or "").strip()
+        if not uid or not start or not end:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT usage_month, used_credits
+                FROM migration_ai_credit_usage
+                WHERE user_id = %s AND usage_month >= %s AND usage_month <= %s
+                ORDER BY usage_month
+                """,
+                (uid, start, end),
+            ).fetchall()
+            return [
+                {"month": str(row["usage_month"]), "used": max(0, int(row["used_credits"] or 0))}
+                for row in rows
+            ]
+
     def reserve_ai_credits(
         self, *, user_id: str, usage_month: str, allowance: int, cost: int = 1
     ) -> int | None:

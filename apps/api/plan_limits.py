@@ -71,6 +71,16 @@ def _month_key(now: datetime | None = None) -> str:
     return f"{dt.year:04d}-{dt.month:02d}"
 
 
+def _recent_month_keys(count: int = 12, now: datetime | None = None) -> list[str]:
+    """Return calendar-month keys from oldest to newest, including the current month."""
+    dt = now or datetime.now(timezone.utc)
+    current = dt.year * 12 + dt.month - 1
+    return [
+        f"{month_index // 12:04d}-{month_index % 12 + 1:02d}"
+        for month_index in range(current - max(1, count) + 1, current + 1)
+    ]
+
+
 def effective_plan_name(ctx: dict[str, Any] | None) -> str:
     row = ctx or {}
     status = str(row.get("trial_status") or row.get("subscription_status") or "").strip()
@@ -394,7 +404,12 @@ def release_ai_credit(
     return release(user_id=user_id, usage_month=usage_month, cost=cost)
 
 
-def usage_snapshot(workspace_id: str, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+def usage_snapshot(
+    workspace_id: str,
+    ctx: dict[str, Any] | None = None,
+    *,
+    include_ai_credit_history: bool = False,
+) -> dict[str, Any]:
     plan_name = effective_plan_name(ctx)
     plan = effective_plan(ctx)
     store = get_store()
@@ -404,6 +419,22 @@ def usage_snapshot(workspace_id: str, ctx: dict[str, Any] | None = None) -> dict
     )
     month = _month_key()
     ai_usage = ai_credit_status(ctx, store=store)
+    history_months = _recent_month_keys()
+    history_reader = getattr(store, "get_ai_credit_usage_history", None)
+    history_rows = (
+        history_reader(
+            user_id=str((ctx or {}).get("user_id") or ""),
+            start_month=history_months[0],
+            end_month=history_months[-1],
+        )
+        if include_ai_credit_history and callable(history_reader) and (ctx or {}).get("user_id")
+        else []
+    )
+    history_by_month = {
+        str(item.get("month") or ""): max(0, int(item.get("used") or 0))
+        for item in history_rows
+        if isinstance(item, dict)
+    }
     month_count = sum(1 for r in reports if str(r.get("created_at") or "").startswith(month))
     saved_bom_keys = {
         str(r.get("bom_id") or r.get("id") or "").strip()
@@ -428,6 +459,14 @@ def usage_snapshot(workspace_id: str, ctx: dict[str, Any] | None = None) -> dict
             "analyses_this_month": month_count,
             "month": month,
             "ai_credits": ai_usage,
+            "ai_credit_history": (
+                [
+                    {"month": history_month, "used": history_by_month.get(history_month, 0)}
+                    for history_month in history_months
+                ]
+                if include_ai_credit_history
+                else []
+            ),
             "overage_credits": {
                 key: max(0, int(value))
                 for key, value in (ctx or {}).get("usage_credits", {}).items()

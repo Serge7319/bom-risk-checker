@@ -123,6 +123,25 @@ class WorkspaceStore:
             self.load()
             return max(0, int(self._data.setdefault("ai_credit_usage", {}).get(key, 0) or 0))
 
+    def get_ai_credit_usage_history(
+        self, *, user_id: str, start_month: str, end_month: str
+    ) -> list[dict[str, Any]]:
+        """Return stored monthly Ask Cadivor credit totals for one user."""
+        uid = str(user_id or "").strip()
+        start = str(start_month or "").strip()
+        end = str(end_month or "").strip()
+        if not uid or not start or not end:
+            return []
+        prefix = f"{uid}:"
+        with _LOCK:
+            self.load()
+            usage = self._data.setdefault("ai_credit_usage", {})
+            return [
+                {"month": key[len(prefix):], "used": max(0, int(value or 0))}
+                for key, value in usage.items()
+                if key.startswith(prefix) and start <= key[len(prefix):] <= end
+            ]
+
     def reserve_ai_credits(
         self, *, user_id: str, usage_month: str, allowance: int, cost: int = 1
     ) -> int | None:
