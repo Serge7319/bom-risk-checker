@@ -7083,3 +7083,44 @@ button {
   .cv-home-dashboard-kpi .cv-kpi--dashboard { min-height: 118px; }
   .cv-kpi--dashboard .cv-kpi-footnote--status { padding-left: 57px; }
 }
+
+/* Improve dashboard readability and align project links with the reference. */
+.cv-home-dashboard-heading h1 { font-size: clamp(28px, 2.4vw, 37px); }
+.cv-home-dashboard-heading p { font-size: 15px; }
+.cv-home-dashboard-heading .cv-eyebrow,
+.cv-home-section-heading .cv-eyebrow,
+.cv-home-get-started-heading .cv-eyebrow { font-size: 11px; }
+.cv-kpi-dashboard-label { font-size: 15px; }
+.cv-kpi--dashboard .cv-kpi-dashboard-copy strong { font-size: 30px; }
+.cv-home-section-heading h2,
+.cv-home-get-started-heading h2 { font-size: clamp(23px, 1.6vw, 25px); }
+.cv-home-section-heading p { font-size: 13px; }
+.cv-home-attention-table th,
+.cv-home-recent-table th { font-size: 10px; }
+.cv-home-attention-table td { font-size: 12px; }
+.cv-home-attention-table td:first-child strong,
+.cv-home-recent-table td:first-child strong,
+.cv-home-recent-table td:nth-child(2) strong { font-size: 12px; }
+.cv-home-attention-table td:first-child small,
+.cv-home-recent-table td:nth-child(2) small { font-size: 10px; }
+.cv-home-severity-chip { font-size: 10px; }
+.cv-home-review-action,
+.cv-home-report-action { font-size: 11px; }
+.cv-home-project-link { color: #2869e8; text-decoration: none; }
+.cv-home-project-link:hover { color: #174fb8; text-decoration: underline; text-underline-offset: 2px; }
+.cv-home-queue-footer { font-size: 11px; }
+.cv-home-queue-empty strong { font-size: 14px; }
+.cv-home-queue-empty p { font-size: 12px; }
+.cv-home-monitoring-summary span { font-size: 11px; }
+.cv-home-monitoring-summary strong { font-size: 12px; }
+.cv-home-monitoring-status { font-size: 11px; }
+.cv-home-health-chip { font-size: 11px; }
+.cv-home-health-chip small { font-size: 9px; }
+.cv-home-activity-item strong { font-size: 13px; }
+.cv-home-activity-item small,
+.cv-home-activity-item time { font-size: 11px; }
+.cv-home-activity-empty { font-size: 13px; }
+.cv-home-workspace-count { font-size: 11px; }
+.cv-home-workflow-step > span { font-size: 11px; }
+.cv-home-workflow-step strong { font-size: 12px; }
+.cv-home-workflow-step small { font-size: 10px; }
