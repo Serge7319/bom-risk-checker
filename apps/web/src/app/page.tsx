@@ -9,7 +9,7 @@ import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog"
 import { PrimaryLink, SecondaryLink } from "@/components/PageHeader";
 import { Shell } from "@/components/Shell";
 import { fetchMonitoring, fetchWorkspaceHome } from "@/lib/api";
-import { cleanUserText, evidenceSourceLabel, userFacingLabel } from "@/lib/display";
+import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
 
 type HomePayload = {
