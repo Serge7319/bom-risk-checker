@@ -1391,7 +1391,7 @@ export default function BomAnalyzerPage() {
                   <tbody>
                     {visibleReports.map((row) => {
                       const id = String(row.id || row.analysis_id || "");
-                      const projectLabel = userFacingLabel(row.project_name, row.bom_name || row.filename || "BOM analysis");
+                      const projectLabel = userFacingLabel(row.project_name, String(row.bom_name || row.filename || "BOM analysis"));
                       const bomLabel = userFacingLabel(row.bom_name || row.filename, "Saved BOM");
                       const numericHealth = Number(row.health_score);
                       const hasHealth = row.health_score !== null && row.health_score !== undefined && String(row.health_score).trim() !== "" && Number.isFinite(numericHealth);
