@@ -11,6 +11,7 @@ import { Shell } from "@/components/Shell";
 import { fetchMonitoring, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
+import "./home-dashboard-fixes.css";
 
 type HomePayload = {
   ok: boolean;
@@ -66,11 +67,24 @@ export default function HomePage() {
   const [monitoringBusy, setMonitoringBusy] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [timeZone, setTimeZone] = useState("UTC");
+  const [greeting, setGreeting] = useState("Good morning");
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const accessToken = session?.access_token;
 
   useEffect(() => {
-    setTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    setTimeZone(browserTimeZone);
+    const updateGreeting = () => {
+      const hour = Number(new Intl.DateTimeFormat("en-US", {
+        hour: "numeric",
+        hourCycle: "h23",
+        timeZone: browserTimeZone,
+      }).format(new Date()));
+      setGreeting(hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening");
+    };
+    updateGreeting();
+    const interval = window.setInterval(updateGreeting, 60_000);
+    return () => window.clearInterval(interval);
   }, []);
 
   useEffect(() => {
@@ -173,7 +187,7 @@ export default function HomePage() {
       <header className="cv-home-dashboard-heading">
         <div>
           <div className="cv-eyebrow">Workspace overview</div>
-          <h1>Good afternoon, {displayName(session.email)}.</h1>
+          <h1>{greeting}, {displayName(session.email)}.</h1>
           <p>Your BOM reviews, engineering decisions, and monitoring signals in one place.</p>
         </div>
         <div className="cv-header-actions">
