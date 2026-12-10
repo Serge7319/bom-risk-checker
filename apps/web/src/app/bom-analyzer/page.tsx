@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { Icon } from "@/components/Icons";
+import { KpiCard } from "@/components/KpiCard";
 import { Shell } from "@/components/Shell";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
 import { BomIntakeReview } from "@/components/BomIntakeReview";
@@ -174,6 +175,53 @@ function formatPriceFromCents(amount: unknown, currency: unknown): string {
   } catch {
     return `$${(cents / 100).toFixed(2)}`;
   }
+}
+
+function numericReportValue(report: Record<string, unknown>, field: string): number | null {
+  const value = report[field];
+  if (value === null || value === undefined || String(value).trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function reportBomKey(report: Record<string, unknown>): string {
+  const bomId = String(report.bom_id || "").trim();
+  if (bomId) return `bom:${bomId}`;
+
+  const project = String(report.project_id || report.project_name || report.project_label || "")
+    .trim()
+    .toLocaleLowerCase();
+  const bom = String(report.bom_name || report.filename || "").trim().toLocaleLowerCase();
+  if (project || bom) return `project-bom:${project}|${bom}`;
+
+  return `analysis:${String(report.id || report.analysis_id || "")}`;
+}
+
+function latestReportsPerBom(reports: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  const ordered = reports
+    .filter((row) => row.id || row.analysis_id)
+    .sort((a, b) => {
+      const aTime = Date.parse(String(a.created_at || ""));
+      const bTime = Date.parse(String(b.created_at || ""));
+      return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0);
+    });
+  const latestByBom = new Map<string, Record<string, unknown>>();
+  for (const report of ordered) {
+    const key = reportBomKey(report);
+    if (!latestByBom.has(key)) latestByBom.set(key, report);
+  }
+  return Array.from(latestByBom.values());
+}
+
+function reportedCountTotal(reports: Array<Record<string, unknown>>, field: string): number | null {
+  if (!reports.length) return 0;
+  let total = 0;
+  for (const report of reports) {
+    const value = numericReportValue(report, field);
+    if (value === null || value < 0) return null;
+    total += Math.trunc(value);
+  }
+  return total;
 }
 
 export default function BomAnalyzerPage() {
@@ -830,11 +878,20 @@ export default function BomAnalyzerPage() {
 
   if (!session) return null;
 
+  const latestBomReports = latestReportsPerBom(recentReports);
   const visibleReports = recentReports
     .filter((row) => row.id || row.analysis_id)
     .sort((a, b) => Date.parse(String(b.created_at || "")) - Date.parse(String(a.created_at || "")))
     .slice(0, 5);
   const latestSavedReport = visibleReports[0];
+  const scoredBomReports = latestBomReports
+    .map((report) => numericReportValue(report, "health_score"))
+    .filter((score): score is number => score !== null && score >= 0 && score <= 100);
+  const averageHealthScore = scoredBomReports.length
+    ? Math.round(scoredBomReports.reduce((sum, score) => sum + score, 0) / scoredBomReports.length)
+    : null;
+  const needsVerificationTotal = reportedCountTotal(latestBomReports, "needs_verification_count");
+  const highRiskTotal = reportedCountTotal(latestBomReports, "high_risk_count");
   const canAnalyze = Boolean(
     file &&
       !intakeDirty &&
@@ -912,6 +969,65 @@ export default function BomAnalyzerPage() {
           </>
         }
       />
+
+        <div className="cv-bom-kpis" aria-label="BOM workspace summary">
+          <div className="cv-home-dashboard-kpi cv-bom-kpi-card">
+            <KpiCard
+              layout="dashboard"
+              icon="layers"
+              iconTone="blue"
+              label="Active BOMs"
+              value={reportsBusy ? "…" : reportsError ? "—" : latestBomReports.length.toLocaleString()}
+              status={{
+                label: reportsBusy ? "Loading" : reportsError ? "Unavailable" : "Workspace",
+                tone: reportsBusy || reportsError ? "gray" : "blue",
+              }}
+              detail={reportsBusy ? "Loading saved BOMs" : reportsError ? "Saved analyses could not load" : "Latest saved revision per BOM"}
+            />
+          </div>
+          <div className="cv-home-dashboard-kpi cv-bom-kpi-card">
+            <KpiCard
+              layout="dashboard"
+              icon="shield"
+              iconTone="amber"
+              label="Parts needing verification"
+              value={reportsBusy ? "…" : reportsError ? "—" : needsVerificationTotal === null ? "Not reported" : needsVerificationTotal.toLocaleString()}
+              status={{
+                label: reportsBusy ? "Loading" : reportsError || needsVerificationTotal === null ? "Unavailable" : needsVerificationTotal ? "Needs review" : "No pending parts",
+                tone: reportsBusy || reportsError || needsVerificationTotal === null ? "gray" : needsVerificationTotal ? "amber" : "green",
+              }}
+              detail={reportsBusy ? "Loading saved analyses" : reportsError ? "Saved analyses could not load" : "Across the latest saved revisions"}
+            />
+          </div>
+          <div className="cv-home-dashboard-kpi cv-bom-kpi-card">
+            <KpiCard
+              layout="dashboard"
+              icon="risk"
+              iconTone="red"
+              label="High-risk components"
+              value={reportsBusy ? "…" : reportsError ? "—" : highRiskTotal === null ? "Not reported" : highRiskTotal.toLocaleString()}
+              status={{
+                label: reportsBusy ? "Loading" : reportsError || highRiskTotal === null ? "Unavailable" : highRiskTotal ? "Critical" : "No high-risk parts",
+                tone: reportsBusy || reportsError || highRiskTotal === null ? "gray" : highRiskTotal ? "red" : "green",
+              }}
+              detail={reportsBusy ? "Loading saved analyses" : reportsError ? "Saved analyses could not load" : "Across the latest saved revisions"}
+            />
+          </div>
+          <div className="cv-home-dashboard-kpi cv-bom-kpi-card">
+            <KpiCard
+              layout="dashboard"
+              icon="check"
+              iconTone={averageHealthScore === null ? "blue" : averageHealthScore >= 85 ? "green" : averageHealthScore >= 60 ? "amber" : "red"}
+              label="Average BOM health score"
+              value={reportsBusy ? "…" : reportsError ? "—" : averageHealthScore === null ? "Not scored" : <>{averageHealthScore}<small className="cv-bom-kpi-score-suffix">/100</small></>}
+              status={{
+                label: reportsBusy ? "Loading" : reportsError ? "Unavailable" : averageHealthScore === null ? "No scored BOMs" : `${scoredBomReports.length} scored`,
+                tone: reportsBusy || reportsError || averageHealthScore === null ? "gray" : averageHealthScore >= 85 ? "green" : averageHealthScore >= 60 ? "amber" : "red",
+              }}
+              detail={reportsBusy ? "Loading saved analyses" : reportsError ? "Saved analyses could not load" : "Average of latest scored revisions"}
+            />
+          </div>
+        </div>
 
       <div
         className={`cv-bom-workspace-grid${file ? " cv-bom-workspace-grid--review" : ""}`}
@@ -1395,9 +1511,12 @@ export default function BomAnalyzerPage() {
                       const id = String(row.id || row.analysis_id || "");
                       const projectLabel = userFacingLabel(row.project_name, String(row.bom_name || row.filename || "BOM analysis"));
                       const bomLabel = userFacingLabel(row.bom_name || row.filename, "Saved BOM");
-                      const numericHealth = Number(row.health_score);
-                      const hasHealth = row.health_score !== null && row.health_score !== undefined && String(row.health_score).trim() !== "" && Number.isFinite(numericHealth);
-                      const healthLabel = hasHealth ? `${Math.round(numericHealth)}` : "Not scored";
+                      const numericHealth = numericReportValue(row, "health_score");
+                      const healthScore = numericHealth !== null && numericHealth >= 0 && numericHealth <= 100
+                        ? Math.round(numericHealth)
+                        : null;
+                      const hasHealth = healthScore !== null;
+                      const healthTone = healthScore === null ? "unscored" : healthScore >= 85 ? "green" : healthScore >= 60 ? "amber" : "red";
                       const healthStatus = String(row.health_status || "").trim();
                       const needsVerification = !hasHealth || /needs verification|unknown|not scored|not reported|no data/i.test(healthStatus);
                       return (
@@ -1412,7 +1531,25 @@ export default function BomAnalyzerPage() {
                             <small className="cv-bom-recent-revision">{row.revision ? `Rev ${String(row.revision)}` : "Revision not recorded"}</small>
                           </td>
                           <td>{row.total_parts != null && Number.isFinite(Number(row.total_parts)) ? Number(row.total_parts) : "—"}</td>
-                          <td><span className={`cv-bom-recent-badge ${hasHealth ? "is-health" : "is-muted"}`}>{healthLabel}</span></td>
+                          <td>
+                            {healthScore === null ? (
+                              <span className="cv-bom-health-unscored">Not scored</span>
+                            ) : (
+                              <div className={`cv-bom-health-cell is-${healthTone}`}>
+                                <div
+                                  className="cv-bom-health-meter"
+                                  role="progressbar"
+                                  aria-label={`BOM health score ${healthScore} out of 100`}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-valuenow={healthScore}
+                                >
+                                  <span style={{ width: `${healthScore}%` }} />
+                                </div>
+                                <span className="cv-bom-health-score">{healthScore}<small>/100</small></span>
+                              </div>
+                            )}
+                          </td>
                           <td><span className={`cv-bom-recent-badge ${needsVerification ? "is-review" : "is-complete"}`}>{needsVerification ? "Needs verification" : "Complete"}</span></td>
                           <td>
                             <Link href={`/reports/${encodeURIComponent(id)}`} className="cv-bom-report-link" aria-label={`View report for ${projectLabel}`}>
