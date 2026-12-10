@@ -8,7 +8,7 @@ import { LoadingCard } from "@/components/GapBanner";
 import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
 import { PrimaryLink, SecondaryLink } from "@/components/PageHeader";
 import { Shell } from "@/components/Shell";
-import { fetchMonitoring, fetchWorkspaceHome } from "@/lib/api";
+import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
 import "./home-dashboard-fixes.css";
@@ -58,14 +58,47 @@ function formatActivityTimestamp(value: unknown, timeZone: string) {
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone }).format(date);
 }
 
+function formatCreditMonth(value: string, withYear = false) {
+  const date = new Date(`${value}-01T00:00:00Z`);
+  if (!Number.isFinite(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    ...(withYear ? { year: "2-digit" as const } : {}),
+    timeZone: "UTC",
+  }).format(date);
+}
+
+function exportCreditUsage(history: Array<{ month: string; used: number }>) {
+  const quote = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
+  const rows = [
+    ["Month", "Included Ask Cadivor credits used"],
+    ...history.map((point) => [formatCreditMonth(point.month, true), point.used]),
+  ];
+  const blob = new Blob([rows.map((row) => row.map(quote).join(",")).join("\r\n")], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "cadivor-ask-cadivor-credit-usage.csv";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export default function HomePage() {
   const session = useRequireSession();
   const [data, setData] = useState<HomePayload | null>(null);
   const [monitoring, setMonitoring] = useState<MonitoringPayload | null>(null);
+  const [planUsage, setPlanUsage] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState("");
+  const [planUsageError, setPlanUsageError] = useState(false);
   const [busy, setBusy] = useState(true);
   const [monitoringBusy, setMonitoringBusy] = useState(true);
+  const [planUsageBusy, setPlanUsageBusy] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [creditHistoryRange, setCreditHistoryRange] = useState<"6" | "12">("12");
   const [timeZone, setTimeZone] = useState("UTC");
   const [greeting, setGreeting] = useState("Good morning");
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
@@ -105,6 +138,25 @@ export default function HomePage() {
     return () => { active = false; };
   }, [accessToken]);
 
+  useEffect(() => {
+    if (!accessToken) return;
+    let active = true;
+    setPlanUsage(null);
+    setPlanUsageBusy(true);
+    setPlanUsageError(false);
+    fetchPlanUsage(accessToken)
+      .then((payload) => {
+        if (active) setPlanUsage(payload);
+      })
+      .catch(() => {
+        if (active) setPlanUsageError(true);
+      })
+      .finally(() => {
+        if (active) setPlanUsageBusy(false);
+      });
+    return () => { active = false; };
+  }, [accessToken]);
+
   const latestAnalysis = data?.recent_analyses?.[0];
   const latestAnalysisId = String(latestAnalysis?.id || latestAnalysis?.analysis_id || "");
 
@@ -138,6 +190,30 @@ export default function HomePage() {
   const alertCount = Number(monitorMetrics.active_alerts || 0);
   const lifecycleCount = Number(monitorMetrics.lifecycle_changes || 0);
   const priorityTotal = Number(metrics.priority_items ?? priorityRisks.length);
+  const usage = (planUsage?.usage && typeof planUsage.usage === "object" ? planUsage.usage : {}) as Record<string, unknown>;
+  const aiCredits = (usage.ai_credits && typeof usage.ai_credits === "object" ? usage.ai_credits : {}) as Record<string, unknown>;
+  const creditHistory = (Array.isArray(usage.ai_credit_history) ? usage.ai_credit_history : [])
+    .map((point) => {
+      const row = point && typeof point === "object" ? point as Record<string, unknown> : {};
+      return { month: String(row.month || ""), used: Math.max(0, Number(row.used || 0)) };
+    })
+    .filter((point) => /^\d{4}-\d{2}$/.test(point.month) && Number.isFinite(point.used));
+  const visibleCreditHistory = creditHistory.slice(creditHistoryRange === "6" ? -6 : -12);
+  const includedCreditsUsed = Math.max(0, Number(aiCredits.used || 0));
+  const monthlyCreditAllowance = Math.max(0, Number(aiCredits.allowance || 0));
+  const monthlyCreditsRemaining = Math.max(0, Number(aiCredits.remaining || 0));
+  const prepaidCredits = Math.max(0, Number(aiCredits.topup_credits || 0));
+  const creditsAreAdmin = aiCredits.is_admin === true;
+  const chartMax = Math.max(4, Math.ceil(Math.max(0, ...visibleCreditHistory.map((point) => point.used)) / 4) * 4);
+  const chartTicks = [chartMax, chartMax * 0.75, chartMax * 0.5, chartMax * 0.25, 0];
+  const chartLeft = 48;
+  const chartRight = 12;
+  const chartTop = 12;
+  const chartBottom = 38;
+  const chartHeight = 180;
+  const chartWidth = 1200;
+  const plotWidth = chartWidth - chartLeft - chartRight;
+  const plotHeight = chartHeight - chartTop - chartBottom;
   const analysisId = String(monitoring?.analysis_id || latestAnalysisId);
   const monitoringHref = analysisId
     ? `/monitoring?analysis_id=${encodeURIComponent(analysisId)}`
@@ -332,6 +408,106 @@ export default function HomePage() {
               ) : <p className="cv-home-activity-empty">Save a BOM analysis or refresh supplier data to see activity here.</p>}
             </section>
           </div>
+
+          <section className="cv-card pad cv-home-credit-usage" aria-labelledby="home-credit-usage-title">
+            <div className="cv-home-credit-header">
+              <div className="cv-home-credit-title">
+                <span className="cv-home-credit-icon" aria-hidden="true"><Icon name="insight" /></span>
+                <div>
+                  <h2 id="home-credit-usage-title">Ask Cadivor credits</h2>
+                  <p>Included monthly credits used by your account.</p>
+                </div>
+              </div>
+              <div className="cv-home-credit-controls">
+                <button
+                  type="button"
+                  className="cv-button small cv-home-credit-export"
+                  onClick={() => exportCreditUsage(visibleCreditHistory)}
+                  disabled={planUsageBusy || planUsageError || !visibleCreditHistory.length}
+                >
+                  Export usage history <Icon name="download" aria-hidden="true" />
+                </button>
+                <label className="cv-home-credit-range-label">
+                  <span className="cv-sr-only">Credit usage period</span>
+                  <select
+                    className="cv-home-credit-range"
+                    value={creditHistoryRange}
+                    onChange={(event) => setCreditHistoryRange(event.target.value as "6" | "12")}
+                  >
+                    <option value="12">Last 12 months</option>
+                    <option value="6">Last 6 months</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="cv-home-credit-summary">
+              {planUsageBusy ? (
+                <span>Loading credit usage…</span>
+              ) : planUsageError ? (
+                <span role="status">Credit usage is temporarily unavailable. Refresh the page to try again.</span>
+              ) : creditsAreAdmin ? (
+                <span>Admin questions do not consume plan credits.</span>
+              ) : monthlyCreditAllowance > 0 ? (
+                <>
+                  <strong>{includedCreditsUsed.toLocaleString()} <span>of {monthlyCreditAllowance.toLocaleString()} monthly credits used</span></strong>
+                  <span>{monthlyCreditsRemaining.toLocaleString()} monthly credits remaining{prepaidCredits > 0 ? ` · ${prepaidCredits.toLocaleString()} prepaid credits` : ""}</span>
+                </>
+              ) : (
+                <>
+                  <strong>{includedCreditsUsed.toLocaleString()} <span>included credits used this month</span></strong>
+                  <span>{prepaidCredits.toLocaleString()} prepaid credits available</span>
+                </>
+              )}
+            </div>
+
+            {!planUsageBusy && !planUsageError && visibleCreditHistory.length ? (
+              <>
+                <div className="cv-home-credit-legend"><span aria-hidden="true" />Included monthly credits used</div>
+                <div className="cv-home-credit-chart-wrap">
+                  <svg
+                    className="cv-home-credit-chart"
+                    viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+                    role="img"
+                    aria-label={`Ask Cadivor included monthly credit usage over the last ${creditHistoryRange} months`}
+                    preserveAspectRatio="none"
+                  >
+                    {chartTicks.map((tick, index) => {
+                      const y = chartTop + ((chartMax - tick) / chartMax) * plotHeight;
+                      return (
+                        <g key={`${tick}-${index}`}>
+                          <line x1={chartLeft} x2={chartWidth - chartRight} y1={y} y2={y} className="cv-home-credit-gridline" />
+                          <text x={chartLeft - 10} y={y + 4} className="cv-home-credit-axis-label" textAnchor="end">{Math.round(tick)}</text>
+                        </g>
+                      );
+                    })}
+                    {visibleCreditHistory.map((point, index) => {
+                      const slotWidth = plotWidth / visibleCreditHistory.length;
+                      const barWidth = Math.min(30, slotWidth * 0.38);
+                      const barHeight = point.used > 0 ? Math.max(2, (point.used / chartMax) * plotHeight) : 0;
+                      const x = chartLeft + index * slotWidth + (slotWidth - barWidth) / 2;
+                      const y = chartTop + plotHeight - barHeight;
+                      const date = new Date(`${point.month}-01T00:00:00Z`);
+                      const monthText = formatCreditMonth(point.month);
+                      const yearText = Number.isFinite(date.getTime()) ? String(date.getUTCFullYear()) : point.month;
+                      return (
+                        <g key={point.month}>
+                          {point.used > 0 ? (
+                            <rect x={x} y={y} width={barWidth} height={barHeight} rx="4" className="cv-home-credit-bar">
+                              <title>{`${monthText} ${yearText}: ${point.used.toLocaleString()} included credits used`}</title>
+                            </rect>
+                          ) : null}
+                          <text x={chartLeft + index * slotWidth + slotWidth / 2} y={chartHeight - 9} className="cv-home-credit-month-label" textAnchor="middle">{monthText}</text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+                </div>
+                <p className="cv-home-credit-note">Prepaid credits are shown in your balance and are not included in this monthly-plan usage chart.</p>
+              </>
+            ) : null}
+            <Link className="cv-home-credit-link" href="/ask-cadivor">Open Ask Cadivor <span aria-hidden="true">→</span></Link>
+          </section>
 
           <section className="cv-home-get-started" aria-labelledby="home-start-title">
             <div className="cv-home-get-started-heading"><div><span className="cv-eyebrow">Your next steps</span><h2 id="home-start-title">Get started</h2></div><span className="cv-home-workspace-count">{Number(metrics.saved_analyses || 0)} saved analyses</span></div>
