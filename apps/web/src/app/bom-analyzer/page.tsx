@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { Icon } from "@/components/Icons";
 import { Shell } from "@/components/Shell";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
@@ -184,6 +184,7 @@ export default function BomAnalyzerPage() {
   const [recentReports, setRecentReports] = useState<Array<Record<string, unknown>>>([]);
   const [reportsBusy, setReportsBusy] = useState(true);
   const [reportsError, setReportsError] = useState("");
+  const [isDraggingBom, setIsDraggingBom] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [projectName, setProjectName] = useState("");
   const [bomName, setBomName] = useState("");
@@ -831,7 +832,9 @@ export default function BomAnalyzerPage() {
 
   const visibleReports = recentReports
     .filter((row) => row.id || row.analysis_id)
-    .slice(0, 3);
+    .sort((a, b) => Date.parse(String(b.created_at || "")) - Date.parse(String(a.created_at || "")))
+    .slice(0, 5);
+  const latestSavedReport = visibleReports[0];
   const canAnalyze = Boolean(
     file &&
       !intakeDirty &&
@@ -1005,15 +1008,28 @@ export default function BomAnalyzerPage() {
             </label>
           </div>
 
-          <div className="cv-upload-zone cv-bom-upload-zone cv-bom-dropzone">
+          <div
+            className={`cv-upload-zone cv-bom-upload-zone cv-bom-dropzone${isDraggingBom ? " is-dragging" : ""}`}
+            onDragOver={(event: DragEvent<HTMLDivElement>) => {
+              event.preventDefault();
+              setIsDraggingBom(true);
+            }}
+            onDragLeave={() => setIsDraggingBom(false)}
+            onDrop={(event: DragEvent<HTMLDivElement>) => {
+              event.preventDefault();
+              setIsDraggingBom(false);
+              const droppedFile = event.dataTransfer.files?.[0];
+              if (droppedFile) void onFileChosen(droppedFile);
+            }}
+          >
             <div className="cv-bom-upload-icon" aria-hidden="true">
               <Icon name="upload" />
             </div>
-            <h3>{file ? (sourceAnalysisId ? savedBomNameForAnalysis || bomName : file.name) : "New analysis"}</h3>
+            <h3>{file ? (sourceAnalysisId ? savedBomNameForAnalysis || bomName : file.name) : "Drop your BOM file here"}</h3>
             <p>
               {sourceAnalysisId
                 ? "This saved BOM is ready to analyze. Review the part list below or choose a different file."
-                : "Upload a CSV or XLSX BOM. Add Parent MPN and Line Type columns when you want to roll component risk up to assemblies."}
+                : "Choose a CSV or XLSX file, or drag it into this area. Add Parent MPN and Line Type columns for assembly-level risk roll-ups."}
             </p>
             <div className="cv-bom-upload-controls">
               <label className="cv-bom-file-picker">
@@ -1049,10 +1065,10 @@ export default function BomAnalyzerPage() {
                 </button>
               </div>
             </div>
-            <small className="cv-small-note">
-              Illustrative quantities and project grouping; supplier evidence is fetched live when available.
+            <small className="cv-small-note cv-bom-evidence-note">
+              Supplier evidence is fetched live when available.
             </small>
-            <div className="cv-small-note" style={{ display: "flex", gap: 14, flexWrap: "wrap", justifyContent: "center" }}>
+            <div className="cv-small-note cv-bom-template-links">
               <a href="/templates/cadivor-basic-bom-template.csv" download>Download basic BOM CSV template</a>
               <a href="/templates/cadivor-plm-erp-bom-template.csv" download>Download PLM / ERP item template</a>
             </div>
@@ -1269,11 +1285,52 @@ export default function BomAnalyzerPage() {
           ) : null}
         </section>
 
-        <aside className="cv-bom-side-cards" aria-label="First-run guidance and recent analyses">
-          {!file && !savedAnalysisId && !analyzing && !analyzeError ? (
+        <aside className="cv-bom-side-cards" aria-label="Saved review and getting started">
+          {!file && !savedAnalysisId && !analyzing && !analyzeError && latestSavedReport ? (
+            <section className="cv-card pad cv-bom-side-card cv-bom-resume-card" aria-labelledby="cv-bom-resume-title">
+              <span className="cv-eyebrow">Continue your work</span>
+              <h2 id="cv-bom-resume-title" className="cv-card-title">Continue a saved review</h2>
+              <p className="cv-card-subtitle">Pick up with your most recently saved BOM analysis.</p>
+              <div className="cv-bom-resume-summary">
+                <strong>{userFacingLabel(latestSavedReport.project_name || latestSavedReport.bom_name || latestSavedReport.filename, "BOM analysis")}</strong>
+                <span>
+                  {userFacingLabel(latestSavedReport.bom_name || latestSavedReport.filename, "Saved BOM")}
+                  {latestSavedReport.revision ? ` · Rev ${String(latestSavedReport.revision)}` : ""}
+                </span>
+                <span>
+                  {latestSavedReport.total_parts != null ? `${String(latestSavedReport.total_parts)} parts` : "Part count not recorded"}
+                  {" · "}
+                  {latestSavedReport.health_score != null && Number.isFinite(Number(latestSavedReport.health_score))
+                    ? `Health ${Math.round(Number(latestSavedReport.health_score))}`
+                    : userFacingLabel(latestSavedReport.health_status, "Needs verification")}
+                </span>
+              </div>
+              <Link
+                className="cv-button primary cv-bom-resume-action"
+                href={`/reports/${encodeURIComponent(String(latestSavedReport.id || latestSavedReport.analysis_id || ""))}`}
+              >
+                Open saved analysis <Icon name="arrow" aria-hidden="true" />
+              </Link>
+              <div className="cv-bom-resume-steps" aria-label="Next steps">
+                <span><b>1</b> Review evidence</span>
+                <span><b>2</b> Record a decision</span>
+                <span><b>3</b> Monitor selected parts</span>
+              </div>
+            </section>
+          ) : null}
+
+          {!file && !savedAnalysisId && !analyzing && !analyzeError && !latestSavedReport && reportsBusy ? (
+            <section className="cv-card pad cv-bom-side-card" aria-live="polite">
+              <h2 className="cv-card-title">Your saved work</h2>
+              <p className="cv-bom-recent-state">Loading saved analyses…</p>
+            </section>
+          ) : null}
+
+          {!file && !savedAnalysisId && !analyzing && !analyzeError && !latestSavedReport && !reportsBusy && !reportsError ? (
             <section className="cv-card pad cv-bom-side-card cv-bom-checklist-card" aria-labelledby="cv-bom-first-run-title">
-              <h2 id="cv-bom-first-run-title" className="cv-card-title">First-run checklist</h2>
-              <p className="cv-card-subtitle">A guided path from your first BOM to ongoing follow-up.</p>
+              <span className="cv-eyebrow">A simple workflow</span>
+              <h2 id="cv-bom-first-run-title" className="cv-card-title">Get started</h2>
+              <p className="cv-card-subtitle">From your first BOM to an evidence-backed engineering decision.</p>
               <ol className="cv-bom-checklist">
                 <li>
                   <span className="cv-bom-check-icon cv-bom-check-number">1</span>
@@ -1299,11 +1356,22 @@ export default function BomAnalyzerPage() {
             </section>
           ) : null}
 
-          <section className="cv-card pad cv-bom-side-card cv-bom-recent-card">
+          {!file && !savedAnalysisId && !analyzing && !analyzeError && reportsError ? (
+            <section className="cv-card pad cv-bom-side-card" aria-labelledby="cv-bom-recent-error-title">
+              <h2 id="cv-bom-recent-error-title" className="cv-card-title">Continue your review</h2>
+              <p className="cv-bom-recent-state" role="alert">
+                Saved analyses could not load. <Link href="/reports">Open saved analyses</Link>.
+              </p>
+            </section>
+          ) : null}
+        </aside>
+
+        <section className="cv-card pad cv-bom-recent-card" aria-labelledby="cv-bom-recent-title">
             <div className="cv-bom-recent-heading">
               <div>
-                <h2 className="cv-card-title">Recent analyses</h2>
-                <p className="cv-card-subtitle">Reopen any saved analysis whenever you are ready.</p>
+                <span className="cv-eyebrow">Saved work</span>
+                <h2 id="cv-bom-recent-title" className="cv-card-title">Recent analyses</h2>
+                <p className="cv-card-subtitle">Return to a report, check its review status, or open the full report.</p>
               </div>
               <Link href="/reports" className="cv-bom-view-all">View all</Link>
             </div>
@@ -1318,13 +1386,13 @@ export default function BomAnalyzerPage() {
               <div className="cv-bom-recent-table-wrap">
                 <table className="cv-bom-recent-table">
                   <thead>
-                    <tr><th scope="col">File</th><th scope="col">Project</th><th scope="col">Health</th><th scope="col">Status</th></tr>
+                    <tr><th scope="col">Project</th><th scope="col">BOM / revision</th><th scope="col">Parts</th><th scope="col">Health</th><th scope="col">Status</th><th scope="col">Report</th></tr>
                   </thead>
                   <tbody>
                     {visibleReports.map((row) => {
                       const id = String(row.id || row.analysis_id || "");
-                      const title = userFacingLabel(row.filename || row.bom_name || row.project_name, "BOM analysis");
-                      const revisionLabel = row.revision ? ` · rev ${String(row.revision)}` : "";
+                      const projectLabel = userFacingLabel(row.project_name, row.bom_name || row.filename || "BOM analysis");
+                      const bomLabel = userFacingLabel(row.bom_name || row.filename, "Saved BOM");
                       const numericHealth = Number(row.health_score);
                       const hasHealth = row.health_score !== null && row.health_score !== undefined && String(row.health_score).trim() !== "" && Number.isFinite(numericHealth);
                       const healthLabel = hasHealth ? `${Math.round(numericHealth)}` : "Not scored";
@@ -1333,13 +1401,22 @@ export default function BomAnalyzerPage() {
                       return (
                         <tr key={id}>
                           <td>
-                            <Link href={`/reports/${encodeURIComponent(id)}`} className="cv-bom-recent-file" title={`${title}${revisionLabel}`}>
-                              {title}{revisionLabel}
+                            <Link href={`/reports/${encodeURIComponent(id)}`} className="cv-bom-recent-project" title={projectLabel}>
+                              {projectLabel}
                             </Link>
                           </td>
-                          <td className="cv-bom-recent-project">{userFacingLabel(row.project_name, "—")}</td>
+                          <td>
+                            <span className="cv-bom-recent-bom" title={bomLabel}>{bomLabel}</span>
+                            <small className="cv-bom-recent-revision">{row.revision ? `Rev ${String(row.revision)}` : "Revision not recorded"}</small>
+                          </td>
+                          <td>{row.total_parts != null && Number.isFinite(Number(row.total_parts)) ? Number(row.total_parts) : "—"}</td>
                           <td><span className={`cv-bom-recent-badge ${hasHealth ? "is-health" : "is-muted"}`}>{healthLabel}</span></td>
                           <td><span className={`cv-bom-recent-badge ${needsVerification ? "is-review" : "is-complete"}`}>{needsVerification ? "Needs verification" : "Complete"}</span></td>
+                          <td>
+                            <Link href={`/reports/${encodeURIComponent(id)}`} className="cv-bom-report-link" aria-label={`View report for ${projectLabel}`}>
+                              <Icon name="report" aria-hidden="true" /> View report <span aria-hidden="true">→</span>
+                            </Link>
+                          </td>
                         </tr>
                       );
                     })}
@@ -1352,7 +1429,7 @@ export default function BomAnalyzerPage() {
               </p>
             )}
           </section>
-        </aside>
+        </section>
       </div>
     </Shell>
   );
