@@ -900,6 +900,7 @@ export default function BomAnalyzerPage() {
 
   return (
     <Shell session={session}>
+      <div className="cv-bom-page">
       <PageHeader
         meta={PAGE_META.bom}
         actions={
@@ -917,6 +918,7 @@ export default function BomAnalyzerPage() {
       >
         <section className="cv-card pad cv-bom-create-card">
           <div>
+            <span className="cv-eyebrow cv-bom-create-eyebrow">New analysis</span>
             <h2 className="cv-card-title">Create a BOM analysis</h2>
             <p className="cv-card-subtitle">
               Add project details, upload the file, then review validation before analysis.
@@ -1429,6 +1431,7 @@ export default function BomAnalyzerPage() {
               </p>
             )}
           </section>
+      </div>
       </div>
     </Shell>
   );
