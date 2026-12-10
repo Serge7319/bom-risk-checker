@@ -219,7 +219,7 @@ export default function HomePage() {
                     const mpn = String(item.mpn || "Component");
                     return (
                       <tr className={`cv-home-risk-row cv-home-risk-row--${prioritySeverityClass(level)}`} key={`${id}-${String(item.mpn || index)}`}>
-                        <td><strong>{id ? <Link href={reportHref(id)}>{mpn}</Link> : mpn}</strong><small>{[userFacingLabel(item.project_name, ""), userFacingLabel(item.bom_name, "")].filter(Boolean).join(" · ") || evidenceSourceLabel(item.evidence_source)}</small></td>
+                        <td><strong>{id ? <Link href={reportHref(id)}>{mpn}</Link> : mpn}</strong></td>
                         <td className="cv-home-risk-issue">{item.why ? cleanUserText(item.why) : userFacingLabel(item.bom_name, "BOM finding")}</td>
                         <td><span className={`cv-home-severity-chip ${prioritySeverityClass(level)}`}>{level}</span></td>
                         <td>{id ? <Link className="cv-home-review-action" href={reportHref(id)}>Review <span aria-hidden="true">→</span></Link> : <span className="cv-badge gray">No report</span>}</td>
@@ -275,12 +275,21 @@ export default function HomePage() {
                         const id = String(analysis.id || analysis.analysis_id || "");
                         const score = analysis.health_score == null ? null : Math.round(Number(analysis.health_score));
                         const healthTone = score == null ? "gray" : score >= 80 ? "green" : score >= 60 ? "amber" : "red";
+                        const healthStatus = String(analysis.health_status || "").trim();
+                        const healthLabel = healthStatus || "Not scored";
+                        const verificationCount = Number(analysis.needs_verification_count || 0);
+                        const healthReason = healthStatus.toLowerCase().includes("verification")
+                          ? verificationCount > 0
+                            ? `Health score is withheld because ${verificationCount} component${verificationCount === 1 ? "" : "s"} need supplier evidence verification.`
+                            : "Health score is withheld because supplier evidence is incomplete."
+                          : "No health score was saved for this analysis.";
+                        const projectName = userFacingLabel(analysis.project_name, "—");
                         return (
                           <tr key={id || index}>
-                            <td><strong>{userFacingLabel(analysis.project_name, "—")}</strong></td>
+                            <td><strong>{id ? <Link className="cv-home-project-link" href={reportHref(id)}>{projectName}</Link> : projectName}</strong></td>
                             <td><strong>{userFacingLabel(analysis.bom_name || analysis.filename, "Saved BOM")}</strong><small>{analysis.revision ? `rev ${cleanUserText(analysis.revision)}` : ""}</small></td>
                             <td>{String(analysis.total_parts ?? "—")}</td>
-                            <td>{score == null || !Number.isFinite(score) ? <span className="cv-home-health-chip is-gray">—</span> : <span className={`cv-home-health-chip is-${healthTone}`}>{score}<small>/100</small></span>}</td>
+                            <td>{score == null || !Number.isFinite(score) ? <span className="cv-home-health-chip is-gray" title={healthReason}>{healthLabel}</span> : <span className={`cv-home-health-chip is-${healthTone}`}>{score}<small>/100</small></span>}</td>
                             <td>{id ? <Link className="cv-home-report-action" href={reportHref(id)}><Icon name="report" className="cv-home-report-icon" aria-hidden="true" />View report <span aria-hidden="true">→</span></Link> : "—"}</td>
                           </tr>
                         );
