@@ -1429,7 +1429,6 @@ export default function BomAnalyzerPage() {
               </p>
             )}
           </section>
-        </section>
       </div>
     </Shell>
   );
