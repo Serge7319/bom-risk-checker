@@ -7273,3 +7273,554 @@ button {
 .cv-home-workflow-step > span { font-size: 11px; }
 .cv-home-workflow-step strong { font-size: 12px; }
 .cv-home-workflow-step small { font-size: 10px; }
+
+/* BOM Analyzer visual refinement: premium surfaces, stronger actions, aligned headings. */
+.cv-main:has(.cv-bom-page) {
+  max-width: none;
+  padding: 34px clamp(24px, 2.8vw, 54px) 60px;
+}
+
+.cv-bom-page {
+  --bom-blue: #2869e8;
+  --bom-blue-dark: #1b4f9d;
+  --bom-ink: #172b49;
+  width: 100%;
+  max-width: 2048px;
+  margin-inline: auto;
+  color: var(--bom-ink);
+  background:
+    radial-gradient(ellipse at 96% 0%, rgba(83, 139, 238, 0.09), transparent 28%),
+    radial-gradient(ellipse at 0% 12%, rgba(133, 169, 232, 0.08), transparent 24%);
+}
+
+.cv-bom-page .cv-page-header {
+  position: relative;
+  overflow: hidden;
+  align-items: center;
+  margin-bottom: 22px;
+  padding: 22px 26px;
+  border: 1px solid #d6e2f4;
+  border-radius: 20px;
+  background: linear-gradient(112deg, #ffffff 0%, #f7faff 59%, #edf4ff 100%);
+  box-shadow: 0 12px 30px rgba(30, 66, 122, 0.08);
+}
+
+.cv-bom-page .cv-page-header::after {
+  content: "";
+  position: absolute;
+  right: -76px;
+  top: -128px;
+  width: 290px;
+  height: 290px;
+  border: 1px solid rgba(50, 107, 201, 0.12);
+  border-radius: 50%;
+  box-shadow: 0 0 0 24px rgba(50, 107, 201, 0.025), 0 0 0 50px rgba(50, 107, 201, 0.02);
+  pointer-events: none;
+}
+
+.cv-bom-page .cv-page-head-copy,
+.cv-bom-page .cv-header-actions {
+  position: relative;
+  z-index: 1;
+}
+
+.cv-bom-page .cv-page-head-icon {
+  width: 52px;
+  height: 52px;
+  border: 1px solid rgba(255, 255, 255, 0.56);
+  border-radius: 16px;
+  background: linear-gradient(145deg, #1f5fd8, #5791f1);
+  color: #fff;
+  box-shadow: 0 9px 18px rgba(41, 101, 211, 0.24);
+}
+
+.cv-bom-page .cv-eyebrow {
+  color: #4473b8;
+}
+
+.cv-bom-page .cv-page-header h1 {
+  color: #142b4c;
+  font-size: clamp(30px, 2.5vw, 36px);
+  letter-spacing: -0.045em;
+}
+
+.cv-bom-page .cv-page-description {
+  color: #5f7391;
+  font-size: 15px;
+}
+
+.cv-bom-page .cv-header-actions .cv-button {
+  min-height: 44px;
+  border-radius: 12px;
+  box-shadow: 0 3px 9px rgba(32, 58, 96, 0.05);
+}
+
+.cv-bom-workspace-grid {
+  grid-template-columns: minmax(0, 1.25fr) minmax(380px, 0.75fr);
+  gap: 20px;
+}
+
+.cv-bom-create-card,
+.cv-bom-side-card,
+.cv-bom-recent-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid #d9e4f2;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 12px 28px rgba(26, 53, 94, 0.075);
+}
+
+.cv-bom-create-card {
+  padding: 26px !important;
+}
+
+.cv-bom-side-card {
+  padding: 26px !important;
+}
+
+.cv-bom-create-card::before,
+.cv-bom-recent-card::before,
+.cv-bom-checklist-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  background: linear-gradient(90deg, #2869e8 0%, #4e8bf0 54%, #7d79e8 100%);
+}
+
+.cv-bom-create-card > div:first-child {
+  position: relative;
+}
+
+.cv-bom-create-eyebrow,
+.cv-bom-resume-card > .cv-eyebrow {
+  min-height: 13px;
+  margin: 0 0 7px;
+  font-size: 10px;
+  letter-spacing: 0.13em;
+}
+
+.cv-bom-create-eyebrow {
+  color: #4f79ba !important;
+}
+
+.cv-bom-create-card > div:first-child > .cv-card-title,
+.cv-bom-side-card h2,
+.cv-bom-recent-card h2 {
+  color: #17345d;
+  font-size: 22px;
+  font-weight: 820;
+  line-height: 1.22;
+  letter-spacing: -0.03em;
+}
+
+.cv-bom-create-card .cv-card-subtitle,
+.cv-bom-side-card .cv-card-subtitle,
+.cv-bom-recent-card .cv-card-subtitle {
+  font-size: 14px;
+  line-height: 1.55;
+  color: #6d7f98;
+}
+
+.cv-bom-fields {
+  gap: 14px !important;
+  margin-top: 22px !important;
+  margin-bottom: 22px !important;
+}
+
+.cv-bom-fields .cv-field {
+  gap: 8px;
+  color: #385273;
+  font-size: 13px;
+  font-weight: 740;
+}
+
+.cv-bom-fields .cv-field input {
+  min-height: 50px;
+  border: 1px solid #d6e1ef;
+  border-radius: 13px;
+  background: #fbfdff;
+  color: #1d3558;
+  font-size: 14px;
+  transition: background 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.cv-bom-fields .cv-field input:focus {
+  border-color: #6a9beb;
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(40, 105, 232, 0.12);
+}
+
+.cv-bom-dropzone {
+  position: relative;
+  isolation: isolate;
+  min-height: 258px;
+  margin-top: 22px;
+  padding: 32px 26px;
+  overflow: hidden;
+  border: 1.5px dashed #8eafe5;
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 93% 8%, rgba(77, 133, 226, 0.11), transparent 27%),
+    linear-gradient(137deg, #f0f6ff 0%, #f8fbff 53%, #f4f8ff 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 22px rgba(35, 83, 151, 0.055);
+  transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.cv-bom-dropzone:hover,
+.cv-bom-dropzone.is-dragging {
+  border-color: #3978df;
+  background:
+    radial-gradient(circle at 93% 8%, rgba(77, 133, 226, 0.16), transparent 27%),
+    linear-gradient(137deg, #eaf2ff 0%, #f6f9ff 53%, #edf4ff 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 27px rgba(35, 83, 151, 0.09), 0 0 0 4px rgba(40, 105, 232, 0.08);
+}
+
+.cv-bom-upload-icon {
+  width: 52px;
+  height: 52px;
+  margin-bottom: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  border-radius: 16px;
+  background: linear-gradient(145deg, #2869e8, #5a91ec);
+  color: #fff;
+  box-shadow: 0 9px 18px rgba(40, 105, 232, 0.22);
+}
+
+.cv-bom-upload-icon svg {
+  width: 23px;
+  height: 23px;
+}
+
+.cv-bom-dropzone h3 {
+  color: #18375f;
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+
+.cv-bom-dropzone p {
+  max-width: 650px;
+  margin-top: 9px;
+  margin-bottom: 18px;
+  color: #6b7f9a;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.cv-bom-upload-controls {
+  gap: 12px;
+  margin-bottom: 13px;
+}
+
+.cv-bom-file-picker {
+  gap: 12px;
+  padding: 6px 10px 6px 7px;
+  border-color: #d6e3f5;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.91);
+  box-shadow: 0 4px 12px rgba(27, 63, 116, 0.055);
+  color: #637995;
+  font-size: 13px;
+}
+
+.cv-bom-file-picker > span {
+  padding: 9px 13px;
+  border: 0;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #2869e8, #3d7cec);
+  color: #fff;
+  font-weight: 780;
+  box-shadow: 0 5px 11px rgba(40, 105, 232, 0.19);
+}
+
+.cv-bom-upload-actions .cv-button,
+.cv-bom-sample-button {
+  min-height: 42px;
+  border-color: #cbd9ed;
+  border-radius: 11px;
+  background: #fff;
+  color: #355478;
+  box-shadow: 0 4px 10px rgba(27, 63, 116, 0.05);
+  transition: border-color 160ms ease, color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.cv-bom-upload-actions .cv-button:hover,
+.cv-bom-sample-button:hover {
+  transform: translateY(-1px);
+  border-color: #8db0e8;
+  color: #1f5ab5;
+  box-shadow: 0 7px 14px rgba(35, 83, 151, 0.1);
+}
+
+.cv-bom-evidence-note {
+  display: block;
+  margin-top: 6px;
+  color: #71839d;
+  font-size: 12px;
+}
+
+.cv-bom-template-links {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-top: 8px;
+  color: #5f7594;
+  font-size: 12px;
+}
+
+.cv-bom-template-links a {
+  color: #2b65c7;
+  font-weight: 690;
+  text-underline-offset: 3px;
+}
+
+.cv-bom-template-links a:hover {
+  color: #174b9b;
+  text-decoration: underline;
+}
+
+.cv-bom-resume-card {
+  border: 0;
+  background: linear-gradient(145deg, #16345f 0%, #214d86 64%, #2864aa 100%);
+  color: #fff;
+  box-shadow: 0 16px 34px rgba(22, 54, 100, 0.2);
+}
+
+.cv-bom-resume-card::after {
+  content: "";
+  position: absolute;
+  right: -94px;
+  top: -118px;
+  width: 230px;
+  height: 230px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 50%;
+  box-shadow: 0 0 0 24px rgba(255, 255, 255, 0.035), 0 0 0 50px rgba(255, 255, 255, 0.025);
+  pointer-events: none;
+}
+
+.cv-bom-resume-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.cv-bom-resume-card > .cv-eyebrow {
+  color: #bcd5f8;
+}
+
+.cv-bom-resume-card h2,
+.cv-bom-resume-card .cv-card-subtitle {
+  color: #fff;
+}
+
+.cv-bom-resume-card .cv-card-subtitle {
+  color: #d3e1f5;
+}
+
+.cv-bom-resume-summary {
+  border-color: rgba(255, 255, 255, 0.76);
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 8px 18px rgba(9, 28, 56, 0.12);
+}
+
+.cv-bom-resume-summary strong {
+  color: #17365e;
+  font-size: 16px;
+}
+
+.cv-bom-resume-summary span {
+  color: #5e7390;
+}
+
+.cv-bom-resume-card .cv-bom-resume-action {
+  min-height: 44px;
+  border: 1px solid #fff;
+  border-radius: 11px;
+  background: #fff;
+  color: #1c539e;
+  box-shadow: 0 6px 13px rgba(6, 25, 55, 0.16);
+}
+
+.cv-bom-resume-card .cv-bom-resume-action:hover {
+  transform: translateY(-1px);
+  background: #f0f6ff;
+  color: #164584;
+}
+
+.cv-bom-resume-steps {
+  border-top-color: rgba(255, 255, 255, 0.2);
+  color: #e0eafa;
+}
+
+.cv-bom-resume-steps b {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.cv-bom-checklist-card {
+  background: linear-gradient(145deg, #fff 0%, #f5f8ff 100%);
+}
+
+.cv-bom-recent-card {
+  padding: 24px !important;
+  border-color: #d8e3f1;
+  box-shadow: 0 13px 30px rgba(26, 53, 94, 0.07);
+}
+
+.cv-bom-recent-heading h2 {
+  margin: 4px 0 5px;
+  font-size: 23px;
+}
+
+.cv-bom-recent-heading .cv-eyebrow {
+  margin-bottom: 6px;
+}
+
+.cv-bom-view-all {
+  padding: 9px 13px;
+  border: 1px solid #d5e1f0;
+  border-radius: 10px;
+  background: #fff;
+  color: #2e62ad;
+  font-size: 13px;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.cv-bom-view-all:hover {
+  border-color: #9db9e2;
+  background: #f4f8ff;
+  text-decoration: none;
+}
+
+.cv-bom-recent-table-wrap {
+  margin-top: 18px;
+  border-color: #d9e4f2;
+  border-radius: 14px;
+  box-shadow: 0 4px 12px rgba(28, 57, 98, 0.035);
+}
+
+.cv-bom-recent-table th {
+  padding: 13px 15px;
+  background: linear-gradient(180deg, #f1f6fe 0%, #eaf1fb 100%);
+  color: #526b8a;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+}
+
+.cv-bom-recent-table td {
+  padding: 15px;
+  border-top-color: #e8eef7;
+  color: #3d526f;
+  font-size: 14px;
+}
+
+.cv-bom-recent-table tbody tr {
+  transition: background 140ms ease;
+}
+
+.cv-bom-recent-table tbody tr:hover {
+  background: #f7faff;
+}
+
+.cv-bom-recent-project {
+  color: #245fbd;
+  font-weight: 760;
+}
+
+.cv-bom-recent-bom {
+  color: #233d60;
+  font-weight: 740;
+}
+
+.cv-bom-recent-badge {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.cv-bom-recent-badge.is-health {
+  background: #eaf2ff;
+  color: #285ea9;
+}
+
+.cv-bom-recent-badge.is-review {
+  background: #fff4df;
+  color: #996000;
+}
+
+.cv-bom-report-link {
+  color: #245fbd;
+  font-size: 14px;
+}
+
+.cv-bom-report-link svg {
+  color: #3574d5;
+}
+
+.cv-bom-page .cv-button:focus-visible,
+.cv-bom-page a:focus-visible,
+.cv-bom-page .cv-field input:focus-visible,
+.cv-bom-page .cv-bom-file-picker:focus-within {
+  outline: 3px solid rgba(47, 113, 223, 0.32);
+  outline-offset: 3px;
+}
+
+@media (max-width: 960px) {
+  .cv-bom-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 700px) {
+  .cv-main:has(.cv-bom-page) {
+    padding: 20px 14px 36px;
+  }
+
+  .cv-bom-page .cv-page-header {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 20px;
+  }
+
+  .cv-bom-page .cv-page-header h1 {
+    font-size: 29px;
+  }
+
+  .cv-bom-page .cv-page-description {
+    font-size: 14px;
+  }
+
+  .cv-bom-create-card,
+  .cv-bom-recent-card {
+    padding: 19px !important;
+  }
+
+  .cv-bom-dropzone {
+    min-height: 0;
+    padding: 26px 17px;
+  }
+
+  .cv-bom-dropzone h3 {
+    font-size: 19px;
+  }
+
+  .cv-bom-upload-controls,
+  .cv-bom-upload-actions {
+    flex-direction: column;
+  }
+
+  .cv-bom-file-picker,
+  .cv-bom-upload-actions,
+  .cv-bom-upload-actions .cv-button {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .cv-bom-recent-heading {
+    align-items: flex-start;
+  }
+}
