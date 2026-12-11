@@ -166,9 +166,9 @@ def calculate_risk(part_data: dict) -> dict:
 
     Missing fields and incomplete provider coverage never become low risk,
     obsolescence, stockout, or supplier concentration. Positive risk findings
-    remain actionable when verified; a clean result is shown as Low only when
-    lifecycle, complete inventory, and multi-provider coverage were all
-    actually assessed.
+    remain actionable when verified. A Low result requires either complete
+    assessment coverage or an Active lifecycle with current stock from at least
+    two authorized distributors that collectively covers BOM demand.
     """
     part_data = part_data if isinstance(part_data, dict) else {}
     envelope = _field_evidence(part_data)
@@ -183,6 +183,7 @@ def calculate_risk(part_data: dict) -> dict:
     evidence_count = 0
     lifecycle_live = lifecycle_field.get("evidence_class") == "live-authorized-supplier"
     lifecycle_status = ""
+    lifecycle_text = ""
     if lifecycle_live:
         lifecycle_status = str(
             part_data.get("Lifecycle") or part_data.get("lifecycle_status")
@@ -225,6 +226,27 @@ def calculate_risk(part_data: dict) -> dict:
         if isinstance(item, dict)
     }
     verified_stock_source_count = len(stock_sources & _AUTHORIZED_SOURCES)
+    positive_stock_sources = {
+        "".join(character for character in str(item.get("source") or "").casefold() if character.isalnum())
+        for item in stock_field.get("sources", [])
+        if isinstance(item, dict)
+        and parse_stock_total(item.get("stock", item.get("stock_total"))) is not None
+        and parse_stock_total(item.get("stock", item.get("stock_total"))) > 0
+    } & _AUTHORIZED_SOURCES
+    identity_field = fields.get("identity") if isinstance(fields.get("identity"), dict) else {}
+    identity_live = identity_field.get("evidence_class") == "live-authorized-supplier"
+    active_lifecycle = lifecycle_live and lifecycle_text.strip() == "active"
+    multi_source_stock_covers_bom = bool(
+        active_lifecycle
+        and identity_live
+        and stock_live
+        and stock_complete
+        and stock_total is not None
+        and quantity is not None
+        and quantity > 0
+        and stock_total >= quantity
+        and len(positive_stock_sources) >= 2
+    )
     if stock_live and stock_complete and stock_total is not None:
         evidence_count += 1
         if stock_total == 0:
@@ -254,8 +276,6 @@ def calculate_risk(part_data: dict) -> dict:
         part_data.get("Supplier Count", part_data.get("supplier_count"))
     )
     coverage_complete, configured_count = _coverage_complete(part_data)
-    identity_field = fields.get("identity") if isinstance(fields.get("identity"), dict) else {}
-    identity_live = identity_field.get("evidence_class") == "live-authorized-supplier"
     if supplier_count is not None and supplier_count == 0 and coverage_complete:
         evidence_count += 1
         score += 35
@@ -272,9 +292,13 @@ def calculate_risk(part_data: dict) -> dict:
             else:
                 score += 5
                 reasons.append("Only two checked suppliers returned this exact part")
-    elif supplier_count is not None and supplier_count <= 2:
+    elif supplier_count is not None and supplier_count <= 2 and not multi_source_stock_covers_bom:
         reasons.append(
             "Supplier concentration is not assessed because multi-provider lookup coverage is incomplete"
+        )
+    elif multi_source_stock_covers_bom and not coverage_complete:
+        reasons.append(
+            "Verified stock from at least two authorized distributors covers BOM quantity; supplier query coverage remains partial"
         )
 
     lead_time_value = _number(
@@ -313,12 +337,16 @@ def calculate_risk(part_data: dict) -> dict:
         risk_level = "High"
     elif score >= 30:
         risk_level = "Medium"
+    elif score <= 20 and multi_source_stock_covers_bom:
+        risk_level = "Low"
     elif evidence_count and clean_assessment_complete:
         risk_level = "Low"
     else:
         risk_level = "Needs verification"
 
-    assessed_score = score if evidence_count and (score > 0 or clean_assessment_complete) else None
+    assessed_score = score if evidence_count and (
+        score > 0 or clean_assessment_complete or multi_source_stock_covers_bom
+    ) else None
     assessment_basis_note = str(part_data.get("assessment_basis_note") or "").strip()
     if assessment_basis_note and assessment_basis_note not in reasons:
         reasons.append(assessment_basis_note)

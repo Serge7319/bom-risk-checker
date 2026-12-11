@@ -223,59 +223,88 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
     price_currency = part.get("unit_price_currency") or part.get("currency") or ""
     price_quantity = row.get("effective_quantity") or row.get("quantity") or row.get("Quantity")
     if verified and offers:
-        from src.saved_bom_cost import select_supplier_offer
+        import math
 
-        price_source_filter = (
-            explicit_price_source if _is_distributor_label(explicit_price_source) else ""
+        from src.saved_bom_cost import (
+            normalize_currency_code,
+            price_number,
+            select_supplier_offer,
         )
-        if price is not None:
-            matching_price_offer = select_supplier_offer(
+
+        # Stock selection and price selection are independent. Compare every
+        # current, exact-MPN authorized offer whose quantity break applies, then
+        # keep the lowest one in a single currency. Never compare amounts in
+        # different currencies as if they were equivalent.
+        candidates = []
+        seen_price_points: set[tuple[str, str, float]] = set()
+        for offer in offers:
+            if not isinstance(offer, dict):
+                continue
+            distributor = str(
+                offer.get("distributor") or offer.get("source") or offer.get("supplier") or ""
+            ).strip()
+            currency = normalize_currency_code(offer.get("currency"))
+            amount = price_number(offer.get("unit_price", offer.get("price")))
+            if not distributor or not currency or amount is None:
+                continue
+            key = (distributor.casefold(), currency, float(amount))
+            if key in seen_price_points:
+                continue
+            seen_price_points.add(key)
+            candidate = select_supplier_offer(
                 offers,
                 mpn=normalized,
-                supplier=price_source_filter,
-                unit_price=price,
-                currency=price_currency,
+                supplier=distributor,
+                unit_price=amount,
+                currency=currency,
                 quantity=price_quantity,
+                require_current=True,
             )
-        elif not price_source_filter:
-            # The aggregator chooses its main result by stock. When that result
-            # has no price, select a current exact-MPN offer independently of
-            # the selected stock supplier. Do not compare nominal prices across
-            # currencies; prefer the already-reported currency when available.
-            combinations = []
-            seen_price_sources: set[tuple[str, str]] = set()
-            for offer in offers:
-                if not isinstance(offer, dict):
-                    continue
-                distributor = str(
-                    offer.get("distributor") or offer.get("source") or offer.get("supplier") or ""
-                ).strip()
-                currency = str(offer.get("currency") or "").strip()
-                key = (distributor.casefold(), currency.upper())
-                if not distributor or key in seen_price_sources:
-                    continue
-                seen_price_sources.add(key)
-                candidate = select_supplier_offer(
-                    offers,
-                    mpn=normalized,
-                    supplier=distributor,
-                    currency=currency,
-                    quantity=price_quantity,
+            if candidate is not None:
+                candidates.append(candidate)
+
+        candidate_currencies = {
+            str(candidate.get("currency") or "").upper()
+            for candidate in candidates
+            if candidate.get("currency")
+        }
+        preferred_currency = normalize_currency_code(price_currency)
+        if preferred_currency not in candidate_currencies:
+            preferred_currency = ""
+        if not preferred_currency and price is not None:
+            raw_price = price_number(price)
+            matching_currencies = {
+                str(candidate.get("currency") or "").upper()
+                for candidate in candidates
+                if raw_price is not None
+                and math.isclose(
+                    float(candidate.get("unit_price") or 0),
+                    float(raw_price),
+                    rel_tol=1e-8,
+                    abs_tol=1e-8,
                 )
-                if candidate is not None:
-                    combinations.append(candidate)
-            if combinations:
-                preferred_currency = str(price_currency or "").strip().upper()
-                matching_price_offer = next(
-                    (
-                        offer for offer in combinations
-                        if preferred_currency
-                        and str(offer.get("currency") or "").strip().upper() == preferred_currency
-                    ),
-                    combinations[0],
-                )
-                price = matching_price_offer.get("unit_price")
-                price_currency = matching_price_offer.get("currency") or price_currency
+            }
+            if len(matching_currencies) == 1:
+                preferred_currency = next(iter(matching_currencies))
+        if not preferred_currency and len(candidate_currencies) == 1:
+            preferred_currency = next(iter(candidate_currencies))
+
+        comparable_offers = [
+            candidate for candidate in candidates
+            if preferred_currency
+            and str(candidate.get("currency") or "").upper() == preferred_currency
+        ]
+        if comparable_offers:
+            matching_price_offer = min(
+                comparable_offers,
+                key=lambda candidate: (
+                    float(candidate.get("unit_price") or 0),
+                    str(candidate.get("distributor") or "").casefold(),
+                    -float(candidate.get("price_break_quantity") or 0),
+                ),
+            )
+            price = matching_price_offer.get("unit_price")
+            price_currency = matching_price_offer.get("currency") or price_currency
     if "synthetic" in explicit_price_source.casefold() or "preview" in explicit_price_source.casefold():
         price_source = explicit_price_source
     elif price is None:
