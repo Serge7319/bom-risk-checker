@@ -149,7 +149,12 @@ def classify_compliance_fields(
     output: dict[str, dict[str, Any]] = {}
     requested_mpn = _clean_bom_text(requested_mpn)
     requested_key = normalize_part_number(requested_mpn)
-    for kind, label in (("rohs", "RoHS"), ("reach", "REACH"), ("pfas", "PFAS")):
+    for kind, label in (
+        ("rohs", "RoHS"),
+        ("reach", "REACH"),
+        ("pfas", "PFAS"),
+        ("conflict_minerals", "Conflict Minerals"),
+    ):
         node = root.get(kind) if isinstance(root.get(kind), dict) else {}
         value = _first(
             node.get("reported_value"),

@@ -758,6 +758,120 @@ export async function fetchReport(analysisId: string, token: string): Promise<Re
 
 export type ReportExportFormat = "pdf" | "csv" | "xlsx" | "plm-csv";
 
+export type GuidedReportTemplate = "executive" | "engineering" | "procurement" | "compliance" | "full";
+export type GuidedReportScope = "single" | "compare" | "rollup";
+export type GuidedReportFormat = "pdf" | "csv" | "xlsx";
+export type GuidedReportFilters = {
+  high_eol: boolean;
+  medium_long_lead: boolean;
+  low_active: boolean;
+  needs_verification: boolean;
+};
+export type GuidedReportConfig = {
+  template: GuidedReportTemplate;
+  scope: GuidedReportScope;
+  format: GuidedReportFormat;
+  filters: GuidedReportFilters;
+  columns: string[];
+};
+export type ReportPreset = {
+  id: string;
+  name: string;
+  config: GuidedReportConfig;
+  created_at?: string;
+  updated_at?: string;
+};
+export type ReportRevisionSummary = {
+  id: string;
+  revision: string;
+  created_at?: string;
+  project_name?: string;
+  bom_name?: string;
+  health_score?: number | null;
+  health_status?: string | null;
+  total_parts?: number | null;
+  has_hierarchy?: boolean;
+};
+
+export async function fetchReportRevisions(
+  analysisId: string,
+  token: string,
+): Promise<ReportRevisionSummary[]> {
+  const result = await apiJson<{ revisions: ReportRevisionSummary[] }>(
+    `/reports/${encodeURIComponent(analysisId)}/revisions`,
+    { token },
+  );
+  return result.revisions || [];
+}
+
+export async function listReportPresets(token: string): Promise<ReportPreset[]> {
+  const result = await apiJson<{ presets: ReportPreset[] }>("/report-presets", { token });
+  return result.presets || [];
+}
+
+export async function saveReportPreset(
+  token: string,
+  name: string,
+  config: GuidedReportConfig,
+): Promise<ReportPreset> {
+  const result = await apiJson<{ preset: ReportPreset }>("/report-presets", {
+    method: "POST",
+    token,
+    body: JSON.stringify({ name, config }),
+  });
+  return result.preset;
+}
+
+export async function deleteReportPreset(token: string, presetId: string): Promise<void> {
+  await apiJson(`/report-presets/${encodeURIComponent(presetId)}`, {
+    method: "DELETE",
+    token,
+  });
+}
+
+export async function downloadGuidedReport(
+  analysisId: string,
+  token: string,
+  options: GuidedReportConfig & {
+    source_analysis_id?: string;
+    comparison_analysis_id?: string;
+  },
+): Promise<void> {
+  assertApiBaseConfigured();
+  const path = `/reports/${encodeURIComponent(analysisId)}/build`;
+  const send = (accessToken: string) => fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(options),
+  });
+  const activeToken = await currentSupabaseAccessToken(token);
+  let response = await send(activeToken);
+  if (response.status === 401) {
+    const refreshedToken = await refreshSupabaseAccessToken();
+    if (refreshedToken && refreshedToken !== activeToken) response = await send(refreshedToken);
+    if (response.status === 401) redirectToLoginAfterAuthFailure();
+  }
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(userFacingError(detail.detail, `Report generation failed (${response.status})`));
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1]
+    || `cadivor-${options.template}-report.${options.format}`;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export async function downloadReportExport(
   analysisId: string,
   token: string,

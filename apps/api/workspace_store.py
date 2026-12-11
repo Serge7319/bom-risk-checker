@@ -67,6 +67,7 @@ def _empty() -> dict[str, Any]:
         "developer_webhook_deliveries": {},
         "procurement_quotes": {},
         "ai_credit_usage": {},
+        "report_presets": {},
     }
 
 
@@ -390,6 +391,64 @@ class WorkspaceStore:
             return sorted(
                 rows, key=lambda row: str(row.get("created_at") or ""), reverse=True
             )
+
+    def list_report_presets(self, *, workspace_id: str) -> list[dict[str, Any]]:
+        wid = self._require_workspace(workspace_id)
+        with _LOCK:
+            self.load()
+            return sorted(
+                [
+                    dict(row)
+                    for row in self._data.setdefault("report_presets", {}).values()
+                    if str(row.get("workspace_id") or "") == wid
+                ],
+                key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
+                reverse=True,
+            )
+
+    def save_report_preset(
+        self, preset: dict[str, Any], *, workspace_id: str
+    ) -> dict[str, Any]:
+        wid = self._require_workspace(workspace_id)
+        name = str(preset.get("name") or "").strip()
+        if not name or len(name) > 80:
+            raise ValueError("Preset name must be between 1 and 80 characters.")
+        with _LOCK:
+            self.load()
+            presets = self._data.setdefault("report_presets", {})
+            if any(
+                row.get("workspace_id") == wid
+                and str(row.get("name") or "").casefold() == name.casefold()
+                for row in presets.values()
+            ):
+                raise ValueError("A report preset with that name already exists.")
+            if sum(1 for row in presets.values() if row.get("workspace_id") == wid) >= 25:
+                raise ValueError("A workspace can save up to 25 report presets.")
+            now = _now()
+            saved = dict(json_safe(preset))
+            preset_id = str(saved.get("id") or uuid.uuid4())
+            saved.update({
+                "id": preset_id,
+                "workspace_id": wid,
+                "name": name,
+                "created_at": str(saved.get("created_at") or now),
+                "updated_at": now,
+            })
+            presets[preset_id] = saved
+            self.save()
+            return dict(saved)
+
+    def delete_report_preset(self, preset_id: str, *, workspace_id: str) -> bool:
+        wid = self._require_workspace(workspace_id)
+        with _LOCK:
+            self.load()
+            presets = self._data.setdefault("report_presets", {})
+            preset = presets.get(str(preset_id or ""))
+            if not preset or str(preset.get("workspace_id") or "") != wid:
+                return False
+            del presets[str(preset_id)]
+            self.save()
+            return True
 
     def list_monitoring_analyses(self) -> list[dict[str, Any]]:
         """Return saved analysis scopes for the scheduler, without report contents."""

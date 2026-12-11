@@ -106,6 +106,11 @@ from apps.api.report_exports import (  # noqa: E402
     build_report_export,
     safe_download_stem,
 )
+from apps.api.guided_report_exports import (  # noqa: E402
+    build_guided_report,
+    guided_report_filename,
+    normalize_guided_report_options,
+)
 from src.ui.detailed_risk_export import detailed_risk_csv_bytes  # noqa: E402
 from src.datasheet_comparison import MAX_DATASHEET_BYTES  # noqa: E402
 
@@ -1542,6 +1547,177 @@ def reports_export(request: Request) -> Response:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+async def reports_revisions_get(request: Request) -> JSONResponse:
+    """Return lightweight revision summaries for one BOM, without rebuilding reports."""
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    analysis_id = request.path_params["analysis_id"]
+    try:
+        base = await run_in_threadpool(
+            _get_visible_report, analysis_id, workspace_id=ctx["workspace_id"]
+        )
+        if not base:
+            return _json({"detail": "Report not found"}, 404)
+        rows = await run_in_threadpool(
+            lambda: get_store().list_reports(workspace_id=ctx["workspace_id"])
+        )
+        rows = customer_visible_analyses(rows, production=is_production_runtime())
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found"}, 404)
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    bom_id = str(base.get("bom_id") or "")
+    if not bom_id:
+        return _json({
+            "ok": True,
+            "revisions": [{
+                "id": base.get("id") or base.get("analysis_id"),
+                "revision": base.get("revision") or "",
+                "created_at": base.get("created_at"),
+                "project_name": base.get("project_label") or base.get("project_name") or "",
+                "bom_name": base.get("bom_name") or base.get("filename") or "",
+                "health_score": base.get("health_score"),
+                "health_status": base.get("health_status"),
+                "total_parts": base.get("total_parts"),
+                "has_hierarchy": bool((base.get("hierarchy") or {}).get("has_hierarchy")),
+            }],
+        })
+    revisions = [
+        {
+            "id": row.get("id") or row.get("analysis_id"),
+            "revision": row.get("revision") or "",
+            "created_at": row.get("created_at"),
+            "project_name": row.get("project_label") or row.get("project_name") or "",
+            "bom_name": row.get("bom_name") or row.get("filename") or "",
+            "health_score": row.get("health_score"),
+            "health_status": row.get("health_status"),
+            "total_parts": row.get("total_parts"),
+            "has_hierarchy": bool(row.get("has_hierarchy")),
+        }
+        for row in rows
+        if str(row.get("bom_id") or "") == bom_id
+        and (row.get("id") or row.get("analysis_id"))
+    ]
+    return _json({"ok": True, "revisions": revisions})
+
+
+async def reports_build_post(request: Request) -> Response:
+    """Build a filtered stakeholder report from workspace-owned saved revisions."""
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "The report settings are invalid."}, 400)
+    try:
+        options = normalize_guided_report_options(body)
+        source_id = str(body.get("source_analysis_id") or request.path_params["analysis_id"])
+        report = await run_in_threadpool(
+            _get_visible_report, source_id, workspace_id=ctx["workspace_id"]
+        )
+        if not report:
+            return _json({"detail": "Report not found"}, 404)
+        comparison = None
+        if options["scope"] == "compare":
+            comparison_id = str(body.get("comparison_analysis_id") or "").strip()
+            if not comparison_id or comparison_id == source_id:
+                return _json({"detail": "Select a different saved revision to compare."}, 400)
+            comparison = await run_in_threadpool(
+                _get_visible_report, comparison_id, workspace_id=ctx["workspace_id"]
+            )
+            if not comparison:
+                return _json({"detail": "Comparison revision not found"}, 404)
+            if not report.get("bom_id") or str(report.get("bom_id")) != str(comparison.get("bom_id") or ""):
+                return _json({"detail": "Only revisions from the same BOM can be compared."}, 400)
+        if options["scope"] == "rollup" and not bool((report.get("hierarchy") or {}).get("has_hierarchy")):
+            return _json({"detail": "This BOM does not contain a multi-level assembly to roll up."}, 400)
+        export_report = await run_in_threadpool(annotate_report_parts, report)
+        if comparison is not None:
+            comparison = await run_in_threadpool(annotate_report_parts, comparison)
+        payload, media_type, extension, options = await run_in_threadpool(
+            build_guided_report, export_report, body, comparison=comparison
+        )
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found"}, 404)
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    except ValueError as exc:
+        return _json({"detail": str(exc)}, 400)
+    filename = guided_report_filename(report, options, extension)
+    return Response(
+        payload,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+async def report_presets_get(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        presets = await run_in_threadpool(
+            lambda: get_store().list_report_presets(workspace_id=ctx["workspace_id"])
+        )
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    return _json({"ok": True, "presets": presets})
+
+
+async def report_presets_post(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Preset data is invalid."}, 400)
+    name = str(body.get("name") or "").strip()
+    if not name or len(name) > 80:
+        return _json({"detail": "Preset name must be between 1 and 80 characters."}, 400)
+    try:
+        config = normalize_guided_report_options(body.get("config"))
+        saved = await run_in_threadpool(
+            lambda: get_store().save_report_preset(
+                {"name": name, "config": config},
+                workspace_id=ctx["workspace_id"],
+            )
+        )
+    except ValueError as exc:
+        return _json({"detail": str(exc)}, 400)
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    return _json({"ok": True, "preset": saved}, 201)
+
+
+async def report_preset_delete(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    preset_id = request.path_params["preset_id"]
+    try:
+        deleted = await run_in_threadpool(
+            lambda: get_store().delete_report_preset(
+                preset_id, workspace_id=ctx["workspace_id"]
+            )
+        )
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    if not deleted:
+        return _json({"detail": "Report preset not found"}, 404)
+    return _json({"ok": True, "deleted": preset_id})
 
 
 @offload_sync_handler
@@ -6585,7 +6761,12 @@ app = Starlette(
         Route("/boms/validate", boms_validate, methods=["POST"]),
         Route("/boms/analyze", boms_analyze, methods=["POST"]),
         Route("/reports", reports_list, methods=["GET"]),
+        Route("/report-presets", report_presets_get, methods=["GET"]),
+        Route("/report-presets", report_presets_post, methods=["POST"]),
+        Route("/report-presets/{preset_id}", report_preset_delete, methods=["DELETE"]),
         Route("/reports/{analysis_id}/export.csv", reports_csv_get, methods=["GET"]),
+        Route("/reports/{analysis_id}/revisions", reports_revisions_get, methods=["GET"]),
+        Route("/reports/{analysis_id}/build", reports_build_post, methods=["POST"]),
         Route("/reports/{analysis_id}/export/{file_format}", reports_export, methods=["GET"]),
         Route("/reports/{analysis_id}", reports_get, methods=["GET"]),
         Route("/reports/{analysis_id}", reports_delete, methods=["DELETE"]),

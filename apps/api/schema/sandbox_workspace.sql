@@ -495,3 +495,19 @@ CREATE TABLE IF NOT EXISTS migration_ai_credit_usage (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (user_id, usage_month)
 );
+
+-- Workspace-scoped, reusable stakeholder report configurations.
+CREATE TABLE IF NOT EXISTS migration_report_presets (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  config JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS migration_report_presets_ws_name_uidx
+  ON migration_report_presets (workspace_id, lower(name));
+
+CREATE INDEX IF NOT EXISTS migration_report_presets_ws_updated_idx
+  ON migration_report_presets (workspace_id, updated_at DESC);

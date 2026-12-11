@@ -81,7 +81,7 @@ class PostgresWorkspaceStore:
             with self._connect() as conn:
                 conn.execute(
                     "TRUNCATE migration_cost_decisions, migration_supply_scenarios, migration_procurement_quotes, migration_decision_records, migration_reports, migration_analyses, "
-                    "migration_revisions, migration_boms, migration_projects, migration_ai_credit_usage "
+                    "migration_revisions, migration_boms, migration_projects, migration_ai_credit_usage, migration_report_presets "
                     "CASCADE"
                 )
                 conn.commit()
@@ -500,6 +500,87 @@ class PostgresWorkspaceStore:
                         item[key] = item[key].isoformat()
                 out.append(item)
             return out
+
+    def list_report_presets(self, *, workspace_id: str) -> list[dict[str, Any]]:
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, workspace_id, name, config, created_at, updated_at "
+                "FROM migration_report_presets WHERE workspace_id = %s "
+                "ORDER BY updated_at DESC",
+                (wid,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            config = item.get("config")
+            if isinstance(config, str):
+                config = json.loads(config)
+            item["config"] = dict(config) if isinstance(config, dict) else {}
+            for key in ("created_at", "updated_at"):
+                if item.get(key) is not None and hasattr(item[key], "isoformat"):
+                    item[key] = item[key].isoformat()
+            result.append(item)
+        return result
+
+    def save_report_preset(
+        self, preset: dict[str, Any], *, workspace_id: str
+    ) -> dict[str, Any]:
+        wid = self._require_workspace(workspace_id)
+        name = str(preset.get("name") or "").strip()
+        if not name or len(name) > 80:
+            raise ValueError("Preset name must be between 1 and 80 characters.")
+        saved = dict(json_safe(preset))
+        preset_id = str(saved.get("id") or uuid.uuid4())
+        now = _now()
+        config = saved.get("config") if isinstance(saved.get("config"), dict) else {}
+        try:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT 1 FROM migration_report_presets WHERE workspace_id = %s AND lower(name) = lower(%s)",
+                    (wid, name),
+                ).fetchone()
+                if existing:
+                    raise ValueError("A report preset with that name already exists.")
+                count = conn.execute(
+                    "SELECT COUNT(*) AS count FROM migration_report_presets WHERE workspace_id = %s",
+                    (wid,),
+                ).fetchone()
+                if int((count or {}).get("count") or 0) >= 25:
+                    raise ValueError("A workspace can save up to 25 report presets.")
+                conn.execute(
+                    "INSERT INTO migration_report_presets (id, workspace_id, name, config, created_at, updated_at) "
+                    "VALUES (%s, %s, %s, %s::jsonb, %s, %s)",
+                    (preset_id, wid, name, json.dumps(config, allow_nan=False), now, now),
+                )
+                conn.commit()
+        except ValueError:
+            raise
+        except Exception as exc:
+            # Keep a clear workspace-level response for concurrent duplicate names.
+            if "unique" in str(exc).casefold() or "duplicate" in str(exc).casefold():
+                raise ValueError("A report preset with that name already exists.") from exc
+            raise
+        saved.update({
+            "id": preset_id,
+            "workspace_id": wid,
+            "name": name,
+            "config": config,
+            "created_at": now,
+            "updated_at": now,
+        })
+        return saved
+
+    def delete_report_preset(self, preset_id: str, *, workspace_id: str) -> bool:
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM migration_report_presets WHERE workspace_id = %s AND id = %s",
+                (wid, str(preset_id or "")),
+            )
+            deleted = cursor.rowcount > 0
+            conn.commit()
+            return deleted
 
     def list_monitoring_analyses(self) -> list[dict[str, Any]]:
         """Return saved analysis scopes for the scheduler, without report contents."""

@@ -16,17 +16,28 @@ import { StatusPill } from "@/components/StatusPill";
 import {
   analyzeBom,
   downloadCompliancePack,
+  deleteReportPreset,
+  downloadGuidedReport,
   downloadReportExport,
   fetchCompliancePack,
   fetchReport,
+  fetchReportRevisions,
   getDecisionCandidates,
   listProjects,
   listReports,
+  listReportPresets,
   listDecisionRecords,
+  saveReportPreset,
   validateBom,
   type DecisionRecord,
-  type Report,
+  type GuidedReportConfig,
+  type GuidedReportFormat,
+  type GuidedReportScope,
+  type GuidedReportTemplate,
   type ReportExportFormat,
+  type Report,
+  type ReportPreset,
+  type ReportRevisionSummary,
   type CompliancePackType,
 } from "@/lib/api";
 import {
@@ -47,6 +58,46 @@ type EditableBomRow = {
   parentMpn: string;
   lineType: string;
   quantity: string;
+};
+
+const REPORT_TEMPLATES: Array<{
+  id: GuidedReportTemplate;
+  title: string;
+  description: string;
+  formats: GuidedReportFormat[];
+}> = [
+  { id: "executive", title: "Executive / Management", description: "Health, cost exposure, risk distribution, and the five most critical blockers.", formats: ["pdf"] },
+  { id: "engineering", title: "Engineering View", description: "Lifecycle, PCNs, datasheets, evidence gaps, and recorded alternate leads.", formats: ["pdf", "xlsx"] },
+  { id: "procurement", title: "Procurement / Sourcing", description: "Stock, lead-time, available price breaks, source coverage, and supplier bottlenecks.", formats: ["pdf", "xlsx"] },
+  { id: "compliance", title: "Compliance Audit", description: "RoHS, REACH, PFAS, and Conflict Minerals declarations with source and retrieval time.", formats: ["pdf", "csv"] },
+  { id: "full", title: "Full Raw Data", description: "A clean, single-header CSV or a structured workbook with all BOM rows.", formats: ["csv", "xlsx"] },
+];
+
+const REPORT_EXTRA_COLUMNS = [
+  "Description", "Reference Designators", "Parent MPN", "Line Type", "Quantity per Parent", "Risk Score", "Risk Reasons",
+  "Last Time Buy Date", "End of Life Date", "Estimated EOL Years", "PCN Number", "PCN Date",
+  "PCN Status", "PCN Source URL", "Alternative Part Numbers", "Supplier Sources Checked",
+  "Supplier Coverage", "Stock Aggregation", "Stock Evidence", "Price Break Quantity",
+  "Price Quantity Applicability", "Supplier Offers", "RoHS Status", "RoHS Source URL",
+  "RoHS Evidence Details", "REACH Status", "REACH Source URL", "REACH Evidence Details",
+  "PFAS Status", "PFAS Source URL", "PFAS Evidence Details", "Conflict Minerals Status",
+  "Conflict Minerals Source URL", "Conflict Minerals Evidence Details",
+];
+
+const DEFAULT_REPORT_COLUMNS: Record<GuidedReportTemplate, string[]> = {
+  executive: [],
+  engineering: ["Description", "Risk Score", "Risk Reasons", "Last Time Buy Date", "End of Life Date", "Estimated EOL Years", "PCN Number", "PCN Date", "PCN Status", "PCN Source URL", "Alternative Part Numbers"],
+  procurement: ["Description", "Risk Score", "Risk Reasons", "Supplier Sources Checked", "Supplier Coverage", "Stock Aggregation", "Stock Evidence", "Price Break Quantity", "Price Quantity Applicability", "Supplier Offers"],
+  compliance: ["Description", "RoHS Status", "RoHS Evidence Details", "REACH Status", "REACH Evidence Details", "PFAS Status", "PFAS Evidence Details", "Conflict Minerals Status", "Conflict Minerals Evidence Details"],
+  full: REPORT_EXTRA_COLUMNS.filter((column) => column !== "Risk Reasons"),
+};
+
+const initialReportConfig: GuidedReportConfig = {
+  template: "engineering",
+  scope: "single",
+  format: "pdf",
+  filters: { high_eol: true, medium_long_lead: true, low_active: false, needs_verification: true },
+  columns: [...DEFAULT_REPORT_COLUMNS.engineering],
 };
 
 function editableRows(parts: Array<Record<string, unknown>>): EditableBomRow[] {
@@ -203,8 +254,19 @@ function ReportPageInner() {
   const [decisionHistoryLoaded, setDecisionHistoryLoaded] = useState(false);
   const [decisionError, setDecisionError] = useState("");
   const [error, setError] = useState("");
-  const [exportError, setExportError] = useState("");
   const [exporting, setExporting] = useState<ReportExportFormat | null>(null);
+  const [interchangeExportError, setInterchangeExportError] = useState("");
+  const [reportBuilderOpen, setReportBuilderOpen] = useState(false);
+  const [reportBuilderStep, setReportBuilderStep] = useState(1);
+  const [reportBuilderConfig, setReportBuilderConfig] = useState<GuidedReportConfig>(initialReportConfig);
+  const [reportBuilderError, setReportBuilderError] = useState("");
+  const [reportBuilderLoading, setReportBuilderLoading] = useState(false);
+  const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
+  const [sourceReportId, setSourceReportId] = useState("");
+  const [comparisonReportId, setComparisonReportId] = useState("");
+  const [reportPresets, setReportPresets] = useState<ReportPreset[]>([]);
+  const [reportPresetName, setReportPresetName] = useState("");
+  const [reportPresetBusy, setReportPresetBusy] = useState(false);
   const [complianceExporting, setComplianceExporting] = useState<CompliancePackType | null>(null);
   const [complianceExportError, setComplianceExportError] = useState("");
   const [compliancePreviewType, setCompliancePreviewType] = useState<CompliancePackType | null>(null);
@@ -278,20 +340,132 @@ function ReportPageInner() {
     return () => { active = false; };
   }, [params.id, session]);
 
-  async function onDownload(format: ReportExportFormat) {
+  const selectedSourceHasHierarchy = reportRevisions.find((revision) => revision.id === sourceReportId)?.has_hierarchy
+    ?? Boolean(report?.hierarchy?.has_hierarchy);
+
+  async function openReportBuilder() {
     if (!session || !report) return;
-    setExporting(format);
-    setExportError("");
+    const analysisId = String(report.analysis_id || report.id);
+    setReportBuilderOpen(true);
+    setReportBuilderStep(1);
+    setReportBuilderLoading(true);
+    setReportBuilderError("");
+    setSourceReportId(analysisId);
+    setComparisonReportId("");
+    try {
+      const [revisions, presets] = await Promise.all([
+        fetchReportRevisions(analysisId, session.access_token),
+        listReportPresets(session.access_token),
+      ]);
+      setReportRevisions(revisions);
+      setReportPresets(presets);
+      if (revisions.length > 1) {
+        const other = revisions.find((revision) => revision.id !== analysisId);
+        if (other) setComparisonReportId(other.id);
+      }
+    } catch (err) {
+      setReportBuilderError(err instanceof Error ? err.message : "Report settings could not be loaded.");
+    } finally {
+      setReportBuilderLoading(false);
+    }
+  }
+
+  function updateReportTemplate(template: GuidedReportTemplate) {
+    const selected = REPORT_TEMPLATES.find((item) => item.id === template)!;
+    setReportBuilderConfig((current) => ({
+      ...current,
+      template,
+      format: selected.formats.find((format) => current.scope === "single" || format !== "csv") || selected.formats[0],
+      columns: [...DEFAULT_REPORT_COLUMNS[template]],
+    }));
+  }
+
+  function updateReportScope(scope: GuidedReportScope) {
+    setReportBuilderConfig((current) => ({
+      ...current,
+      scope,
+      format: scope !== "single" && current.format === "csv"
+        ? current.template === "compliance" ? "pdf" : "xlsx"
+        : current.format,
+    }));
+  }
+
+  async function generateGuidedReport(config: GuidedReportConfig = reportBuilderConfig) {
+    if (!session || !report) return;
+    setExporting(config.format);
+    setReportBuilderError("");
+    try {
+      await downloadGuidedReport(
+        String(report.analysis_id || report.id),
+        session.access_token,
+        {
+          ...config,
+          source_analysis_id: sourceReportId || String(report.analysis_id || report.id),
+          comparison_analysis_id: config.scope === "compare" ? comparisonReportId : undefined,
+        },
+      );
+      setReportBuilderOpen(false);
+    } catch (err) {
+      setReportBuilderError(err instanceof Error ? err.message : "The report could not be generated.");
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  async function downloadInterchangeCsv() {
+    if (!session || !report) return;
+    setExporting("plm-csv");
+    setInterchangeExportError("");
     try {
       await downloadReportExport(
         String(report.analysis_id || report.id),
         session.access_token,
-        format,
+        "plm-csv",
       );
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : "The report could not be downloaded.");
+      setInterchangeExportError(err instanceof Error ? err.message : "The PLM / ERP CSV could not be downloaded.");
     } finally {
       setExporting(null);
+    }
+  }
+
+  async function saveCurrentReportPreset() {
+    if (!session) return;
+    setReportPresetBusy(true);
+    setReportBuilderError("");
+    try {
+      const preset = await saveReportPreset(session.access_token, reportPresetName, reportBuilderConfig);
+      setReportPresets((current) => [preset, ...current]);
+      setReportPresetName("");
+    } catch (err) {
+      setReportBuilderError(err instanceof Error ? err.message : "The preset could not be saved.");
+    } finally {
+      setReportPresetBusy(false);
+    }
+  }
+
+  async function onUseReportPreset(preset: ReportPreset) {
+    const config = preset.config;
+    setReportBuilderConfig(config);
+    if (config.scope === "compare") {
+      setReportBuilderStep(2);
+      setReportBuilderError("Choose the two revisions to compare, then continue.");
+      return;
+    }
+    await generateGuidedReport(config);
+  }
+
+  async function onDeleteReportPreset(presetId: string) {
+    if (!session) return;
+    setReportPresetBusy(true);
+    setReportBuilderError("");
+    try {
+      await deleteReportPreset(session.access_token, presetId);
+      setReportPresets((current) => current.filter((preset) => preset.id !== presetId));
+    } catch (err) {
+      setReportBuilderError(err instanceof Error ? err.message : "The preset could not be deleted.");
+    } finally {
+      setReportPresetBusy(false);
     }
   }
 
@@ -957,30 +1131,178 @@ function ReportPageInner() {
 
           <section className="cv-card pad cv-report-export" aria-labelledby="report-export-title">
             <div>
-              <h2 id="report-export-title" className="cv-card-title">Download this report</h2>
+              <h2 id="report-export-title" className="cv-card-title">Generate a stakeholder report</h2>
               <p className="cv-card-subtitle">
-                Export the saved component risk, hierarchy, and evidence labels for review.
+                Choose a role, BOM scope, and evidence filters to create a polished PDF or structured data export.
               </p>
             </div>
             <div className="cv-report-export-controls">
-              <button type="button" className="cv-button" onClick={() => onDownload("pdf")} disabled={exporting !== null}>
-                <Icon name="download" /> {exporting === "pdf" ? "Preparing PDF…" : "Download PDF"}
+              <button type="button" className="cv-button primary" onClick={() => void openReportBuilder()} disabled={exporting !== null}>
+                <Icon name="download" /> {exporting && exporting !== "plm-csv" ? `Generating ${exporting.toUpperCase()}…` : "Export / Generate Report"}
               </button>
-              <button type="button" className="cv-button" onClick={() => onDownload("xlsx")} disabled={exporting !== null}>
-                <Icon name="download" /> {exporting === "xlsx" ? "Preparing Excel…" : "Download Excel"}
-              </button>
-              <button type="button" className="cv-button" onClick={() => onDownload("csv")} disabled={exporting !== null}>
-                <Icon name="download" /> {exporting === "csv" ? "Preparing CSV…" : "Download CSV audit"}
-              </button>
-              <button type="button" className="cv-button" onClick={() => onDownload("plm-csv")} disabled={exporting !== null}>
-                <Icon name="download" /> {exporting === "plm-csv" ? "Preparing CSV…" : "Download PLM / ERP CSV"}
+              <button type="button" className="cv-button secondary" onClick={() => void downloadInterchangeCsv()} disabled={exporting !== null}>
+                {exporting === "plm-csv" ? "Preparing CSV…" : "Download PLM / ERP CSV"}
               </button>
             </div>
-            {exportError ? <div className="cv-error" role="alert">{exportError}</div> : null}
+            {interchangeExportError ? <div className="cv-error" role="alert">{interchangeExportError}</div> : null}
             {report.mode === "synthetic-preview" ? (
               <p className="cv-small-note">This report uses synthetic preview evidence. Stock, prices, and lifecycle estimates are not live supplier verification.</p>
             ) : null}
           </section>
+
+          {reportBuilderOpen ? (
+            <div className="cv-modal-backdrop cv-report-builder-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !exporting) setReportBuilderOpen(false); }}>
+              <section className="cv-modal-card cv-report-builder" role="dialog" aria-modal="true" aria-labelledby="report-builder-title">
+                <div className="cv-modal-heading">
+                  <div>
+                    <div className="cv-eyebrow">REPORT BUILDER · STEP {reportBuilderStep} OF 4</div>
+                    <h2 id="report-builder-title">Build a report for your team</h2>
+                    <p>Prepare an evidence-linked deliverable from {report.bom_name || report.filename || "this BOM"}.</p>
+                  </div>
+                  <button type="button" className="cv-report-close" aria-label="Close report builder" onClick={() => setReportBuilderOpen(false)} disabled={exporting !== null}>×</button>
+                </div>
+
+                <div className="cv-report-builder-progress" aria-label={`Step ${reportBuilderStep} of 4`}>
+                  {["Stakeholder", "BOM scope", "Filters", "Output"].map((step, index) => (
+                    <button key={step} type="button" className={index + 1 === reportBuilderStep ? "active" : index + 1 < reportBuilderStep ? "complete" : ""} onClick={() => setReportBuilderStep(index + 1)}>
+                      <span>{index + 1}</span>{step}
+                    </button>
+                  ))}
+                </div>
+
+                {reportBuilderLoading ? (
+                  <div className="cv-report-builder-loading" role="status">Loading revisions and saved presets…</div>
+                ) : (
+                  <>
+                    {reportBuilderStep === 1 ? (
+                      <div className="cv-report-builder-step">
+                        <h3>Select a stakeholder template</h3>
+                        <p className="cv-small-note">Each template keeps evidence gaps visible and formats the report for its audience.</p>
+                        <div className="cv-report-template-grid">
+                          {REPORT_TEMPLATES.map((template) => (
+                            <button key={template.id} type="button" className={`cv-report-template-card ${reportBuilderConfig.template === template.id ? "selected" : ""}`} aria-pressed={reportBuilderConfig.template === template.id} onClick={() => updateReportTemplate(template.id)}>
+                              <strong>{template.title}</strong>
+                              <span>{template.description}</span>
+                              <small>{template.formats.map((format) => format.toUpperCase()).join(" · ")}</small>
+                            </button>
+                          ))}
+                        </div>
+                        {reportPresets.length ? (
+                          <div className="cv-report-presets">
+                            <h4>Saved report presets</h4>
+                            {reportPresets.map((preset) => (
+                              <div className="cv-report-preset-row" key={preset.id}>
+                                <div><strong>{preset.name}</strong><small>{preset.config.template} · {preset.config.format.toUpperCase()}</small></div>
+                                <div>
+                                  <button type="button" className="cv-button secondary compact" onClick={() => { setReportBuilderConfig(preset.config); setReportBuilderStep(1); }}>Load</button>
+                                  <button type="button" className="cv-button primary compact" disabled={Boolean(exporting) || reportPresetBusy} onClick={() => void onUseReportPreset(preset)}>{exporting === preset.config.format ? "Generating…" : "Use preset"}</button>
+                                  <button type="button" className="cv-link-button" disabled={reportPresetBusy} onClick={() => void onDeleteReportPreset(preset.id)}>Delete</button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {reportBuilderStep === 2 ? (
+                      <div className="cv-report-builder-step">
+                        <h3>Select BOM scope</h3>
+                        <p className="cv-small-note">Choose one saved revision, compare two revisions of the same BOM, or include assembly roll-up findings.</p>
+                        <div className="cv-report-scope-options">
+                          {([
+                            ["single", "One BOM revision", "Generate from a single saved revision."],
+                            ["compare", "Compare two revisions", "Show MPN additions, removals, and changes between revisions."],
+                            ["rollup", "Multi-level assembly roll-up", "Include parent assemblies and their rolled risk contributors."],
+                          ] as Array<[GuidedReportScope, string, string]>).map(([scope, title, description]) => (
+                            <label key={scope} className={`cv-report-scope-card ${reportBuilderConfig.scope === scope ? "selected" : ""}`}>
+                              <input type="radio" name="report-scope" value={scope} checked={reportBuilderConfig.scope === scope} disabled={scope === "rollup" && !selectedSourceHasHierarchy} onChange={() => updateReportScope(scope)} />
+                              <span><strong>{title}</strong><small>{scope === "rollup" && !selectedSourceHasHierarchy ? "This revision has no saved multi-level hierarchy." : description}</small></span>
+                            </label>
+                          ))}
+                        </div>
+                        <div className="cv-report-revision-grid">
+                          <label>Revision to report
+                            <select className="cv-input" value={sourceReportId} onChange={(event) => setSourceReportId(event.target.value)}>
+                              {reportRevisions.map((revision) => <option key={revision.id} value={revision.id}>Rev {revision.revision || "—"} · {revision.bom_name || report.bom_name || "BOM"} · {revision.created_at ? new Date(revision.created_at).toLocaleDateString() : "saved revision"}</option>)}
+                            </select>
+                          </label>
+                          {reportBuilderConfig.scope === "compare" ? (
+                            <label>Compare against
+                              <select className="cv-input" value={comparisonReportId} onChange={(event) => setComparisonReportId(event.target.value)}>
+                                <option value="">Choose another revision</option>
+                                {reportRevisions.filter((revision) => revision.id !== sourceReportId).map((revision) => <option key={revision.id} value={revision.id}>Rev {revision.revision || "—"} · {revision.created_at ? new Date(revision.created_at).toLocaleDateString() : "saved revision"}</option>)}
+                              </select>
+                            </label>
+                          ) : null}
+                        </div>
+                        {reportBuilderConfig.scope === "compare" && reportRevisions.length < 2 ? <p className="cv-report-builder-note">A comparison needs at least two saved revisions for the same BOM.</p> : null}
+                      </div>
+                    ) : null}
+
+                    {reportBuilderStep === 3 ? (
+                      <div className="cv-report-builder-step">
+                        <h3>Apply risk and status filters</h3>
+                        <p className="cv-small-note">These filters shape action lists, role reports, and compliance exports. Full raw CSV and the workbook’s Full_BOM_Data tab retain every BOM row.</p>
+                        <div className="cv-report-filter-grid">
+                          {([
+                            ["high_eol", "High risk or EOL / NRND / obsolete", "Critical risks and lifecycle blockers."],
+                            ["medium_long_lead", "Medium risk or lead time over 12 weeks", "Parts that may need sourcing follow-up."],
+                            ["low_active", "Low risk and active", "Healthy parts with active lifecycle."],
+                            ["needs_verification", "Parts needing verification", "Unmatched identity or unresolved supplier evidence."],
+                          ] as const).map(([key, title, description]) => (
+                            <label key={key} className="cv-report-filter-card">
+                              <input type="checkbox" checked={reportBuilderConfig.filters[key]} onChange={(event) => setReportBuilderConfig((current) => ({ ...current, filters: { ...current.filters, [key]: event.target.checked } }))} />
+                              <span><strong>{title}</strong><small>{description}</small></span>
+                            </label>
+                          ))}
+                        </div>
+                        {["engineering", "procurement", "full"].includes(reportBuilderConfig.template) ? (
+                          <details className="cv-report-columns">
+                            <summary>Customize additional workbook columns</summary>
+                            <div>
+                              {REPORT_EXTRA_COLUMNS.map((column) => (
+                                <label key={column}><input type="checkbox" checked={reportBuilderConfig.columns.includes(column)} onChange={(event) => setReportBuilderConfig((current) => ({ ...current, columns: event.target.checked ? [...current.columns, column] : current.columns.filter((item) => item !== column) }))} />{column}</label>
+                              ))}
+                            </div>
+                          </details>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {reportBuilderStep === 4 ? (
+                      <div className="cv-report-builder-step">
+                        <h3>Choose output and generate</h3>
+                        <p className="cv-small-note">{REPORT_TEMPLATES.find((item) => item.id === reportBuilderConfig.template)?.title} · {reportBuilderConfig.scope === "compare" ? "two revisions" : reportBuilderConfig.scope === "rollup" ? "assembly roll-up" : "one revision"}</p>
+                        <div className="cv-report-format-grid">
+                          {REPORT_TEMPLATES.find((item) => item.id === reportBuilderConfig.template)?.formats.filter((format) => reportBuilderConfig.scope === "single" || format !== "csv").map((format) => (
+                            <button key={format} type="button" className={`cv-report-format-card ${reportBuilderConfig.format === format ? "selected" : ""}`} aria-pressed={reportBuilderConfig.format === format} onClick={() => setReportBuilderConfig((current) => ({ ...current, format }))}>
+                              <strong>{format === "pdf" ? "Polished PDF" : format === "xlsx" ? "Structured Excel workbook" : "Clean CSV"}</strong>
+                              <small>{format === "pdf" ? "Share with executives, engineering, or clients." : format === "xlsx" ? "Summary, action items, and full BOM data tabs." : "A single header row for filtering and pivots."}</small>
+                            </button>
+                          ))}
+                        </div>
+                        <div className="cv-report-save-preset">
+                          <label htmlFor="report-preset-name">Save these choices as a reusable preset</label>
+                          <div><input id="report-preset-name" className="cv-input" maxLength={80} value={reportPresetName} onChange={(event) => setReportPresetName(event.target.value)} placeholder="e.g. Weekly Sourcing Sync" /><button type="button" className="cv-button secondary" disabled={!reportPresetName.trim() || reportPresetBusy} onClick={() => void saveCurrentReportPreset()}>{reportPresetBusy ? "Saving…" : "Save preset"}</button></div>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+
+                {reportBuilderError ? <div className="cv-error cv-report-builder-error" role="alert">{reportBuilderError}</div> : null}
+                <div className="cv-modal-actions cv-report-builder-actions">
+                  <button type="button" className="cv-button secondary" onClick={() => reportBuilderStep === 1 ? setReportBuilderOpen(false) : setReportBuilderStep((step) => Math.max(1, step - 1))} disabled={exporting !== null}>{reportBuilderStep === 1 ? "Cancel" : "Back"}</button>
+                  {reportBuilderStep < 4 ? (
+                    <button type="button" className="cv-button primary" onClick={() => setReportBuilderStep((step) => Math.min(4, step + 1))} disabled={reportBuilderLoading || (reportBuilderStep === 2 && (reportBuilderConfig.scope === "compare" && (!comparisonReportId || comparisonReportId === sourceReportId)))}>{reportBuilderStep === 3 ? "Choose output" : "Continue"}</button>
+                  ) : (
+                    <button type="button" className="cv-button primary" onClick={() => void generateGuidedReport()} disabled={Boolean(exporting) || (reportBuilderConfig.scope === "compare" && (!comparisonReportId || comparisonReportId === sourceReportId))}>{exporting ? `Generating ${exporting.toUpperCase()}…` : "Generate report"}</button>
+                  )}
+                </div>
+              </section>
+            </div>
+          ) : null}
 
           <section className={`cv-card pad ${complianceStyles.evidenceCard}`} aria-labelledby="compliance-export-title">
             <div className={complianceStyles.evidenceIntro}>
