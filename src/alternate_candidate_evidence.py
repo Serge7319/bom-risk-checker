@@ -75,6 +75,7 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
         if pin_count is not None and pin_count <= 0:
             pin_count = None
         risk_score = _number(_first(candidate, "Estimated Risk Score", "risk_score"))
+        recommendation_score = _number(_first(candidate, "Recommendation Score", "recommendation_score"))
         unit_price = _number(_first(candidate, "Unit Price", "unit_price", "price"))
         if unit_price is not None and unit_price <= 0:
             unit_price = None
@@ -94,12 +95,17 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
             "discovery_scope": str(_first(candidate, "Discovery Scope", "discovery_scope") or "").strip(),
             "substitute_type": str(_first(candidate, "Substitute Type", "substitute_type") or "").strip(),
             "primary_category": str(_first(candidate, "Primary Category", "primary_category") or "").strip(),
-            "package": str(_first(candidate, "package", "Package") or "").strip(),
+            "package": str(_first(
+                candidate,
+                "package", "Package", "Package / Case", "package_case",
+                "case_package", "supplier_device_package", "footprint", "Footprint",
+            ) or "").strip(),
             "pin_count": pin_count,
             "architecture": str(_first(candidate, "architecture", "Architecture", "device_family") or "").strip(),
             "lifecycle": str(_first(candidate, "Lifecycle", "lifecycle_status", "Lifecycle Status") or "Unknown").strip(),
             "risk_level": str(_first(candidate, "Estimated Risk", "risk_level") or "Needs verification").strip(),
             "risk_score": risk_score,
+            "recommendation_score": recommendation_score,
             "risk_reasons": str(reasons or "").strip(),
             "stock": stock,
             "unit_price": unit_price,

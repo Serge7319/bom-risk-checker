@@ -301,6 +301,159 @@ def _human_timestamp(value: Any) -> str:
         return raw
 
 
+_NOT_RETRIEVED_VALUES = {
+    "", "—", "–", "-", "--", "n/a", "nan", "none", "null", "not available", "not recorded",
+    "not retrieved", "-- not retrieved", "— not retrieved", "– not retrieved",
+}
+
+
+def _not_retrieved(value: Any) -> bool:
+    text = re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+    return text in _NOT_RETRIEVED_VALUES
+
+
+_COMPLIANCE_FIELDS = (
+    ("RoHS", "RoHS Status", "RoHS Evidence Source", "RoHS Source URL", "RoHS Evidence Details"),
+    ("REACH", "REACH Status", "REACH Evidence Source", "REACH Source URL", "REACH Evidence Details"),
+    ("PFAS", "PFAS Status", "PFAS Evidence Source", "PFAS Source URL", "PFAS Evidence Details"),
+    ("Conflict Minerals", "Conflict Minerals Status", "Conflict Minerals Evidence Source", "Conflict Minerals Source URL", "Conflict Minerals Evidence Details"),
+)
+
+
+def _inactive_report_feeds(rows: list[dict[str, Any]]) -> list[str]:
+    if not rows:
+        return []
+    inactive = []
+    if all(
+        all(_not_retrieved(row.get(field)) for field in ("PCN Number", "PCN Date", "PCN Status", "PCN Source URL"))
+        for row in rows
+    ):
+        inactive.append("PCN")
+    for standard, status_field, *_ in _COMPLIANCE_FIELDS:
+        if all(_not_retrieved(row.get(status_field)) for row in rows):
+            inactive.append(standard)
+    return inactive
+
+
+def _report_feed_note(rows: list[dict[str, Any]]) -> str:
+    inactive = _inactive_report_feeds(rows)
+    return f"Not retrieved in this run: {', '.join(inactive)}" if inactive else ""
+
+
+def _field_value(record: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = record.get(key)
+        if value is not None and not _not_retrieved(value):
+            return value
+    folded = {re.sub(r"[^a-z0-9]", "", str(key).casefold()): value for key, value in record.items()}
+    for key in keys:
+        value = folded.get(re.sub(r"[^a-z0-9]", "", key.casefold()))
+        if value is not None and not _not_retrieved(value):
+            return value
+    return ""
+
+
+def _package_identity(value: Any) -> tuple[str, ...]:
+    text = str(value or "").casefold()
+    metric_to_imperial = {
+        "0402": "01005", "0603": "0201", "1005": "0402", "1608": "0603",
+        "2012": "0805", "3216": "1206", "3225": "1210", "4532": "1812",
+        "5025": "2010", "6332": "2512",
+    }
+    for metric, imperial in metric_to_imperial.items():
+        if re.search(
+            rf"(?<!\d){metric}(?!\d)\s*metric\b|\bmetric\s*[:\-]?\s*{metric}(?!\d)",
+            text,
+        ):
+            return ("chip", imperial)
+    imperial_sizes = set(metric_to_imperial.values())
+    for size in imperial_sizes:
+        if re.search(rf"(?<!\d){size}(?!\d)", text):
+            return ("chip", size)
+    return tuple(sorted(re.findall(r"[a-z]+|\d+(?:\.\d+)?", text)))
+
+
+def _has_package_evidence(value: Any) -> bool:
+    normalized = re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+    return normalized not in {
+        "", "—", "–", "-", "--", "n/a", "nan", "none", "null", "unknown",
+        "not available", "not recorded", "not reported", "not stated", "not verified",
+    }
+
+
+def _recorded_alternate_leads(report: dict[str, Any], row: dict[str, Any]) -> tuple[list[str], int, bool]:
+    """Return only recorded leads with matching component family and package evidence."""
+    from src.alternate_candidate_evidence import normalize_candidate_evidence
+    from src.component_family_profiles import infer_family_id
+
+    source_mpn = str(row.get("MPN") or "").strip()
+    raw_by_mpn = {
+        _mpn_key(part.get("MPN") or part.get("mpn")): part
+        for part in report.get("parts") or []
+        if isinstance(part, dict)
+    }
+    source = raw_by_mpn.get(_mpn_key(source_mpn), {})
+    raw_candidates = _field_value(source, "alternate_candidates", "Alternate Candidates")
+    candidates = normalize_candidate_evidence(raw_candidates, original_mpn=source_mpn)
+    if not candidates:
+        return [], 0, False
+
+    source_profile = infer_family_id({
+        **source,
+        "MPN": source_mpn,
+        "Description": row.get("Description") or _field_value(source, "Description", "description"),
+        "Category": _field_value(source, "Category", "category", "primary_category"),
+    })
+    source_package = _field_value(
+        source, "package", "Package", "Package / Case", "package_case", "case_package", "footprint", "Footprint"
+    )
+    if not source_package:
+        source_package = _field_value(row, "Package", "Package / Case", "package_case", "footprint", "Footprint")
+    if (
+        not source_profile
+        or source_profile == "General electronic component"
+        or not _has_package_evidence(source_package)
+    ):
+        return [], 0, True
+
+    evaluation_pattern = re.compile(
+        r"(?:^|[-_])(?:EV(?:M|B|K)?|EVAL(?:UATION)?|KIT|DEV(?:ELOPMENT)?)(?:\d*)?(?:$|[-_])",
+        re.IGNORECASE,
+    )
+    evaluation_text = re.compile(
+        r"\b(?:evaluation|eval)\b|\b(?:development|dev|demo)\s+(?:board|kit|module)\b",
+        re.IGNORECASE,
+    )
+    compatible: list[dict[str, Any]] = []
+    for candidate in candidates:
+        mpn = str(candidate.get("mpn") or "").strip()
+        candidate_profile = infer_family_id({
+            **candidate,
+            "MPN": mpn,
+            "Description": candidate.get("description") or "",
+            "Category": candidate.get("primary_category") or "",
+        })
+        candidate_package = str(candidate.get("package") or "").strip()
+        text = " ".join((mpn, str(candidate.get("description") or ""), str(candidate.get("primary_category") or "")))
+        if (
+            not mpn
+            or evaluation_pattern.search(mpn)
+            or evaluation_text.search(text)
+            or candidate_profile != source_profile
+            or not _has_package_evidence(candidate_package)
+            or _package_identity(source_package) != _package_identity(candidate_package)
+        ):
+            continue
+        compatible.append(candidate)
+
+    # Candidate lists are emitted in the supplier/engineering rank order.
+    # Respect that order, while honoring an explicit recommendation score if present.
+    if any(candidate.get("recommendation_score") is not None for candidate in compatible):
+        compatible.sort(key=lambda item: _as_number(item.get("recommendation_score")) or 0, reverse=True)
+    shown = [str(item.get("mpn") or "").strip() for item in compatible[:5] if str(item.get("mpn") or "").strip()]
+    return shown, max(0, len(compatible) - len(shown)), True
+
+
 def _latest_retrieval(rows: list[dict[str, Any]]) -> str:
     fields = (
         "Identity Retrieved At", "Lifecycle Retrieved At", "Stock Retrieved At",
@@ -355,12 +508,8 @@ def _safe_link(value: Any, label: str | None = None) -> str:
 
 
 def _compliance_records(report: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    fields = (
-        ("RoHS", "RoHS Status", "RoHS Evidence Source", "RoHS Source URL", "RoHS Evidence Details"),
-        ("REACH", "REACH Status", "REACH Evidence Source", "REACH Source URL", "REACH Evidence Details"),
-        ("PFAS", "PFAS Status", "PFAS Evidence Source", "PFAS Source URL", "PFAS Evidence Details"),
-        ("Conflict Minerals", "Conflict Minerals Status", "Conflict Minerals Evidence Source", "Conflict Minerals Source URL", "Conflict Minerals Evidence Details"),
-    )
+    inactive = set(_inactive_report_feeds(rows))
+    fields = tuple(field for field in _COMPLIANCE_FIELDS if field[0] not in inactive)
     raw_parts = [part for part in report.get("parts") or [] if isinstance(part, dict)]
     raw_by_mpn = {
         re.sub(r"[^A-Z0-9]", "", str(part.get("MPN") or part.get("mpn") or "").upper()): part
@@ -388,12 +537,15 @@ def _compliance_records(report: dict[str, Any], rows: list[dict[str, Any]]) -> l
 
 
 def build_compliance_csv(report: dict[str, Any], rows: list[dict[str, Any]]) -> bytes:
-    fields = ("MPN", "Standard", "Status", "Evidence Source", "Source URL", "Retrieved At", "Evidence Details")
+    fields = ("MPN", "Standard", "Status", "Evidence Source", "Source URL", "Retrieved At", "Evidence Details", "Report Notes")
     output = StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
     for record in _compliance_records(report, rows):
         writer.writerow({key: _safe_spreadsheet_value(value) for key, value in record.items()})
+    note = _report_feed_note(rows)
+    if note:
+        writer.writerow({"Report Notes": _safe_spreadsheet_value(note)})
     return output.getvalue().encode("utf-8-sig")
 
 
@@ -697,6 +849,7 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
     styles.add(ParagraphStyle(name="CadivorBody", parent=styles["BodyText"], fontName="Helvetica", fontSize=9, leading=13, textColor=colors.HexColor("#334155"), spaceAfter=5))
     styles.add(ParagraphStyle(name="CadivorCell", parent=styles["BodyText"], fontName="Helvetica", fontSize=7.5, leading=9, textColor=colors.HexColor("#334155")))
     styles.add(ParagraphStyle(name="CadivorHead", parent=styles["BodyText"], fontName="Helvetica-Bold", fontSize=7.5, leading=9, textColor=colors.white))
+    styles.add(ParagraphStyle(name="CadivorMetric", parent=styles["BodyText"], fontName="Helvetica", fontSize=10, leading=17, textColor=colors.HexColor("#10243E"), spaceAfter=0))
     metadata = _metadata(report)
     generated_at = _generated_at()
     latest_retrieval = _latest_retrieval(_component_rows(report))
@@ -704,6 +857,56 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
     leaf_rows = _leaf_rows(_component_rows(report))
     counts = _risk_counts(leaf_rows)
     costs = _estimated_cost(leaf_rows)
+    inactive_feeds = _inactive_report_feeds(rows)
+    critical_parts = []
+    seen_critical_mpns: set[str] = set()
+    for item in leaf_rows:
+        level = str(item.get("Risk Level") or "").casefold()
+        if level not in {"high", "critical"} and not _is_eol_lifecycle(item.get("Lifecycle")):
+            continue
+        mpn = str(item.get("MPN") or "").strip()
+        key = _mpn_key(mpn)
+        if mpn and key not in seen_critical_mpns:
+            seen_critical_mpns.add(key)
+            critical_parts.append(mpn)
+    critical_summary = ", ".join(critical_parts[:5]) or "No obsolete or high-risk MPNs identified"
+    if len(critical_parts) > 5:
+        critical_summary += f" (+{len(critical_parts) - 5} more)"
+    critical_callout = Table(
+        [[Paragraph(f"<b>Critical action · obsolete or high-risk MPNs:</b> {escape(critical_summary)}", styles["CadivorBody"])]],
+        colWidths=[732],
+    )
+    critical_callout.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF7ED")),
+        ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#FED7AA")),
+        ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor("#F97316")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]))
+    summary_cards = (
+        ("TOTAL PARTS", str(len(leaf_rows)), "#DBEAFE"),
+        ("HIGH RISK", str(counts["high"]), "#FEE2E2"),
+        ("MEDIUM RISK", str(counts["medium"]), "#FEF3C7"),
+        ("LOW RISK", str(counts["low"]), "#DCFCE7"),
+        ("NEEDS VERIFICATION", str(counts["unassessed"]), "#E2E8F0"),
+    )
+    scorecard = Table(
+        [[Paragraph(f'<font size="7" color="#64748B"><b>{label}</b></font><br/><font size="14" color="#10243E"><b>{value}</b></font>', styles["CadivorMetric"]) for label, value, _ in summary_cards]],
+        colWidths=[146.4] * len(summary_cards),
+    )
+    scorecard_style = [
+        ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#D6E0EE")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]
+    for index, (_, _, fill) in enumerate(summary_cards):
+        scorecard_style.append(("BACKGROUND", (index, 0), (index, 0), colors.HexColor(fill)))
+    scorecard.setStyle(TableStyle(scorecard_style))
     story: list[Any] = [
         Paragraph("Cadivor BOM Report", styles["CadivorTitle"]),
         Paragraph(f"<b>Project:</b> {escape(str(metadata.get('Project', '')))} &nbsp;&nbsp; <b>BOM:</b> {escape(str(metadata.get('BOM', '')))} &nbsp;&nbsp; <b>Revision:</b> {escape(str(metadata.get('Revision', '')))}", styles["CadivorBody"]),
@@ -713,19 +916,19 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
     if options["template"] == "executive":
         cost_text = _cost_summary(leaf_rows, costs)
         metrics = [
-            ["HEALTH SCORE", "HIGH RISK", "MEDIUM RISK", "LOW RISK", "NEEDS VERIFICATION", "ESTIMATED COST EXPOSURE · VERIFIED PRICES"],
-            [f"{health_score}/100" if str(health_score).replace(".", "", 1).isdigit() else str(health_score), str(counts["high"]), str(counts["medium"]), str(counts["low"]), str(counts["unassessed"]), cost_text],
+            ["TOTAL PARTS", "HEALTH SCORE", "HIGH RISK", "MEDIUM RISK", "LOW RISK", "NEEDS VERIFICATION", "ESTIMATED COST EXPOSURE · VERIFIED PRICES"],
+            [str(len(leaf_rows)), f"{health_score}/100" if str(health_score).replace(".", "", 1).isdigit() else str(health_score), str(counts["high"]), str(counts["medium"]), str(counts["low"]), str(counts["unassessed"]), cost_text],
         ]
-        table = Table(metrics, colWidths=[82, 74, 84, 72, 112, 170])
+        table = Table(metrics, colWidths=[62, 76, 66, 78, 62, 102, 230])
         table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17324D")),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#F1F5FB")),
             ("BACKGROUND", (0, 1), (0, 1), colors.HexColor("#DBEAFE")),
-            ("BACKGROUND", (1, 1), (1, 1), colors.HexColor("#FEE2E2")),
-            ("BACKGROUND", (2, 1), (2, 1), colors.HexColor("#FEF3C7")),
-            ("BACKGROUND", (3, 1), (3, 1), colors.HexColor("#DCFCE7")),
-            ("BACKGROUND", (4, 1), (4, 1), colors.HexColor("#E2E8F0")),
+            ("BACKGROUND", (2, 1), (2, 1), colors.HexColor("#FEE2E2")),
+            ("BACKGROUND", (3, 1), (3, 1), colors.HexColor("#FEF3C7")),
+            ("BACKGROUND", (4, 1), (4, 1), colors.HexColor("#DCFCE7")),
+            ("BACKGROUND", (5, 1), (5, 1), colors.HexColor("#E2E8F0")),
             ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D6E0EE")),
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
             ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
@@ -733,7 +936,7 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
         ]))
-        story.extend([table, Spacer(1, 8), Paragraph(f"<b>Health status:</b> {escape(str(health_status))}. {_executive_summary(report, leaf_rows)} Risk totals cover all component rows; the blocker list follows the selected filters.", styles["CadivorBody"]), Paragraph("Top critical blockers", styles["CadivorSub"])])
+        story.extend([table, Spacer(1, 8), Paragraph(f"<b>Health status:</b> {escape(str(health_status))}. {_executive_summary(report, leaf_rows)} Risk totals cover all component rows; the blocker list follows the selected filters.", styles["CadivorBody"]), critical_callout, Paragraph("Top critical blockers", styles["CadivorSub"])])
         blockers = [row for row in _leaf_rows(rows) if str(row.get("Risk Level") or "").casefold() in {"high", "critical"} or _is_eol_lifecycle(row.get("Lifecycle"))]
         blockers = sorted(blockers, key=lambda item: (0 if str(item.get("Risk Level") or "").casefold() in {"critical", "high"} else 1, str(item.get("MPN") or "")))[:5]
         data = [[Paragraph(title, styles["CadivorHead"]) for title in ("MPN", "Lifecycle", "Risk", "Finding", "Datasheet")]]
@@ -749,6 +952,7 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
         blocker_table.setStyle(TableStyle(blocker_style))
         story.append(blocker_table)
     elif options["template"] == "compliance":
+        story.extend([scorecard, Spacer(1, 6), critical_callout, Spacer(1, 5)])
         story.append(Paragraph("Compliance evidence register", styles["CadivorSub"]))
         story.append(Paragraph("This report records available declarations and their sources. Missing or unverified status is not a compliance determination or certification.", styles["CadivorBody"]))
         data = [[Paragraph(title, styles["CadivorHead"]) for title in ("MPN", "Standard", "Status", "Source", "Retrieved", "Evidence link")]]
@@ -758,7 +962,8 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
             compliance_statuses.append(item.get("Status", ""))
             data.append([Paragraph(escape(str(item.get("MPN") or "")), styles["CadivorCell"]), Paragraph(escape(str(item.get("Standard") or "")), styles["CadivorCell"]), Paragraph(escape(str(item.get("Status") or "Not retrieved")), styles["CadivorCell"]), Paragraph(escape(str(item.get("Evidence Source") or "Not recorded")), styles["CadivorCell"]), Paragraph(escape(_human_timestamp(item.get("Retrieved At"))), styles["CadivorCell"]), Paragraph(url, styles["CadivorCell"])])
         if len(data) == 1:
-            data.append([Paragraph("No component rows match the selected filters.", styles["CadivorCell"]), "", "", "", "", ""])
+            empty_note = "No compliance status data was retrieved for the selected components." if rows else "No component rows match the selected filters."
+            data.append([Paragraph(empty_note, styles["CadivorCell"]), "", "", "", "", ""])
         table = LongTable(data, colWidths=[100, 90, 120, 140, 125, 105], repeatRows=1)
         compliance_style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17324D")), ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D6E0EE")), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]
         for index, status in enumerate(compliance_statuses, 1):
@@ -766,6 +971,7 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
         table.setStyle(TableStyle(compliance_style))
         story.append(table)
     else:
+        story.extend([scorecard, Spacer(1, 6), critical_callout, Spacer(1, 5)])
         story.append(Paragraph(f"{len(rows)} component(s) match the selected risk and status filters. Unverified supplier or lifecycle values remain clearly identified.", styles["CadivorBody"]))
         risk_colors = []
         if options["template"] == "procurement":
@@ -798,22 +1004,40 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
                     risk_colors.append(row.get("Risk Level"))
             widths = [58, 55, 68, 58, 48, 55, 55, 40, 50, 78, 167]
         else:
-            headers = ("MPN", "Manufacturer", "Lifecycle", "PCN", "Risk", "Datasheet / alternates")
+            pcn_visible = bool(rows) and "PCN" not in inactive_feeds
+            headers = ("MPN", "Manufacturer", "Lifecycle", *( ("PCN",) if pcn_visible else () ), "Risk", "Datasheet / alternates")
             data = [[Paragraph(title, styles["CadivorHead"]) for title in headers]]
             for row in rows:
-                links = [link for link in (_safe_link(row.get("Datasheet URL"), "Datasheet"), _safe_link(row.get("PCN Source URL"), "PCN notice")) if link]
-                alternate_text = str(row.get("Alternative Part Numbers") or "").strip()
-                if alternate_text:
-                    links.append(escape(f"Recorded alternate leads (not approved): {alternate_text}"))
-                references = " · ".join(links) or "No datasheet, PCN, or alternate reference recorded"
-                data.append([Paragraph(escape(str(row.get("MPN") or "")), styles["CadivorCell"]), Paragraph(escape(str(row.get("Manufacturer") or "")), styles["CadivorCell"]), Paragraph(escape(str(row.get("Lifecycle") or "")), styles["CadivorCell"]), Paragraph(escape(" · ".join(str(row.get(field) or "") for field in ("PCN Number", "PCN Date", "PCN Status"))), styles["CadivorCell"]), Paragraph(escape(str(row.get("Risk Level") or "")), styles["CadivorCell"]), Paragraph(references, styles["CadivorCell"])])
+                links = [link for link in (_safe_link(row.get("Datasheet URL"), "Datasheet"), _safe_link(row.get("PCN Source URL"), "PCN notice") if pcn_visible else "") if link]
+                alternates, more_count, has_candidates = _recorded_alternate_leads(report, row)
+                if alternates:
+                    alternate_label = ", ".join(escape(mpn) for mpn in alternates)
+                    if more_count:
+                        alternate_label += f" +{more_count} more"
+                    links.append(escape(f"Recorded category/package-matched leads (not approved): {alternate_label}"))
+                elif has_candidates:
+                    links.append(escape("No alternate leads with matching category and package evidence"))
+                references = " · ".join(links) or "No datasheet or alternate reference recorded"
+                row_data = [
+                    Paragraph(escape(str(row.get("MPN") or "")), styles["CadivorCell"]),
+                    Paragraph(escape(str(row.get("Manufacturer") or "")), styles["CadivorCell"]),
+                    Paragraph(escape(str(row.get("Lifecycle") or "")), styles["CadivorCell"]),
+                ]
+                if pcn_visible:
+                    pcn_text = " · ".join(str(row.get(field) or "") for field in ("PCN Number", "PCN Date", "PCN Status"))
+                    row_data.append(Paragraph(escape(pcn_text), styles["CadivorCell"]))
+                row_data.extend([
+                    Paragraph(escape(str(row.get("Risk Level") or "")), styles["CadivorCell"]),
+                    Paragraph(references, styles["CadivorCell"]),
+                ])
+                data.append(row_data)
                 risk_colors.append(row.get("Risk Level"))
-            widths = [95, 105, 95, 130, 65, 185]
+            widths = [95, 105, 95, 130, 65, 185] if pcn_visible else [95, 105, 95, 65, 315]
         if len(data) == 1:
             data.append([Paragraph("No component rows match the selected filters.", styles["CadivorCell"])] + [""] * (len(headers) - 1))
         table = LongTable(data, colWidths=widths, repeatRows=1)
         table_style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17324D")), ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D6E0EE")), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]
-        risk_column = 1 if options["template"] == "procurement" else 4
+        risk_column = headers.index("Risk")
         for index, level in enumerate(risk_colors, 1):
             table_style.append(("BACKGROUND", (risk_column, index), (risk_column, index), colors.HexColor(_risk_fill(level))))
         table.setStyle(TableStyle(table_style))
@@ -839,7 +1063,11 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
         canvas.saveState()
         canvas.setFont("Helvetica", 7)
         canvas.setFillColor(colors.HexColor("#64748B"))
-        canvas.drawString(30, 18, f"Cadivor · generated {generated_at} · latest source retrieval {latest_retrieval}")
+        footer_text = f"Cadivor · generated {generated_at} · latest source retrieval {latest_retrieval}"
+        feed_note = _report_feed_note(rows)
+        if feed_note:
+            footer_text += f" · {feed_note}"
+        canvas.drawString(30, 18, footer_text)
         canvas.drawRightString(landscape(letter)[0] - 30, 18, f"Page {page.page}")
         canvas.restoreState()
 
