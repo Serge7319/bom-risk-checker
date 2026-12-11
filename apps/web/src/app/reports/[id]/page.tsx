@@ -3,23 +3,14 @@
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { AskCadivorPanel } from "@/components/AskCadivorPanel";
-import { AnalysisStageNavigation } from "@/components/AnalysisStageNavigation";
 import { Shell } from "@/components/Shell";
-import { KpiCard } from "@/components/KpiCard";
-import { Icon } from "@/components/Icons";
-import { PartThumbnail } from "@/components/PartThumbnail";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
-import { getReportRiskCounts, ReportOverview } from "@/components/ReportOverview";
-import { RevisionDiff } from "@/components/RevisionDiff";
-import { StatusPill } from "@/components/StatusPill";
+import { getReportRiskCounts } from "@/components/ReportOverview";
 import {
   analyzeBom,
-  downloadCompliancePack,
   deleteReportPreset,
   downloadGuidedReport,
   downloadReportExport,
-  fetchCompliancePack,
   fetchReport,
   fetchReportRevisions,
   getDecisionCandidates,
@@ -38,18 +29,16 @@ import {
   type Report,
   type ReportPreset,
   type ReportRevisionSummary,
-  type CompliancePackType,
 } from "@/lib/api";
 import {
   markReviewProgress,
   readReviewProgress,
   type BomReviewProgress,
 } from "@/lib/bomDraft";
-import { analysisModeLabel, cleanKiCadFieldText, cleanUserText, evidenceSourceLabel, userFacingLabel } from "@/lib/display";
+import { cleanKiCadFieldText, cleanUserText, userFacingLabel } from "@/lib/display";
 import { PAGE_META } from "@/lib/routes";
 import { rememberAnalysis, useRequireSession } from "@/lib/session";
 import { trackMarketingEventOnce } from "@/lib/marketingAnalytics";
-import complianceStyles from "./complianceEvidence.module.css";
 
 type EditableBomRow = {
   mpn: string;
@@ -139,108 +128,6 @@ function revisionCandidate(current: string, used: Set<string>): string {
   return candidate;
 }
 
-function riskBadge(level: string) {
-  const normalized = level.toLowerCase();
-  if (normalized.includes("high")) return "red";
-  if (normalized.includes("medium")) return "amber";
-  if (normalized.includes("low")) return "green";
-  return "gray";
-}
-
-const COMPLIANCE_REVIEW_TYPES: Array<{
-  type: Exclude<CompliancePackType, "audit">;
-  title: string;
-  description: string;
-}> = [
-  {
-    type: "rohs",
-    title: "RoHS",
-    description: "Review reported hazardous-substance declarations for each part.",
-  },
-  {
-    type: "reach",
-    title: "REACH",
-    description: "Review reported substances of very high concern information.",
-  },
-  {
-    type: "pfas",
-    title: "PFAS",
-    description: "Review reported PFAS declarations and identify evidence gaps.",
-  },
-  {
-    type: "conflict_minerals",
-    title: "Conflict minerals",
-    description: "Review reported conflict-minerals information and supporting sources.",
-  },
-  {
-    type: "pcn",
-    title: "PCN and lifecycle",
-    description: "Review change notices and any reported last-time-buy or end-of-life dates.",
-  },
-];
-
-function asComplianceRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
-}
-
-function complianceStatus(status: unknown): { label: string; tone: string } {
-  switch (String(status || "")) {
-    case "evidence_linked": return { label: "Source attached", tone: "green" };
-    case "partial_evidence": return { label: "Partial · review", tone: "amber" };
-    case "reported_unverified": return { label: "Reported · verify", tone: "amber" };
-    case "conflicting_evidence": return { label: "Conflicting · review", tone: "red" };
-    case "supplier_reports_unknown": return { label: "Supplier reports unknown", tone: "gray" };
-    default: return { label: "Unknown · no evidence", tone: "gray" };
-  }
-}
-
-function complianceLifecycleSummary(value: unknown): string {
-  const event = asComplianceRecord(value);
-  return [
-    event.pcn_number ? `PCN ${String(event.pcn_number)}` : "",
-    event.pcn_date ? `dated ${String(event.pcn_date)}` : "",
-    event.last_time_buy_date ? `last-time-buy ${String(event.last_time_buy_date)}` : "",
-    event.end_of_life_date ? `end of life ${String(event.end_of_life_date)}` : "",
-    event.estimated_eol_years != null ? `estimated ${String(event.estimated_eol_years)} years to EOL` : "",
-  ].filter(Boolean).join(" · ");
-}
-
-type ReportLifecycleDisplay = {
-  label: string;
-  kind: "lifecycle" | "verification";
-  note?: string;
-};
-
-function reportLifecycleDisplay(part: Record<string, unknown>): ReportLifecycleDisplay {
-  const value = String(part.Lifecycle || part.lifecycle || "").trim();
-  const hasValue = Boolean(value) && !/^(unknown|not reported|—|-)$/.test(value.toLowerCase());
-  if (!hasValue) return { label: "Not reported", kind: "verification" };
-
-  const rawEvidence = part.evidence;
-  const evidence = rawEvidence && typeof rawEvidence === "object" && !Array.isArray(rawEvidence)
-    ? rawEvidence as { fields?: Record<string, { evidence_class?: string; current?: boolean } | undefined> }
-    : {};
-  const lifecycle = evidence.fields?.lifecycle;
-  const evidenceClass = String(lifecycle?.evidence_class || "");
-  if (evidenceClass === "live-authorized-supplier" && lifecycle?.current === true) {
-    return { label: value, kind: "lifecycle" };
-  }
-  if (evidenceClass === "synthetic-preview") {
-    return {
-      label: "Preview only",
-      kind: "verification",
-      note: `Preview estimate: ${value}`,
-    };
-  }
-  return {
-    label: "Needs verification",
-    kind: "verification",
-    note: `Reported: ${value} · unverified`,
-  };
-}
-
 function ReportPageInner() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -252,10 +139,11 @@ function ReportPageInner() {
   const [revisionDecisionRecords, setRevisionDecisionRecords] = useState<DecisionRecord[]>([]);
   const [carriedDecisionLabels, setCarriedDecisionLabels] = useState<Array<{ label: string; mpn: string }>>([]);
   const [decisionHistoryLoaded, setDecisionHistoryLoaded] = useState(false);
-  const [decisionError, setDecisionError] = useState("");
+  const [decisionHistoryError, setDecisionHistoryError] = useState("");
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState<ReportExportFormat | null>(null);
   const [interchangeExportError, setInterchangeExportError] = useState("");
+  const [fullTableOpen, setFullTableOpen] = useState(false);
   const [reportBuilderOpen, setReportBuilderOpen] = useState(false);
   const [reportBuilderStep, setReportBuilderStep] = useState(1);
   const [reportBuilderConfig, setReportBuilderConfig] = useState<GuidedReportConfig>(initialReportConfig);
@@ -267,12 +155,6 @@ function ReportPageInner() {
   const [reportPresets, setReportPresets] = useState<ReportPreset[]>([]);
   const [reportPresetName, setReportPresetName] = useState("");
   const [reportPresetBusy, setReportPresetBusy] = useState(false);
-  const [complianceExporting, setComplianceExporting] = useState<CompliancePackType | null>(null);
-  const [complianceExportError, setComplianceExportError] = useState("");
-  const [compliancePreviewType, setCompliancePreviewType] = useState<CompliancePackType | null>(null);
-  const [compliancePreview, setCompliancePreview] = useState<Record<string, unknown> | null>(null);
-  const [compliancePreviewLoading, setCompliancePreviewLoading] = useState<CompliancePackType | null>(null);
-  const [compliancePreviewError, setCompliancePreviewError] = useState("");
   const [review, setReview] = useState<BomReviewProgress | null>(null);
   const [bomEditorOpen, setBomEditorOpen] = useState(false);
   const [bomEditorRows, setBomEditorRows] = useState<EditableBomRow[]>([]);
@@ -291,8 +173,10 @@ function ReportPageInner() {
     let active = true;
     const analysisKey = String(params.id || "");
     setReport(null);
+    setDecisions([]);
     setError("");
     setDecisionHistoryLoaded(false);
+    setDecisionHistoryError("");
     setReview(readReviewProgress(analysisKey, session));
     fetchReport(params.id, session.access_token)
       .then((data) => {
@@ -333,7 +217,7 @@ function ReportPageInner() {
       })
       .catch((err) => {
         if (active) {
-          setDecisionError(err instanceof Error ? err.message : "Decision history could not load.");
+          setDecisionHistoryError(err instanceof Error ? err.message : "Decision history could not load.");
           setDecisionHistoryLoaded(true);
         }
       });
@@ -368,6 +252,12 @@ function ReportPageInner() {
     } finally {
       setReportBuilderLoading(false);
     }
+  }
+
+  async function openRevisionCompare() {
+    await openReportBuilder();
+    setReportBuilderConfig((current) => ({ ...current, scope: "compare" }));
+    setReportBuilderStep(2);
   }
 
   function updateReportTemplate(template: GuidedReportTemplate) {
@@ -466,43 +356,6 @@ function ReportPageInner() {
       setReportBuilderError(err instanceof Error ? err.message : "The preset could not be deleted.");
     } finally {
       setReportPresetBusy(false);
-    }
-  }
-
-  async function onDownloadCompliance(packType: CompliancePackType) {
-    if (!session || !report) return;
-    setComplianceExporting(packType);
-    setComplianceExportError("");
-    try {
-      await downloadCompliancePack(
-        session.access_token,
-        String(report.analysis_id || report.id),
-        packType,
-      );
-    } catch (err) {
-      setComplianceExportError(err instanceof Error ? err.message : "The evidence pack could not be downloaded.");
-    } finally {
-      setComplianceExporting(null);
-    }
-  }
-
-  async function onReviewCompliance(packType: Exclude<CompliancePackType, "audit">) {
-    if (!session || !report) return;
-    setCompliancePreviewType(packType);
-    setCompliancePreview(null);
-    setCompliancePreviewError("");
-    setCompliancePreviewLoading(packType);
-    try {
-      const pack = await fetchCompliancePack(
-        session.access_token,
-        packType,
-        String(report.analysis_id || report.id),
-      );
-      setCompliancePreview(pack);
-    } catch (err) {
-      setCompliancePreviewError(err instanceof Error ? err.message : "Evidence records could not be loaded.");
-    } finally {
-      setCompliancePreviewLoading(null);
     }
   }
 
@@ -778,22 +631,6 @@ function ReportPageInner() {
       ? `Report · ${userFacingLabel(report.filename, "Saved analysis")}`
       : PAGE_META.ei.title,
   };
-  const evidenceSummary = (report?.evidence_summary || {}) as Record<string, unknown>;
-  const verifiedSupplierRows = Number(
-    evidenceSummary.live_count
-      ?? (report?.parts || []).filter((part) => {
-        const evidence = (part.evidence || {}) as Record<string, unknown>;
-        return String(evidence.evidence_class || "") === "live-authorized-supplier";
-      }).length,
-  );
-  const syntheticSupplierRows = Number(evidenceSummary.synthetic_count ?? 0);
-  const missingSupplierRows = Number(evidenceSummary.missing_count ?? 0);
-  const reportRiskCounts = report ? getReportRiskCounts(report) : null;
-  const compliancePreviewSummary = asComplianceRecord(compliancePreview?.summary);
-  const compliancePreviewRecords = Array.isArray(compliancePreview?.records)
-    ? compliancePreview.records.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object" && !Array.isArray(row))
-    : [];
-  const compliancePreviewTitle = COMPLIANCE_REVIEW_TYPES.find((item) => item.type === compliancePreviewType)?.title || "Evidence records";
   const legacyKiCadMetadataCount = (report?.parts || []).filter((part) =>
     [part.MPN, part.mpn, part.Manufacturer, part.manufacturer].some((value) =>
       /BoardText\(value=[\s\S]*?Vector2\(/.test(String(value || "")),
@@ -816,14 +653,16 @@ function ReportPageInner() {
             >
               Edit BOM / new revision
             </button>
+            <button
+              type="button"
+              className="cv-button secondary"
+              onClick={() => setFullTableOpen(true)}
+              disabled={!report}
+            >
+              View Full BOM Table
+            </button>
             <SecondaryLink href="/engineering-decisions">
               Decision queue
-            </SecondaryLink>
-            <SecondaryLink href={`/detailed-risk-report?analysis_id=${encodeURIComponent(String(report?.analysis_id || report?.id || params.id))}`}>
-              Risk evidence detail
-            </SecondaryLink>
-            <SecondaryLink href={`/compare-parts?analysis_id=${encodeURIComponent(params.id)}`}>
-              Compare parts
             </SecondaryLink>
           </>
         }
@@ -839,11 +678,6 @@ function ReportPageInner() {
           The revision draft could not be prepared. {revisionError} You can open “Edit BOM / new revision” to review it manually.
         </div>
       ) : null}
-
-      <AnalysisStageNavigation
-        analysisId={String(report?.analysis_id || report?.id || params.id)}
-        current="risks"
-      />
 
       {legacyKiCadMetadataCount > 0 ? (
         <section className="cv-card pad" role="alert" data-testid="legacy-kicad-bom-warning" style={{ borderColor: "#f0bb72", background: "#fffaf1", marginBottom: 14 }}>
@@ -900,13 +734,13 @@ function ReportPageInner() {
                 </div>
               ) : null}
 
-              {revisionDecisionRecords.some((decision) => decision.decision !== "reject_alternate") ? (
+              {revisionDecisionRecords.some((decision) => decision.decision !== "reject_alternate" && getDecisionCandidates(decision).length > 0) ? (
                 <section className="cv-card pad" style={{ margin: "14px 0", background: "#f8fbff" }}>
                   <h3 className="cv-card-title">Choose replacement options for this revision</h3>
                   <p className="cv-card-subtitle">A decision can include multiple approved alternatives. Choose one option for each source part in this BOM revision. You can apply replacements for different source parts in the same revision. The source report stays unchanged, and creating a revision does not independently qualify a part.</p>
                   <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
                     {revisionDecisionRecords
-                      .filter((decision) => decision.decision !== "reject_alternate")
+                      .filter((decision) => decision.decision !== "reject_alternate" && getDecisionCandidates(decision).length > 0)
                       .map((decision) => {
                         const candidates = getDecisionCandidates(decision);
                         const selectedMpn = decisionCandidateSelection[decision.id]
@@ -997,158 +831,20 @@ function ReportPageInner() {
 
       {report ? (
         <>
-          <dl className="cv-record-meta">
-            <div className="cv-record-field">
-              <dt>Health</dt>
-              <dd>
-                {report.health_score == null
-                  || String(report.health_score).trim().toLowerCase() === "not scored"
-                  || String(report.health_score).trim().toLowerCase() === "unknown"
-                  ? "Not scored"
-                  : `${report.health_score}/100`}
-              </dd>
-            </div>
-            <div className="cv-record-field">
-              <dt>Status</dt>
-              <dd>{userFacingLabel(report.health_status, "Not reported")}</dd>
-            </div>
-            <div className="cv-record-field">
-              <dt>Components</dt>
-              <dd>{report.total_parts}</dd>
-            </div>
-            <div className="cv-record-field">
-              <dt>Evidence basis</dt>
-              <dd>{analysisModeLabel(report.mode)}</dd>
-            </div>
-          </dl>
-
-          <ReportOverview report={report} />
-
-          <section className="cv-card pad" style={{ marginBottom: 14 }} data-testid="saved-supply-scenarios">
-            <div className="cv-section-heading cv-section-heading--card">
-              <div>
-                <h2>Supply risk scenarios</h2>
-                <p>Saved what-if snapshots linked to this BOM revision.</p>
-              </div>
-              <Link className="cv-button secondary" href={`/supply-risk?analysis_id=${encodeURIComponent(String(report.analysis_id || report.id))}`}>
-                Run a scenario
-              </Link>
-            </div>
-            {report.supply_scenarios?.length ? (
-              <div className="cv-table-wrap" style={{ marginTop: 12 }}>
-                <table className="cv-table">
-                  <thead>
-                    <tr><th>Saved</th><th>Scenario</th><th>Build ceiling</th><th>Status</th><th>Stock coverage</th></tr>
-                  </thead>
-                  <tbody>
-                    {report.supply_scenarios.map((saved) => {
-                      const summary = saved.summary || {};
-                      const parameters = saved.parameters || {};
-                      const savedDate = new Date(saved.created_at);
-                      return (
-                        <tr key={saved.id}>
-                          <td>{Number.isNaN(savedDate.getTime()) ? "Date unavailable" : savedDate.toLocaleString()}</td>
-                          <td>{cleanUserText(saved.title || `Stock reduction ${String(parameters.stock_reduction_percent ?? "—")}% · build ${String(parameters.build_quantity ?? "—")}`)}</td>
-                          <td>{summary.buildable_units == null ? "Unknown" : String(summary.buildable_units)}</td>
-                          <td>{cleanUserText(String(summary.buildability_status || "Unknown"))}</td>
-                          <td>{cleanUserText(String(summary.stock_coverage || "Unknown"))}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="cv-small-note" style={{ marginTop: 10 }}>
-                No scenario has been saved for this report yet. Run a stock reduction scenario to compare build capacity and add its evidence snapshot here.
-              </p>
-            )}
-          </section>
-
-          {report.cost_decisions?.length ? (
-            <section className="cv-card pad" style={{ marginBottom: 14 }} data-testid="saved-cost-decisions">
-              <div className="cv-section-heading cv-section-heading--card">
-                <div>
-                  <h2>Cost and sourcing decisions</h2>
-                  <p>Pending review records preserve the selected supplier or price break and the evidence snapshot.</p>
-                </div>
-                <Link className="cv-button secondary" href={`/cost-optimization?analysis_id=${encodeURIComponent(String(report.analysis_id || report.id))}`}>
-                  Review cost plan
-                </Link>
-              </div>
-              <div className="cv-table-wrap" style={{ marginTop: 12 }}>
-                <table className="cv-table">
-                  <thead>
-                    <tr><th>Saved</th><th>Part / option</th><th>Supplier choice</th><th>Estimated savings</th><th>Status</th><th>Reviewer / rationale</th></tr>
-                  </thead>
-                  <tbody>
-                    {report.cost_decisions.map((decision) => {
-                      const savedDate = new Date(decision.created_at);
-                      const savings = decision.estimated_net_savings;
-                      const currency = String(decision.currency || "");
-                      let savingsLabel = "—";
-                      if (savings != null && Number.isFinite(Number(savings))) {
-                        try {
-                          savingsLabel = new Intl.NumberFormat("en-US", {
-                            style: "currency",
-                            currency: /^[A-Z]{3}$/.test(currency) ? currency : "USD",
-                            maximumFractionDigits: 2,
-                          }).format(Number(savings));
-                        } catch {
-                          savingsLabel = `${currency || "Currency"} ${Number(savings).toFixed(2)}`;
-                        }
-                      }
-                      return (
-                        <tr key={decision.id}>
-                          <td>{Number.isNaN(savedDate.getTime()) ? "Date unavailable" : savedDate.toLocaleString()}</td>
-                          <td><strong>{cleanUserText(decision.part_number || "Part")}</strong><div className="cv-small-note">{cleanUserText(decision.title || "")}</div></td>
-                          <td>{cleanUserText(decision.current_supplier || "Current")} → {cleanUserText(decision.recommended_supplier || "Suggested")}</td>
-                          <td>{savingsLabel}</td>
-                          <td>{cleanUserText(decision.status || "Pending review")}</td>
-                          <td>{cleanUserText(decision.reviewer || "Reviewer")}<div className="cv-small-note">{cleanUserText(decision.rationale || "")}</div></td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          ) : null}
-
-          <RevisionDiff report={report} token={session.access_token} />
-
-          {report.derived_from_analysis_id ? (
-            <section className="cv-card pad" style={{ marginBottom: 14 }} data-testid="revision-provenance">
-              <strong>Revision created from an earlier saved BOM</strong>
-              <p className="cv-small-note" style={{ margin: "6px 0 0" }}>
-                Source report: <Link href={`/reports/${encodeURIComponent(report.derived_from_analysis_id)}`}>open original analysis</Link>
-                {report.used_decision_ids?.length
-                  ? ` · ${report.used_decision_ids.length} prior decision record${report.used_decision_ids.length === 1 ? "" : "s"} linked as context · reapproval required for this revision`
-                  : " · BOM contents edited by the user"}
-              </p>
-            </section>
-          ) : null}
-
-          <section className="cv-card pad cv-report-export" aria-labelledby="report-export-title">
-            <div>
-              <h2 id="report-export-title" className="cv-card-title">Generate a stakeholder report</h2>
-              <p className="cv-card-subtitle">
-                Choose a role, BOM scope, and evidence filters to create a polished PDF or structured data export.
-              </p>
-            </div>
-            <div className="cv-report-export-controls">
-              <button type="button" className="cv-button primary" onClick={() => void openReportBuilder()} disabled={exporting !== null}>
-                <Icon name="download" /> {exporting && exporting !== "plm-csv" ? `Generating ${exporting.toUpperCase()}…` : "Export / Generate Report"}
-              </button>
-              <button type="button" className="cv-button secondary" onClick={() => void downloadInterchangeCsv()} disabled={exporting !== null}>
-                {exporting === "plm-csv" ? "Preparing CSV…" : "Download PLM / ERP CSV"}
-              </button>
-            </div>
-            {interchangeExportError ? <div className="cv-error" role="alert">{interchangeExportError}</div> : null}
-            {report.mode === "synthetic-preview" ? (
-              <p className="cv-small-note">This report uses synthetic preview evidence. Stock, prices, and lifecycle estimates are not live supplier verification.</p>
-            ) : null}
-          </section>
+          <ReportBentoDashboard
+            report={report}
+            decisions={decisions}
+            decisionHistoryLoaded={decisionHistoryLoaded}
+            decisionHistoryError={decisionHistoryError}
+            accessToken={session?.access_token || ""}
+            reviewer={session?.email || "Workspace reviewer"}
+            fullTableOpen={fullTableOpen}
+            onFullTableClose={() => setFullTableOpen(false)}
+            onExport={() => void openReportBuilder()}
+            onCompareRevisions={() => void openRevisionCompare()}
+            onOpenRevision={(decisionId) => void openBomEditor(decisionId)}
+            onDecisionRecorded={(record) => setDecisions((current) => [record, ...current.filter((item) => item.id !== record.id)])}
+          />
 
           {reportBuilderOpen ? (
             <div className="cv-modal-backdrop cv-report-builder-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !exporting) setReportBuilderOpen(false); }}>
@@ -1303,514 +999,6 @@ function ReportPageInner() {
               </section>
             </div>
           ) : null}
-
-          <section className={`cv-card pad ${complianceStyles.evidenceCard}`} aria-labelledby="compliance-export-title">
-            <div className={complianceStyles.evidenceIntro}>
-              <div>
-                <h2 id="compliance-export-title" className="cv-card-title">Review compliance and lifecycle evidence</h2>
-                <p className="cv-card-subtitle">
-                  These records summarize evidence already attached to this analysis. Review them here first; export JSON only when you need to hand the working papers to Quality/Compliance or archive them with your controlled records.
-                </p>
-              </div>
-              <p className={complianceStyles.workflowNote}>
-                <strong>What to do:</strong> open a source declaration or notice, follow up on missing evidence, then record your disposition in your internal QMS/PLM. Cadivor does not certify compliance, and the export does not sync directly to another system.
-              </p>
-            </div>
-
-            <div className={complianceStyles.topicActions} role="group" aria-label="Review evidence by topic">
-              {COMPLIANCE_REVIEW_TYPES.map((item) => (
-                <button
-                  key={item.type}
-                  type="button"
-                  className={`cv-button ${compliancePreviewType === item.type ? "primary" : "secondary"} ${complianceStyles.topicButton}`}
-                  aria-pressed={compliancePreviewType === item.type}
-                  onClick={() => void onReviewCompliance(item.type)}
-                  disabled={compliancePreviewLoading !== null || complianceExporting !== null}
-                >
-                  {compliancePreviewLoading === item.type ? "Loading records…" : `Review ${item.title}`}
-                </button>
-              ))}
-              <button
-                type="button"
-                className={`cv-button secondary ${complianceStyles.topicButton}`}
-                onClick={() => void onDownloadCompliance("audit")}
-                disabled={complianceExporting !== null || compliancePreviewLoading !== null}
-              >
-                <Icon name="download" />
-                {complianceExporting === "audit" ? "Preparing JSON…" : "Export full evidence bundle"}
-              </button>
-            </div>
-            <p className={complianceStyles.exportHint}>
-              The full bundle contains all available compliance topic records plus lifecycle fields in one JSON file. Use it for a manual handoff or archive; it is not a compliance certificate.
-            </p>
-
-            {complianceExportError ? <div className="cv-error" role="alert">{complianceExportError}</div> : null}
-            {compliancePreviewError ? <div className="cv-error" role="alert">{compliancePreviewError}</div> : null}
-
-            {compliancePreviewType ? (
-              <div className={complianceStyles.previewPanel} aria-live="polite">
-                <div className={complianceStyles.previewHeader}>
-                  <div>
-                    <h3>{compliancePreviewTitle} records</h3>
-                    <p>{COMPLIANCE_REVIEW_TYPES.find((item) => item.type === compliancePreviewType)?.description}</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="cv-button secondary"
-                    onClick={() => void onDownloadCompliance(compliancePreviewType)}
-                    disabled={complianceExporting !== null || compliancePreviewLoading !== null}
-                  >
-                    <Icon name="download" />
-                    {complianceExporting === compliancePreviewType ? "Preparing JSON…" : `Export ${compliancePreviewTitle} JSON`}
-                  </button>
-                </div>
-                {compliancePreviewLoading === compliancePreviewType ? (
-                  <p className={complianceStyles.loadingMessage}>Loading component records…</p>
-                ) : compliancePreview ? (
-                  <>
-                    <div className={complianceStyles.summaryBadges}>
-                      <span className="cv-badge green">{Number(compliancePreviewSummary.evidence_linked || 0)} source attached</span>
-                      <span className="cv-badge amber">{Number(compliancePreviewSummary.partial_evidence || 0)} partial</span>
-                      <span className="cv-badge red">{Number(compliancePreviewSummary.conflicting_evidence || 0)} conflicting</span>
-                      <span className="cv-badge amber">{Number(compliancePreviewSummary.reported_unverified || 0)} reported, verify</span>
-                      <span className="cv-badge gray">{Number(compliancePreviewSummary.unknown ?? (Number(compliancePreviewSummary.missing_evidence || 0) + Number(compliancePreviewSummary.supplier_reports_unknown || 0)))} unknown</span>
-                      <span className={complianceStyles.totalCount}>{Number(compliancePreviewSummary.total || 0)} components</span>
-                    </div>
-                    <p className={complianceStyles.rowDetail}>
-                      Counts cover every component once. “Unknown” includes missing records and supplier responses that say unknown; conflicts and partial evidence remain separate.
-                    </p>
-                    {compliancePreviewRecords.length ? (
-                      <div className={`cv-table-wrap ${complianceStyles.previewTableWrap}`}>
-                        <table className={`cv-table ${complianceStyles.previewTable}`}>
-                          <thead>
-                            <tr>
-                              <th>Component</th>
-                              <th>Evidence status</th>
-                              <th>Reported information</th>
-                              <th>Source / review note</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {compliancePreviewRecords.map((row, index) => {
-                              const state = complianceStatus(row.status);
-                              const sourceRows = Array.isArray(row.sources)
-                                ? row.sources.filter((source): source is Record<string, unknown> => Boolean(source) && typeof source === "object" && !Array.isArray(source))
-                                : [];
-                              const sourcesToShow = sourceRows.length
-                                ? sourceRows
-                                : [{ source: row.source, source_url: row.source_url }];
-                              const lifecycleSummary = complianceLifecycleSummary(row.lifecycle_events);
-                              const reported = row.reported_value == null || String(row.reported_value).trim() === ""
-                                ? "No value reported"
-                                : String(row.reported_value);
-                              const reviewNote = String(row.gap || "Open the source and confirm that it supports the reported value.");
-                              return (
-                                <tr key={`${String(row.mpn || "part")}-${index}`}>
-                                  <td><strong>{String(row.mpn || "Part not identified")}</strong></td>
-                                  <td><span className={`cv-badge ${state.tone}`}>{state.label}</span></td>
-                                  <td>
-                                    <span className={complianceStyles.reportedValue}>{reported}</span>
-                                    {lifecycleSummary ? <small className={complianceStyles.rowDetail}>{lifecycleSummary}</small> : null}
-                                    {row.retrieved_at ? <small className={complianceStyles.rowDetail}>Recorded {String(row.retrieved_at)}</small> : null}
-                                  </td>
-                                  <td>
-                                    <div style={{ display: "grid", gap: 4 }}>
-                                      {sourcesToShow.map((source, sourceIndex) => {
-                                        const sourceUrl = String(source.source_url || source.url || "").trim();
-                                        const safeSourceUrl = /^https:\/\//i.test(sourceUrl) ? sourceUrl : "";
-                                        const sourceName = String(source.source || row.source || "Supplier source");
-                                        const sourceValue = String(source.reported_value || source.status || "").trim();
-                                        return (
-                                          <span key={`${sourceName}-${sourceIndex}`}>
-                                            {safeSourceUrl ? <a href={safeSourceUrl} target="_blank" rel="noreferrer">{sourceName}</a> : sourceName}
-                                            {sourceValue ? ` · ${sourceValue}` : ""}
-                                          </span>
-                                        );
-                                      })}
-                                    </div>
-                                    <small className={complianceStyles.rowDetail}>{reviewNote}</small>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : (
-                      <p className={complianceStyles.loadingMessage}>No component records were returned for this topic.</p>
-                    )}
-                    <p className={complianceStyles.unknownNote}>
-                      “Unknown” means this analysis has no source-backed record for that component. It does not mean compliant, noncompliant, or that no change notice exists.
-                    </p>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
-
-          <div className="cv-kpis">
-            <KpiCard
-              icon="risk"
-              tone="amber"
-              label="High risk"
-              value={reportRiskCounts?.high ?? report.high_risk_count}
-              detail="Needs review"
-            />
-            <KpiCard
-              icon="bell"
-              tone="blue"
-              label="Medium risk"
-              value={reportRiskCounts?.medium ?? report.medium_risk_count}
-              detail="Follow up"
-            />
-            <KpiCard
-              icon="check"
-              label="Low risk"
-              value={reportRiskCounts?.low ?? report.low_risk_count}
-              detail="Within BOM"
-            />
-          </div>
-
-          <AskCadivorPanel
-            token={session.access_token}
-            analysisId={String(report.analysis_id || report.id)}
-          />
-          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: -5, marginBottom: 14 }}>
-            <Link
-              className="cv-button small"
-              href={"/ask-cadivor?analysis_id=" + encodeURIComponent(String(report.analysis_id || report.id))}
-            >
-              Continue in Ask Cadivor workspace →
-            </Link>
-          </div>
-
-          <section className="cv-card pad" style={{ marginBottom: 14 }}>
-            <div className="cv-eyebrow">Engineering decision record</div>
-            <h2 className="cv-card-title" style={{ fontSize: 20, marginTop: 8 }}>
-              {userFacingLabel(report.project_name || report.filename, "Saved analysis")}
-            </h2>
-            <p className="cv-card-subtitle">
-              {[
-                report.bom_name ? `BOM ${userFacingLabel(report.bom_name, "Saved BOM")}` : null,
-                report.revision ? `rev ${userFacingLabel(report.revision, "—")}` : null,
-                report.persisted ? "Saved to this workspace" : null,
-              ]
-                .filter(Boolean)
-                .join(" · ") ||
-                cleanUserText(report.summary_message) ||
-                "Synthetic analysis; live supplier data is not included."}
-            </p>
-            {verifiedSupplierRows > 0 || syntheticSupplierRows > 0 || missingSupplierRows > 0 || report.mode === "synthetic-preview" ? (
-              <p className="cv-small-note" style={{ marginTop: 8 }}>
-                Evidence is recorded per field. A live identity match does not make synthetic prices, stock, or lifecycle values live.
-              </p>
-            ) : null}
-          </section>
-
-          <section className="cv-card pad cv-report-decisions" style={{ marginBottom: 14 }}>
-            <div className="cv-eyebrow">Comparison history</div>
-            <h2 className="cv-card-title" style={{ marginTop: 8 }}>Engineering decisions for this BOM</h2>
-            <p className="cv-card-subtitle">Each entry preserves the reviewer’s rationale and the comparison evidence snapshot used at the time.</p>
-            {decisionError ? <div className="cv-error" role="alert">Decision history could not load. {decisionError}</div> : null}
-            {decisions.length ? (
-              <div className="cv-table-wrap" style={{ marginTop: 12 }}>
-                <table className="cv-table">
-                  <thead>
-                    <tr>
-                      <th>Saved</th>
-                      <th>Current</th>
-                      <th>Replacement alternatives</th>
-                      <th>Decision</th>
-                      <th>Reviewer / rationale</th>
-                      <th>Approval details</th>
-                      <th>Evidence status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {decisions.map((decision) => {
-                      const snapshot = (decision.comparison_snapshot || {}) as Record<string, unknown>;
-                      const alternatives = getDecisionCandidates(decision);
-                      const evidenceStatus = String(
-                        snapshot.engineering_evidence_status
-                        || (decision.verified_primary_evidence ? "verified" : "unverified")
-                      );
-                      return (
-                      <tr key={decision.id}>
-                        <td>{decision.created_at ? new Date(decision.created_at).toLocaleDateString() : "—"}</td>
-                        <td><strong>{decision.part_a}</strong></td>
-                        <td><strong>{alternatives.map((candidate) => candidate.manufacturer
-                          ? `${candidate.mpn} · ${candidate.manufacturer}`
-                          : candidate.mpn).join("; ") || decision.part_b}</strong></td>
-                        <td><span className="cv-badge blue">{decision.decision_label}</span></td>
-                        <td>
-                          {decision.reviewer}
-                          <div className="cv-muted">{cleanUserText(decision.rationale)}</div>
-                        </td>
-                        <td>
-                          {decision.validation_checks?.length ? (
-                            <div className="cv-small-note">
-                              Checks: {decision.validation_checks.map((item) => item.replaceAll("_", " ")).join(" · ")}
-                            </div>
-                          ) : (
-                            <div className="cv-small-note">No validation checks recorded</div>
-                          )}
-                          {decision.follow_up_action ? (
-                            <div className="cv-small-note">
-                              Follow-up: {decision.follow_up_action}
-                              {decision.follow_up_owner ? ` · ${decision.follow_up_owner}` : ""}
-                              {decision.follow_up_due_date ? ` · due ${decision.follow_up_due_date}` : ""}
-                            </div>
-                          ) : null}
-                          <div className="cv-small-note">Residual risk: {decision.residual_risk || "not assessed"}</div>
-                          {snapshot.finding ? (
-                            <div className="cv-small-note">Compare finding: {String(snapshot.finding)}</div>
-                          ) : null}
-                        </td>
-                        <td>
-                          <span className="cv-badge amber">Not qualified by Cadivor</span>
-                          <div className="cv-small-note">Snapshot evidence: {evidenceStatus}</div>
-                          <div className="cv-small-note">{decision.qualification_note}</div>
-                        </td>
-                      </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : !decisionError ? (
-              <div className="cv-small-note" style={{ marginTop: 12 }}>No comparison decisions have been recorded for this analysis.</div>
-            ) : null}
-          </section>
-
-          {report.hierarchy?.has_hierarchy ? (
-            <section className="cv-card pad" style={{ marginBottom: 14 }}>
-              <div style={{ marginBottom: 12 }}>
-                <h3 className="cv-card-title">Assembly risk roll-up</h3>
-                <p className="cv-card-subtitle">
-                  Parent/child quantities multiplied along the path. Assembly
-                  risk is the worst leaf risk under that node — drill into
-                  contributors for evidence.
-                </p>
-              </div>
-              {report.hierarchy.top_level ? (
-                <div className="cv-kpis" style={{ marginBottom: 12 }}>
-                  <KpiCard
-                    icon="risk"
-                    tone="amber"
-                    label="Highest assembly risk"
-                    value={String(report.hierarchy.top_level.rolled_risk_level || "Not reported")}
-                    detail={String(report.hierarchy.top_level.mpn || "Top assembly")}
-                  />
-                  <KpiCard
-                    icon="box"
-                    label="Leaf components"
-                    value={String(report.hierarchy.top_level.leaf_count ?? "Not reported")}
-                    detail="Components beneath the top assembly"
-                  />
-                  <KpiCard
-                    icon="risk"
-                    tone="blue"
-                    label="High-risk leaf components"
-                    value={String(report.hierarchy.top_level.high_risk_leaves ?? 0)}
-                    detail="Need engineering review"
-                  />
-                </div>
-              ) : null}
-              <div className="cv-table-wrap">
-                <table className="cv-table">
-                  <thead>
-                    <tr>
-                      <th>Assembly</th>
-                      <th>Path</th>
-                      <th title="Total quantity after multiplying quantities through parent assemblies.">Effective qty</th>
-                      <th>Rolled risk</th>
-                      <th>High / Med leaves</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(report.hierarchy.assemblies || []).map((row, index) => (
-                      <tr key={`${String(row.mpn)}-${index}`}>
-                        <td>
-                          <strong>{String(row.mpn)}</strong>
-                          <div className="cv-small-note">
-                            {String(row.description || "")}
-                          </div>
-                        </td>
-                        <td>{String(row.bom_path || "")}</td>
-                        <td>{String(row.effective_quantity ?? "")}</td>
-                        <td>
-                          <span
-                            className={`cv-badge ${riskBadge(String(row.rolled_risk_level || ""))}`}
-                          >
-                            {String(row.rolled_risk_level || "—")}
-                          </span>
-                        </td>
-                        <td>
-                          {String(row.high_risk_leaves ?? 0)} /{" "}
-                          {String(row.medium_risk_leaves ?? 0)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {(report.hierarchy.priority_contributors || []).length ? (
-                <>
-                  <h3
-                    className="cv-card-title"
-                    style={{ fontSize: 15, marginTop: 16 }}
-                  >
-                    Drill-down contributors
-                  </h3>
-                  <div className="cv-table-wrap" style={{ marginTop: 8 }}>
-                    <table className="cv-table">
-                      <thead>
-                        <tr>
-                          <th>Part</th>
-                          <th>Path</th>
-                          <th>Eff. qty</th>
-                          <th title="Evidence-based risk classification; incomplete, stale, or conflicting records show Needs verification.">Risk status</th>
-                          <th>Evidence</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(report.hierarchy.priority_contributors || []).map(
-                          (row, index) => (
-                            <tr key={`${String(row.mpn)}-c-${index}`}>
-                              <td>
-                                <strong>{String(row.mpn)}</strong>
-                                <div className="cv-small-note">
-                                  {cleanUserText(row.why)}
-                                </div>
-                              </td>
-                              <td>{String(row.bom_path || "")}</td>
-                              <td>{String(row.effective_quantity ?? "")}</td>
-                              <td>
-                                <span
-                                  className={`cv-badge ${riskBadge(String(row.risk_level || ""))}`}
-                                >
-                                  {String(row.risk_level || "—")}
-                                </span>
-                              </td>
-                              <td>
-                                {String(
-                                  evidenceSourceLabel(row.evidence_source),
-                                )}
-                              </td>
-                            </tr>
-                          ),
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              ) : null}
-            </section>
-          ) : null}
-
-          <section className="cv-card pad" id="report-evidence">
-            <div style={{ marginBottom: 12 }}>
-              <h3 className="cv-card-title">BOM line risk and evidence</h3>
-              <p className="cv-card-subtitle">
-                One row per BOM line. Parent assembly is the assembly containing the line; “—” means no parent hierarchy was provided. Qty / parent is the line quantity under that assembly, while effective quantity multiplies quantities through the hierarchy. Risk is recalculated from available field-level evidence; insufficient or conflicting verification is shown as Needs verification.
-              </p>
-              {!review?.evidenceReviewedAt ? (
-                <button
-                  type="button"
-                  className="cv-button"
-                  style={{ marginTop: 10 }}
-                  onClick={() => {
-                    setReview(
-                      markReviewProgress(
-                        String(params.id),
-                        { evidenceReviewedAt: new Date().toISOString() },
-                        session,
-                      ),
-                    );
-                  }}
-                >
-                  Mark evidence reviewed
-                </button>
-              ) : null}
-            </div>
-            <div className="cv-table-wrap">
-              <table className="cv-table">
-                <thead>
-                  <tr>
-                    <th>MPN</th>
-                    <th title="The assembly containing this BOM line; — means no parent hierarchy was provided.">Parent assembly</th>
-                    <th>Qty / parent</th>
-                    <th>Eff. qty</th>
-                    <th>Lifecycle</th>
-                    <th>Risk</th>
-                    <th className="cv-table-action">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.parts.map((part, index) => {
-                    const risk = String(part["Risk Level"] || "");
-                    const mpn = cleanKiCadFieldText(part.MPN || part.mpn || "");
-                    const lifecycleDisplay = reportLifecycleDisplay(part);
-                    return (
-                      <tr key={`${mpn}-${index}`}>
-                        <td>
-                          <div className="cv-part-cell">
-                            <PartThumbnail part={part} />
-                            <span>
-                              <strong>{mpn}</strong>
-                              {(() => {
-                                const lineType = String(part.line_type || part["Line Type"] || "").trim();
-                                if (!lineType || lineType.toLowerCase() === "part") return null;
-                                return <span className="cv-small-note">{lineType}</span>;
-                              })()}
-                            </span>
-                          </div>
-                        </td>
-                        <td>
-                          {cleanKiCadFieldText(part.parent_mpn || part["Parent MPN"] || "—")}
-                        </td>
-                        <td>
-                          {String(
-                            part.quantity_per_parent ?? part.Quantity ?? "",
-                          )}
-                        </td>
-                        <td>
-                          {String(
-                            part.effective_quantity ?? part.Quantity ?? "",
-                          )}
-                        </td>
-                        <td>
-                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                            <StatusPill kind={lifecycleDisplay.kind} value={lifecycleDisplay.label} />
-                            {lifecycleDisplay.note ? (
-                              <small className="cv-small-note">{lifecycleDisplay.note}</small>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td>
-                          <span className={`cv-badge ${riskBadge(risk)}`}>
-                            {risk || "—"}
-                          </span>
-                        </td>
-                        <td className="cv-table-action">
-                          {mpn ? (
-                            <Link
-                              className="cv-table-open"
-                              href={`/find-replacement?mpn=${encodeURIComponent(mpn)}&analysis_id=${encodeURIComponent(String(report.analysis_id || report.id))}&manufacturer=${encodeURIComponent(cleanKiCadFieldText(part.Manufacturer || part.manufacturer || ""))}`}
-                            >
-                              Find replacement
-                            </Link>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
         </>
       ) : !error ? (
         <section className="cv-loading">

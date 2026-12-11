@@ -2244,7 +2244,17 @@ async def decision_records_post(request: Request) -> JSONResponse:
     follow_up_due_date = str(body.get("follow_up_due_date") or "").strip()
     residual_risk = str(body.get("residual_risk") or "unknown").strip().lower()
     requested_analysis_id = str(body.get("analysis_id") or "").strip() or None
-    if not part_a or not part_b or part_a.casefold() == part_b.casefold():
+    single_part_decisions = {
+        "hold_for_review",
+        "retain_current_part",
+        "accept_residual_risk",
+    }
+    is_single_part_decision = (
+        decision in single_part_decisions
+        and bool(part_a)
+        and part_a.casefold() == part_b.casefold()
+    )
+    if not part_a or not part_b or (part_a.casefold() == part_b.casefold() and not is_single_part_decision):
         return _json({"detail": "Compare two different parts before recording a decision."}, 400)
     if len(part_a) > 160 or len(part_b) > 160:
         return _json({"detail": "Manufacturer part numbers must be 160 characters or fewer."}, 400)
@@ -2286,10 +2296,78 @@ async def decision_records_post(request: Request) -> JSONResponse:
         )
 
     try:
-        if requested_analysis_id and not _get_visible_report(
+        visible_report = _get_visible_report(
             requested_analysis_id, workspace_id=ctx["workspace_id"]
-        ):
+        ) if requested_analysis_id else None
+        if requested_analysis_id and not visible_report:
             return _json({"detail": "Report not found"}, 404)
+        if is_single_part_decision:
+            if not requested_analysis_id or not visible_report:
+                return _json({"detail": "A saved BOM report is required for a single-part decision."}, 400)
+            saved_part = next(
+                (
+                    row for row in visible_report.get("parts") or []
+                    if isinstance(row, dict)
+                    and str(row.get("MPN") or row.get("mpn") or "").strip().casefold() == part_a.casefold()
+                ),
+                None,
+            )
+            if not saved_part:
+                return _json({"detail": "The component is not present in this saved BOM report."}, 400)
+            snapshot = {
+                "mode": "single_part_decision",
+                "analysis_id": requested_analysis_id,
+                "part_a": part_a,
+                "part_b": part_a,
+                "decision_scope": "current_component_only",
+                "risk_level": saved_part.get("Risk Level") or saved_part.get("risk_level"),
+                "risk_score": saved_part.get("Risk Score") if saved_part.get("Risk Score") is not None else saved_part.get("risk_score"),
+                "risk_reasons": saved_part.get("Risk Reasons") or saved_part.get("risk_reasons") or [],
+                "lifecycle": saved_part.get("Lifecycle") or saved_part.get("lifecycle"),
+                "evidence": saved_part.get("evidence") or {},
+                "saved_component": {
+                    key: saved_part.get(key)
+                    for key in (
+                        "MPN", "mpn", "Manufacturer", "BOM Manufacturer", "Risk Level",
+                        "Risk Score", "Risk Reasons", "Lifecycle", "Total Market Stock",
+                        "Unit Price", "Lead Time Weeks", "Supplier Coverage",
+                        "Stock Evidence", "Supplier Offers", "Lifecycle Evidence",
+                    )
+                    if saved_part.get(key) is not None
+                },
+                "note": "This is a human disposition of the saved evidence snapshot. It does not qualify an alternate, update the BOM, or recalculate the report score.",
+            }
+            record = get_store().create_decision_record(
+                {
+                    "analysis_id": requested_analysis_id,
+                    "project_name": split_project_and_bom(visible_report)[0] or None,
+                    "bom_name": visible_report.get("bom_name") or visible_report.get("filename"),
+                    "revision": visible_report.get("revision"),
+                    "part_a": part_a,
+                    "part_b": part_a,
+                    "decision_candidate_scope": "primary",
+                    "decision_candidate_mpns": [],
+                    "manufacturer_a": manufacturer_a or saved_part.get("Manufacturer") or saved_part.get("manufacturer") or None,
+                    "manufacturer_b": manufacturer_a or saved_part.get("Manufacturer") or saved_part.get("manufacturer") or None,
+                    "decision": decision,
+                    "decision_label": _DECISION_LABELS[decision],
+                    "reviewer": reviewer,
+                    "rationale": rationale,
+                    "validation_checks": validation_checks,
+                    "follow_up_action": follow_up_action,
+                    "follow_up_owner": follow_up_owner,
+                    "follow_up_due_date": follow_up_due_date or None,
+                    "residual_risk": residual_risk,
+                    "verified_primary_evidence": False,
+                    "qualification_status": "not-qualified-by-cadivor",
+                    "qualification_note": "This record captures a disposition of the saved component evidence. It does not qualify a replacement, update the BOM, or recalculate the report score.",
+                    "comparison_snapshot": snapshot,
+                    "created_by": ctx.get("user_id"),
+                    "created_by_email": ctx.get("email"),
+                },
+                workspace_id=ctx["workspace_id"],
+            )
+            return _json({"ok": True, "record": record}, 201)
         # Reuse an on-screen comparison only when its server-issued snapshot
         # token still binds this workspace/user, analysis, part pair, and
         # evidence contents. Invalid/mismatched tokens force a recompute.
