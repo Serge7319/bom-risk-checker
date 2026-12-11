@@ -106,6 +106,7 @@ from apps.api.report_exports import (  # noqa: E402
     build_report_export,
     safe_download_stem,
 )
+from src.ui.detailed_risk_export import detailed_risk_csv_bytes  # noqa: E402
 from src.datasheet_comparison import MAX_DATASHEET_BYTES  # noqa: E402
 
 
@@ -1465,14 +1466,14 @@ def reports_csv_get(request: Request) -> Response:
         return _json({"detail": str(exc)}, 503)
     if not report:
         return _json({"detail": "Report not found"}, 404)
-    payload, media_type, extension = build_report_export(
-        annotate_report_parts(report), "csv"
+    payload = detailed_risk_csv_bytes(
+        annotate_report_parts(report).get("parts") or []
     )
     return Response(
         payload,
-        media_type=media_type,
+        media_type="text/csv",
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_download_stem(report)}.{extension}"',
+            "Content-Disposition": f'attachment; filename="{safe_download_stem(report)}.csv"',
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
         },

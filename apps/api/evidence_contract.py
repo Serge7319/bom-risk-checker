@@ -780,7 +780,7 @@ def classify_commercial_fields(
         price_gap = None
     elif price_present:
         price_class = EVIDENCE_UNVERIFIED
-        price_source = price_source or primary_supplier or "Recorded price"
+        price_source = price_source or "Recorded price"
         price_gap = (
             "The recorded amount could not be matched to an exact-MPN offer from the same authorized supplier with currency, retrieval time, and an applicable quantity break."
         )
