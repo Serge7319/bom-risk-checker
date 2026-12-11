@@ -12,6 +12,7 @@ COMPONENT_COLUMNS = (
     "MPN",
     "Manufacturer",
     "Description",
+    "Reference Designators",
     "BOM Manufacturer",
     "Supplier Manufacturer",
     "Manufacturer Source",
@@ -54,15 +55,23 @@ COMPONENT_COLUMNS = (
     "RoHS Status",
     "RoHS Evidence Source",
     "RoHS Source URL",
+    "RoHS Retrieved At",
     "RoHS Evidence Details",
     "REACH Status",
     "REACH Evidence Source",
     "REACH Source URL",
+    "REACH Retrieved At",
     "REACH Evidence Details",
     "PFAS Status",
     "PFAS Evidence Source",
     "PFAS Source URL",
+    "PFAS Retrieved At",
     "PFAS Evidence Details",
+    "Conflict Minerals Status",
+    "Conflict Minerals Evidence Source",
+    "Conflict Minerals Source URL",
+    "Conflict Minerals Retrieved At",
+    "Conflict Minerals Evidence Details",
     "Stock Source",
     "Stock Retrieved At",
     "Stock Aggregation",
@@ -77,6 +86,7 @@ COMPONENT_COLUMNS = (
     "Supplier Offers",
     "Supplier Product URL",
     "Datasheet URL",
+    "Alternative Part Numbers",
 )
 
 ASSEMBLY_COLUMNS = (
@@ -346,6 +356,22 @@ def _compliance_source_details(
     return "; ".join(details)
 
 
+def _compliance_source_url(
+    row: dict[str, Any], kind: str, *, evidence_class: str = ""
+) -> str:
+    if evidence_class not in {"live-authorized-supplier", "synthetic-preview"}:
+        return ""
+    root = row.get("compliance_evidence") if isinstance(row.get("compliance_evidence"), dict) else {}
+    node = root.get(kind) if isinstance(root.get(kind), dict) else {}
+    readings = node.get("sources") if isinstance(node.get("sources"), list) else []
+    for item in [*readings, node]:
+        if isinstance(item, dict):
+            url = _text(item.get("source_url") or item.get("url")).strip()
+            if url.startswith(("https://", "http://")):
+                return url
+    return ""
+
+
 def _component_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
     from src.bom_intake import clean_text
     from apps.api.evidence_contract import classify_part_evidence
@@ -389,6 +415,29 @@ def _component_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
         rohs_value, rohs_source, rohs_class = compliance_export("rohs")
         reach_value, reach_source, reach_class = compliance_export("reach")
         pfas_value, pfas_source, pfas_class = compliance_export("pfas")
+        conflict_value, conflict_source, conflict_class = compliance_export("conflict_minerals")
+        alternate_value = _first(
+            row,
+            "Alternative Part Numbers",
+            "alternative_part_numbers",
+            "alternate_part_numbers",
+            "alternate_candidates",
+            "alternates",
+            default="",
+        )
+        if isinstance(alternate_value, (list, tuple)):
+            alternate_value = ", ".join(
+                _text(
+                    item.get("Alternative Part")
+                    or item.get("manufacturer_part_number")
+                    or item.get("mpn")
+                    or item.get("MPN")
+                    if isinstance(item, dict)
+                    else item
+                )
+                for item in alternate_value
+                if item
+            )
         lead_time_evidence = row.get("lead_time_evidence") or row.get("Lead Time Evidence") or []
         stock_evidence = row.get("stock_evidence") or row.get("Stock Evidence") or []
         stock_evidence = _field_from_evidence(
@@ -402,6 +451,15 @@ def _component_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
         component = {
             "MPN": clean_text(_first(row, "MPN", "mpn", "manufacturer_part_number", "part_number")),
             "Manufacturer": clean_text(_first(row, "Manufacturer", "manufacturer")),
+            "Reference Designators": _first(
+                row,
+                "Reference Designators",
+                "reference_designators",
+                "Designator",
+                "designator",
+                "Ref Des",
+                "ref_des",
+            ),
             "BOM Manufacturer": _first(row, "BOM Manufacturer", "bom_manufacturer", "requested_manufacturer"),
             "Supplier Manufacturer": _first(row, "Supplier Manufacturer", "supplier_manufacturer"),
             "Manufacturer Source": _first(row, "Manufacturer Source", "manufacturer_source", default="Not recorded"),
@@ -482,16 +540,24 @@ def _component_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
             "PCN Source URL": _first(row, "pcn_url", "PCN URL"),
             "RoHS Status": rohs_value,
             "RoHS Evidence Source": rohs_source,
-            "RoHS Source URL": _first(row, "rohs_source_url", "rohs_evidence_url") if rohs_class in allowed_field_classes else "",
+            "RoHS Source URL": _first(row, "rohs_source_url", "rohs_evidence_url", default=_compliance_source_url(row, "rohs", evidence_class=rohs_class)) if rohs_class in allowed_field_classes else "",
+            "RoHS Retrieved At": ((compliance_fields.get("rohs") or {}).get("retrieved_at") or _first(row, "rohs_retrieved_at")) if rohs_class in allowed_field_classes else "",
             "RoHS Evidence Details": _compliance_source_details(row, "rohs", evidence_class=rohs_class),
             "REACH Status": reach_value,
             "REACH Evidence Source": reach_source,
-            "REACH Source URL": _first(row, "reach_source_url", "reach_evidence_url") if reach_class in allowed_field_classes else "",
+            "REACH Source URL": _first(row, "reach_source_url", "reach_evidence_url", default=_compliance_source_url(row, "reach", evidence_class=reach_class)) if reach_class in allowed_field_classes else "",
+            "REACH Retrieved At": ((compliance_fields.get("reach") or {}).get("retrieved_at") or _first(row, "reach_retrieved_at")) if reach_class in allowed_field_classes else "",
             "REACH Evidence Details": _compliance_source_details(row, "reach", evidence_class=reach_class),
             "PFAS Status": pfas_value,
             "PFAS Evidence Source": pfas_source,
-            "PFAS Source URL": _first(row, "pfas_source_url", "pfas_evidence_url") if pfas_class in allowed_field_classes else "",
+            "PFAS Source URL": _first(row, "pfas_source_url", "pfas_evidence_url", default=_compliance_source_url(row, "pfas", evidence_class=pfas_class)) if pfas_class in allowed_field_classes else "",
+            "PFAS Retrieved At": ((compliance_fields.get("pfas") or {}).get("retrieved_at") or _first(row, "pfas_retrieved_at")) if pfas_class in allowed_field_classes else "",
             "PFAS Evidence Details": _compliance_source_details(row, "pfas", evidence_class=pfas_class),
+            "Conflict Minerals Status": conflict_value,
+            "Conflict Minerals Evidence Source": conflict_source,
+            "Conflict Minerals Source URL": _first(row, "conflict_minerals_source_url", "conflict_minerals_evidence_url", default=_compliance_source_url(row, "conflict_minerals", evidence_class=conflict_class)) if conflict_class in allowed_field_classes else "",
+            "Conflict Minerals Retrieved At": ((compliance_fields.get("conflict_minerals") or {}).get("retrieved_at") or _first(row, "conflict_minerals_retrieved_at")) if conflict_class in allowed_field_classes else "",
+            "Conflict Minerals Evidence Details": _compliance_source_details(row, "conflict_minerals", evidence_class=conflict_class),
             "Stock Source": (
                 _field_from_evidence(evidence, "stock", "source")
                 or _first(row, "stock_source")
@@ -527,6 +593,7 @@ def _component_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
             "Supplier Offers": _evidence_summary(supplier_offers, value_key="unit_price"),
             "Supplier Product URL": _first(row, "product_url", "source_url", "Supplier Product URL"),
             "Datasheet URL": _first(row, "datasheet_url", "Datasheet URL"),
+            "Alternative Part Numbers": alternate_value,
         }
         for field, value in component.items():
             if isinstance(value, (str, list, tuple, dict)) and field not in {"Supplier Product URL", "Datasheet URL"}:
