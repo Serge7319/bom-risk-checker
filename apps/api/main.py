@@ -68,7 +68,6 @@ from apps.api.sandbox_auth import (  # noqa: E402
     sandbox_jwt_permitted,
 )
 from apps.api import supabase_auth  # noqa: E402
-from src.ui.detailed_risk_export import detailed_risk_csv_bytes  # noqa: E402
 from apps.api.workspace_store import (  # noqa: E402
     PersistenceNotConfiguredError,
     WorkspaceAccessError,
@@ -107,6 +106,7 @@ from apps.api.report_exports import (  # noqa: E402
     build_report_export,
     safe_download_stem,
 )
+from src.ui.detailed_risk_export import detailed_risk_csv_bytes  # noqa: E402
 from src.datasheet_comparison import MAX_DATASHEET_BYTES  # noqa: E402
 
 
@@ -1466,13 +1466,16 @@ def reports_csv_get(request: Request) -> Response:
         return _json({"detail": str(exc)}, 503)
     if not report:
         return _json({"detail": "Report not found"}, 404)
-    csv_bytes = detailed_risk_csv_bytes(report.get("parts") or [])
+    payload = detailed_risk_csv_bytes(
+        annotate_report_parts(report).get("parts") or []
+    )
     return Response(
-        csv_bytes,
+        payload,
         media_type="text/csv",
         headers={
-            "Content-Disposition": 'attachment; filename="cadivor-report.csv"',
+            "Content-Disposition": f'attachment; filename="{safe_download_stem(report)}.csv"',
             "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 

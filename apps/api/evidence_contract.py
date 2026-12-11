@@ -704,14 +704,12 @@ def classify_commercial_fields(
             offers = []
     if isinstance(offers, dict):
         offers = [offers]
-    primary_supplier = _first(
-        row.get("Best Source"), row.get("primary_supplier"), row.get("source")
-    )
-    price_supplier = (
-        price_source
-        if _is_authorized_supplier_source(price_source)
-        else primary_supplier
-    )
+    # The selected supplier is often chosen for stock, not for price. Only
+    # constrain the offer lookup when the row carries an explicit single-source
+    # price attribution; otherwise reconcile against any exact authorized offer.
+    from src.supplier_source_identity import is_supported_distributor
+
+    price_supplier = price_source if is_supported_distributor(price_source) else ""
     price_currency = _first(
         row.get("unit_price_currency"), row.get("Unit Price Currency"),
         row.get("currency"), row.get("Currency"),
@@ -782,7 +780,7 @@ def classify_commercial_fields(
         price_gap = None
     elif price_present:
         price_class = EVIDENCE_UNVERIFIED
-        price_source = price_source or primary_supplier or "Recorded price"
+        price_source = price_source or "Recorded price"
         price_gap = (
             "The recorded amount could not be matched to an exact-MPN offer from the same authorized supplier with currency, retrieval time, and an applicable quantity break."
         )
@@ -971,21 +969,53 @@ def classify_part_evidence(
                 "The supplier manufacturer could not be matched to the manufacturer in the BOM."
             )
 
+    identity_evidence = row.get("identity_evidence")
+    identity_evidence = identity_evidence if isinstance(identity_evidence, dict) else {}
     live_candidate = {
         "manufacturer_part_number": _clean_bom_text(
-            row.get("manufacturer_part_number")
+            identity_evidence.get("manufacturer_part_number")
+            if identity_evidence
+            else row.get("manufacturer_part_number")
             or row.get("Manufacturer Part Number")
             or row.get("matched_mpn")
             or ""
         ),
-        "manufacturer": supplier_manufacturer or row.get("Manufacturer") or "",
-        "source": row.get("source") or row.get("Supplier") or "",
+        "manufacturer": (
+            identity_evidence.get("manufacturer")
+            if identity_evidence
+            else supplier_manufacturer or row.get("Manufacturer") or ""
+        ),
+        "source": (
+            identity_evidence.get("source")
+            if identity_evidence
+            else row.get("source") or row.get("Supplier") or ""
+        ),
         "lifecycle_status": row.get("Lifecycle") or row.get("lifecycle_status") or "",
-        "product_detail_url": row.get("product_url") or row.get("source_url") or "",
-        "datasheet_url": row.get("datasheet_url") or "",
-        "retrieved_at": row.get("retrieved_at") or "",
-        "supplier_data_verified": row.get("supplier_data_verified"),
-        "provider_status": row.get("provider_status") or "AVAILABLE",
+        "product_detail_url": (
+            identity_evidence.get("product_detail_url") or ""
+            if identity_evidence
+            else row.get("product_url") or row.get("source_url") or ""
+        ),
+        "datasheet_url": (
+            identity_evidence.get("datasheet_url") or ""
+            if identity_evidence
+            else row.get("datasheet_url") or ""
+        ),
+        "retrieved_at": (
+            identity_evidence.get("retrieved_at") or ""
+            if identity_evidence
+            else row.get("retrieved_at") or ""
+        ),
+        "supplier_data_verified": (
+            identity_evidence.get("supplier_data_verified")
+            if identity_evidence
+            else row.get("supplier_data_verified")
+        ),
+        "provider_status": (
+            identity_evidence.get("provider_status") or "AVAILABLE"
+            if identity_evidence
+            else row.get("provider_status") or "AVAILABLE"
+        ),
     }
     exact = exact_supplier_evidence(requested, live_candidate)
     from src.supplier_source_identity import supplier_listing_url_is_valid
@@ -1007,8 +1037,8 @@ def classify_part_evidence(
         row.get("Sourcing Updated At"),
     )
 
-    source_name = _first(row.get("source"), row.get("Supplier"), row.get("Best Source"))
-    provider_status = str(row.get("provider_status") or "AVAILABLE").strip().upper()
+    source_name = _first(live_candidate.get("source"))
+    provider_status = str(live_candidate.get("provider_status") or "AVAILABLE").strip().upper()
     identity_live = bool(
         exact
         and source_label.casefold().startswith("live")

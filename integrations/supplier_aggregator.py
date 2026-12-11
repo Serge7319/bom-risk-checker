@@ -1054,6 +1054,54 @@ def get_best_part_data(part_number: str, manufacturer: str = "") -> dict:
             best_result["product_detail_url"] = str(linked_result.get("product_detail_url") or "")
             best_result["product_detail_url_source"] = str(linked_result.get("source") or "")
 
+    # Identity evidence must retain the supplier that returned its listing.
+    # The stock-selected result can be Newark while its fallback product link
+    # comes from DigiKey or Mouser; pairing that link with the selected stock
+    # source makes the evidence reconciler reject an otherwise exact response.
+    from src.supplier_source_identity import supplier_listing_url_is_valid
+
+    identity_candidates = [selected_result] + [
+        result for result in valid_results if result is not selected_result
+    ]
+    identity_result = next(
+        (
+            result for result in identity_candidates
+            if supplier_listing_url_is_valid(
+                result.get("source"), result.get("product_detail_url")
+            )
+        ),
+        None,
+    )
+    if identity_result is None:
+        identity_result = next(
+            (
+                result for result in identity_candidates
+                if not str(result.get("product_detail_url") or "").strip()
+            ),
+            selected_result,
+        )
+    identity_url = str(identity_result.get("product_detail_url") or "").strip()
+    if not supplier_listing_url_is_valid(identity_result.get("source"), identity_url):
+        identity_url = ""
+    # Keep the public listing fields consistent with the separate provenance
+    # object so report links are never labeled as Newark while pointing to a
+    # DigiKey or Mouser page (or vice versa).
+    best_result["product_detail_url"] = identity_url
+    best_result["product_detail_url_source"] = str(identity_result.get("source") or "")
+    best_result["datasheet_url"] = str(identity_result.get("datasheet_url") or "")
+    best_result["identity_evidence"] = {
+        "source": str(identity_result.get("source") or ""),
+        "manufacturer_part_number": str(
+            identity_result.get("manufacturer_part_number") or ""
+        ),
+        "manufacturer": str(identity_result.get("manufacturer") or ""),
+        "product_detail_url": identity_url,
+        "datasheet_url": str(identity_result.get("datasheet_url") or ""),
+        "retrieved_at": str(identity_result.get("retrieved_at") or ""),
+        "provider_status": str(identity_result.get("provider_status") or "AVAILABLE"),
+        "supplier_data_verified": True,
+    }
+
     total_market_stock = (
         sum(int(stock_by_result[id(result)]) for result in stock_known_results)
         if stock_known_results else None

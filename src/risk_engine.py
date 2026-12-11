@@ -102,7 +102,16 @@ def _coverage_complete(part_data: dict[str, Any]) -> tuple[bool, int]:
         try:
             configured = int(provider_health.get("configured_count") or 0)
             failed = int(provider_health.get("failed_count") or 0)
-            responded = int(provider_health.get("responded_count") or 0)
+            reported_responded = int(provider_health.get("responded_count") or 0)
+            classified_responses = (
+                int(provider_health.get("successful_count") or 0)
+                + int(
+                    provider_health.get("no_match_count")
+                    or provider_health.get("part_not_found_count")
+                    or 0
+                )
+            )
+            responded = max(reported_responded, classified_responses)
         except (TypeError, ValueError):
             return False, 0
         return configured >= 2 and failed == 0 and responded == configured, configured
@@ -127,7 +136,10 @@ def _coverage_complete(part_data: dict[str, Any]) -> tuple[bool, int]:
         status = str(item.get("status") or item.get("provider_status") or "").strip().casefold()
         if key in _AUTHORIZED_SOURCES and status not in {"not_configured", "not configured"}:
             sources.add(key)
-        if status in {"error", "timeout", "unavailable", "not_configured"}:
+        if status in {
+            "error", "timeout", "unavailable", "not_configured",
+            "provider_error", "rate_limited", "rate limited",
+        }:
             failed = True
     complete_flag = _truthy(
         part_data.get("Supplier Coverage Complete", part_data.get("supplier_coverage_complete"))
@@ -207,6 +219,12 @@ def calculate_risk(part_data: dict) -> dict:
     stock_total = _stock_value(part_data)
     quantity = _number(part_data.get("Effective Quantity", part_data.get("effective_quantity", part_data.get("Quantity", part_data.get("quantity")))))
     stock_live = stock_field.get("evidence_class") == "live-authorized-supplier"
+    stock_sources = {
+        "".join(character for character in str(item.get("source") or "").casefold() if character.isalnum())
+        for item in stock_field.get("sources", [])
+        if isinstance(item, dict)
+    }
+    verified_stock_source_count = len(stock_sources & _AUTHORIZED_SOURCES)
     if stock_live and stock_complete and stock_total is not None:
         evidence_count += 1
         if stock_total == 0:
@@ -288,7 +306,8 @@ def calculate_risk(part_data: dict) -> dict:
     clean_assessment_complete = bool(
         lifecycle_live and stock_live and stock_complete and coverage_complete
         and identity_live
-        and configured_count >= 2 and quantity is not None and quantity > 0
+        and configured_count >= 2 and verified_stock_source_count >= 2
+        and quantity is not None and quantity > 0
     )
     if score >= 60:
         risk_level = "High"
