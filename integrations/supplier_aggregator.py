@@ -1142,17 +1142,17 @@ def get_best_part_data(part_number: str, manufacturer: str = "") -> dict:
         str(result.get("source") or "") for result in stock_known_results
         if result.get("source")
     })
-    # Completeness means all configured lookups responded and every exact
-    # matching listing supplied a usable count and timestamp. A provider outage
-    # must not make a partial sum look like full market coverage.
-    all_lookups_responded = int(provider_health.get("failed_count") or 0) == 0
+    # This flag describes the stock snapshot for exact matching results. Keep
+    # provider query coverage separate: a timeout can leave market coverage
+    # partial, while two or more exact supplier readings may still establish
+    # that the known stock covers the BOM quantity.
     stock_rows_have_timestamps = all(
         str(result.get("retrieved_at") or "").strip()
         for result in stock_known_results
     )
     best_result["stock_data_complete"] = bool(
         valid_results
-        and all_lookups_responded
+        and stock_known_results
         and len(stock_known_results) == len(valid_results)
         and stock_rows_have_timestamps
     )
