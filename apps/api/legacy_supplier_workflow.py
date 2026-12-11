@@ -220,17 +220,62 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
     stock_evidence = part.get("stock_evidence") if isinstance(part.get("stock_evidence"), list) else []
     lifecycle_evidence = part.get("lifecycle_evidence") if isinstance(part.get("lifecycle_evidence"), list) else []
     matching_price_offer = None
-    if verified and price is not None:
+    price_currency = part.get("unit_price_currency") or part.get("currency") or ""
+    price_quantity = row.get("effective_quantity") or row.get("quantity") or row.get("Quantity")
+    if verified and offers:
         from src.saved_bom_cost import select_supplier_offer
 
-        matching_price_offer = select_supplier_offer(
-            offers,
-            mpn=normalized,
-            supplier=explicit_price_source if _is_distributor_label(explicit_price_source) else supplier,
-            unit_price=price,
-            currency=part.get("unit_price_currency") or part.get("currency"),
-            quantity=(row.get("effective_quantity") or row.get("quantity") or row.get("Quantity")),
+        price_source_filter = (
+            explicit_price_source if _is_distributor_label(explicit_price_source) else ""
         )
+        if price is not None:
+            matching_price_offer = select_supplier_offer(
+                offers,
+                mpn=normalized,
+                supplier=price_source_filter,
+                unit_price=price,
+                currency=price_currency,
+                quantity=price_quantity,
+            )
+        elif not price_source_filter:
+            # The aggregator chooses its main result by stock. When that result
+            # has no price, select a current exact-MPN offer independently of
+            # the selected stock supplier. Do not compare nominal prices across
+            # currencies; prefer the already-reported currency when available.
+            combinations = []
+            seen_price_sources: set[tuple[str, str]] = set()
+            for offer in offers:
+                if not isinstance(offer, dict):
+                    continue
+                distributor = str(
+                    offer.get("distributor") or offer.get("source") or offer.get("supplier") or ""
+                ).strip()
+                currency = str(offer.get("currency") or "").strip()
+                key = (distributor.casefold(), currency.upper())
+                if not distributor or key in seen_price_sources:
+                    continue
+                seen_price_sources.add(key)
+                candidate = select_supplier_offer(
+                    offers,
+                    mpn=normalized,
+                    supplier=distributor,
+                    currency=currency,
+                    quantity=price_quantity,
+                )
+                if candidate is not None:
+                    combinations.append(candidate)
+            if combinations:
+                preferred_currency = str(price_currency or "").strip().upper()
+                matching_price_offer = next(
+                    (
+                        offer for offer in combinations
+                        if preferred_currency
+                        and str(offer.get("currency") or "").strip().upper() == preferred_currency
+                    ),
+                    combinations[0],
+                )
+                price = matching_price_offer.get("unit_price")
+                price_currency = matching_price_offer.get("currency") or price_currency
     if "synthetic" in explicit_price_source.casefold() or "preview" in explicit_price_source.casefold():
         price_source = explicit_price_source
     elif price is None:
@@ -302,17 +347,18 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         configured_source_count = int(provider_health.get("configured_count") or 0)
         successful_source_count = int(provider_health.get("successful_count") or 0)
         no_match_source_count = int(provider_health.get("no_match_count") or provider_health.get("part_not_found_count") or 0)
-        responded_source_count = int(
-            provider_health.get("responded_count")
-            if provider_health.get("responded_count") is not None
-            else successful_source_count + no_match_source_count
+        responded_source_count = max(
+            int(provider_health.get("responded_count") or 0),
+            successful_source_count + no_match_source_count,
         )
         failed_source_count = int(provider_health.get("failed_count") or 0)
     except (TypeError, ValueError):
         configured_source_count = successful_source_count = no_match_source_count = responded_source_count = 0
         failed_source_count = 1
     supplier_coverage_complete = bool(
-        configured_source_count > 0 and failed_source_count == 0
+        configured_source_count > 0
+        and failed_source_count == 0
+        and responded_source_count == configured_source_count
     )
     checked_source_summary = "No supplier sources configured"
     if configured_source_count:
@@ -398,6 +444,8 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         "identity_source": evidence_class,
         "evidence_source": evidence_class,
         "evidence_class": evidence_class,
+        "identity_evidence": dict(part.get("identity_evidence") or {})
+        if isinstance(part.get("identity_evidence"), dict) else {},
         "price_source": price_source,
         "price_type": price_type,
         "Price Retrieved At": str(
@@ -419,6 +467,7 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         "supplier_query_details": supplier_query_details,
         "Supplier Coverage Complete": supplier_coverage_complete,
         "supplier_coverage_complete": supplier_coverage_complete,
+        "provider_health": dict(provider_health),
         "Total Market Stock": _number(stock),
         "Stock Available": _number(stock),
         "Stock": _number(stock),
@@ -436,8 +485,8 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "Unit Price": _number(price),
         "unit_price": _number(price),
-        "Unit Price Currency": str(part.get("unit_price_currency") or part.get("currency") or ""),
-        "unit_price_currency": str(part.get("unit_price_currency") or part.get("currency") or ""),
+        "Unit Price Currency": str(price_currency),
+        "unit_price_currency": str(price_currency),
         "Lead Time Weeks": _number(part.get("lead_time_weeks")),
         "Lead Time Source": str(part.get("lead_time_source") or ""),
         "Lead Time Retrieved At": lead_time_retrieval,

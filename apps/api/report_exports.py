@@ -692,7 +692,8 @@ def _recalculated_health(report: dict[str, Any]) -> tuple[Any, str]:
 
 def build_csv(report: dict[str, Any]) -> bytes:
     """Build an evidence-labeled, spreadsheet-safe component audit CSV."""
-    fields = (*_metadata(report).keys(), *COMPONENT_COLUMNS)
+    # One flat component dataset, with unique columns and exactly one header.
+    fields = tuple(dict.fromkeys((*_metadata(report).keys(), *COMPONENT_COLUMNS)))
     output = StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()

@@ -28,6 +28,14 @@ _MANUFACTURER_ALIASES: dict[str, set[str]] = {
     },
     "stmicroelectronics": {"stmicroelectronics", "st microelectronics", "st"},
     "analog devices": {"analog devices", "adi", "analog devices inc"},
+    "alpha & omega semiconductor": {
+        "alpha & omega semiconductor",
+        "alpha & omega semiconductor inc",
+        "alpha & omega semiconductor incorporated",
+        "alpha & omega semi",
+        "alpha and omega semiconductor",
+        "alpha and omega semi",
+    },
     "microchip": {"microchip", "microchip technology", "microchip technology inc"},
     "nxp": {"nxp", "nxp semiconductors", "nxp semicon"},
     "infineon": {"infineon", "infineon technologies"},
@@ -61,6 +69,17 @@ _MANUFACTURER_ALIASES: dict[str, set[str]] = {
     },
     "bourns": {"bourns", "bourns inc"},
     "ohmite": {"ohmite", "ohmite manufacturing"},
+    # Keep Omron Components distinct from the wider Omron Corporation. The
+    # ARATAS succession below is accepted only for its known exact MPN.
+    "aratas": {"aratas", "aratas components"},
+    "omron components": {"omron components", "omron components division"},
+}
+
+# A catalog may identify Omron's former Components business as ARATAS. Scope
+# that lineage to the exact legacy Omron switch part so it cannot make unrelated
+# ARATAS products appear to be made by Omron Corporation.
+_MPN_SCOPED_MANUFACTURER_FAMILIES: dict[str, frozenset[str]] = {
+    "B3F1000": frozenset({"omron", "omron components", "aratas"}),
 }
 
 # Optional seed evidence for exact MPNs known to have official product pages
@@ -92,8 +111,28 @@ def _fold(value: object) -> str:
     return " ".join(str(value or "").strip().casefold().split())
 
 
+_LEGAL_ENTITY_SUFFIXES = {
+    "ag", "bv", "co", "company", "corp", "corporation", "gmbh", "inc",
+    "incorporated", "limited", "llc", "ltd", "nv", "plc", "sa", "sarl",
+    "srl",
+}
+
+
+def _strip_legal_suffixes(value: object) -> str:
+    """Drop trailing legal-form words while preserving the manufacturer name."""
+    tokens = [token.strip(".,;:") for token in _fold(value).replace(",", " ").split()]
+    while tokens and tokens[-1] in _LEGAL_ENTITY_SUFFIXES:
+        tokens.pop()
+    return " ".join(token for token in tokens if token)
+
+
 def _mpn_key(mpn: object) -> str:
-    return str(mpn or "").strip().upper()
+    try:
+        from src.normalizer import normalize_part_number
+
+        return normalize_part_number(str(mpn or "").strip())
+    except Exception:  # noqa: BLE001
+        return "".join(character for character in str(mpn or "").upper() if character.isalnum())
 
 
 def manufacturer_canonical(value: object) -> str:
@@ -101,13 +140,16 @@ def manufacturer_canonical(value: object) -> str:
     folded = _fold(value)
     if not folded:
         return ""
+    normalized = _strip_legal_suffixes(folded)
     for canonical, aliases in _MANUFACTURER_ALIASES.items():
-        if folded == canonical or folded in aliases:
+        normalized_aliases = {_strip_legal_suffixes(alias) for alias in aliases}
+        normalized_aliases.add(_strip_legal_suffixes(canonical))
+        if normalized in normalized_aliases:
             return canonical
         # Allow substring containment for longer supplier labels.
         if any(alias in folded for alias in aliases if len(alias) >= 3):
             return canonical
-    return folded
+    return normalized or folded
 
 
 def manufacturers_match(left: object, right: object, *, mpn: object = None) -> bool:
@@ -127,6 +169,9 @@ def manufacturers_match(left: object, right: object, *, mpn: object = None) -> b
         return True
     if not mpn:
         return False
+    scoped_family = _MPN_SCOPED_MANUFACTURER_FAMILIES.get(_mpn_key(mpn))
+    if scoped_family and a in scoped_family and b in scoped_family:
+        return True
     try:
         from integrations.legacy_mpn_routes import legacy_mpn_route
     except Exception:  # noqa: BLE001
