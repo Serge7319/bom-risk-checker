@@ -6,11 +6,11 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Shell } from "@/components/Shell";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
 import { getReportRiskCounts } from "@/components/ReportOverview";
+import { ReportBentoDashboard } from "@/components/ReportBentoDashboard";
 import {
   analyzeBom,
   deleteReportPreset,
   downloadGuidedReport,
-  downloadReportExport,
   fetchReport,
   fetchReportRevisions,
   getDecisionCandidates,
@@ -32,10 +32,8 @@ import {
 } from "@/lib/api";
 import {
   markReviewProgress,
-  readReviewProgress,
-  type BomReviewProgress,
 } from "@/lib/bomDraft";
-import { cleanKiCadFieldText, cleanUserText, userFacingLabel } from "@/lib/display";
+import { cleanKiCadFieldText, userFacingLabel } from "@/lib/display";
 import { PAGE_META } from "@/lib/routes";
 import { rememberAnalysis, useRequireSession } from "@/lib/session";
 import { trackMarketingEventOnce } from "@/lib/marketingAnalytics";
@@ -142,7 +140,6 @@ function ReportPageInner() {
   const [decisionHistoryError, setDecisionHistoryError] = useState("");
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState<ReportExportFormat | null>(null);
-  const [interchangeExportError, setInterchangeExportError] = useState("");
   const [fullTableOpen, setFullTableOpen] = useState(false);
   const [reportBuilderOpen, setReportBuilderOpen] = useState(false);
   const [reportBuilderStep, setReportBuilderStep] = useState(1);
@@ -155,7 +152,6 @@ function ReportPageInner() {
   const [reportPresets, setReportPresets] = useState<ReportPreset[]>([]);
   const [reportPresetName, setReportPresetName] = useState("");
   const [reportPresetBusy, setReportPresetBusy] = useState(false);
-  const [review, setReview] = useState<BomReviewProgress | null>(null);
   const [bomEditorOpen, setBomEditorOpen] = useState(false);
   const [bomEditorRows, setBomEditorRows] = useState<EditableBomRow[]>([]);
   const [projectNameDraft, setProjectNameDraft] = useState("");
@@ -177,7 +173,6 @@ function ReportPageInner() {
     setError("");
     setDecisionHistoryLoaded(false);
     setDecisionHistoryError("");
-    setReview(readReviewProgress(analysisKey, session));
     fetchReport(params.id, session.access_token)
       .then((data) => {
         if (!active) return;
@@ -297,23 +292,6 @@ function ReportPageInner() {
       setReportBuilderOpen(false);
     } catch (err) {
       setReportBuilderError(err instanceof Error ? err.message : "The report could not be generated.");
-    } finally {
-      setExporting(null);
-    }
-  }
-
-  async function downloadInterchangeCsv() {
-    if (!session || !report) return;
-    setExporting("plm-csv");
-    setInterchangeExportError("");
-    try {
-      await downloadReportExport(
-        String(report.analysis_id || report.id),
-        session.access_token,
-        "plm-csv",
-      );
-    } catch (err) {
-      setInterchangeExportError(err instanceof Error ? err.message : "The PLM / ERP CSV could not be downloaded.");
     } finally {
       setExporting(null);
     }
