@@ -1009,6 +1009,11 @@ export type DecisionCandidate = {
 export function getDecisionCandidates(
   record: Partial<DecisionRecord> | null | undefined,
 ): DecisionCandidate[] {
+  if (
+    record?.part_a
+    && record?.part_b
+    && record.part_a.trim().toLowerCase() === record.part_b.trim().toLowerCase()
+  ) return [];
   const snapshot = record?.comparison_snapshot && typeof record.comparison_snapshot === "object"
     ? record.comparison_snapshot
     : {};

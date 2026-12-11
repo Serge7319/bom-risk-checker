@@ -1,0 +1,721 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import {
+  fetchMonitoring,
+  recordDecision,
+  type DecisionRecord,
+  type Report,
+} from "@/lib/api";
+import { getReportRiskCounts } from "@/components/ReportOverview";
+import { cleanUserText, evidenceSourceLabel } from "@/lib/display";
+
+type Part = Record<string, unknown>;
+type DrawerKey = "summary" | "evidence" | "risk" | "lifecycle" | "sourcing" | "compliance" | "decisions" | "monitoring" | "revisions";
+
+type Props = {
+  report: Report;
+  decisions: DecisionRecord[];
+  decisionHistoryLoaded: boolean;
+  decisionHistoryError: string;
+  accessToken: string;
+  reviewer: string;
+  fullTableOpen: boolean;
+  onFullTableClose: () => void;
+  onExport: () => void;
+  onCompareRevisions: () => void;
+  onOpenRevision: (decisionId?: string) => void;
+  onDecisionRecorded: (record: DecisionRecord) => void;
+};
+
+const SUPPLIERS = ["DigiKey", "Mouser", "Newark"];
+const VALIDATION_CHECKS = [
+  ["manufacturer_datasheet_reviewed", "Manufacturer datasheet reviewed"],
+  ["package_pinout_verified", "Package and pinout verified"],
+  ["electrical_limits_verified", "Electrical limits verified"],
+  ["thermal_environmental_limits_verified", "Thermal and environmental limits reviewed"],
+  ["lifecycle_and_supply_reviewed", "Lifecycle and supply reviewed"],
+  ["prototype_validation_completed", "Prototype validation completed"],
+] as const;
+
+function object(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function list(value: unknown): Part[] {
+  return Array.isArray(value) ? value.filter((row): row is Part => Boolean(row) && typeof row === "object" && !Array.isArray(row)) : [];
+}
+
+function partMpn(part: Part): string {
+  return cleanUserText(part.MPN || part.mpn || part["Manufacturer Part Number"] || "");
+}
+
+function partManufacturer(part: Part): string {
+  return cleanUserText(part["BOM Manufacturer"] || part.bom_manufacturer || part.Manufacturer || part.manufacturer || "");
+}
+
+function partRisk(part: Part): string {
+  const level = cleanUserText(part["Risk Level"] || part.risk_level || part.risk_level_display || "");
+  const score = part["Risk Score"] ?? part.risk_score;
+  if (score !== null && score !== undefined && Number.isFinite(Number(score)) && level.toLowerCase().includes("verification")) return "Needs verification";
+  return level || "Needs verification";
+}
+
+function riskTone(value: string): string {
+  const lower = value.toLowerCase();
+  if (lower.includes("high") || lower.includes("critical")) return "red";
+  if (lower.includes("medium") || lower.includes("watch")) return "amber";
+  if (lower.includes("low") || lower.includes("healthy") || lower.includes("active")) return "green";
+  return "gray";
+}
+
+function riskRank(part: Part): number {
+  const level = partRisk(part).toLowerCase();
+  if (level.includes("high") || level.includes("critical")) return 4;
+  if (level.includes("medium")) return 3;
+  if (level.includes("verification") || level.includes("unknown") || level.includes("not assessed") || level.includes("not scored")) return 2;
+  if (level.includes("low")) return 1;
+  return 0;
+}
+
+function scoreOf(part: Part): number | null {
+  const value = part["Risk Score"] ?? part.risk_score;
+  const score = Number(value);
+  return value !== null && value !== undefined && String(value).trim() !== "" && Number.isFinite(score) ? score : null;
+}
+
+function displayDate(value: unknown, withTime = true): string {
+  if (!value) return "Not recorded";
+  const date = new Date(String(value));
+  if (Number.isNaN(date.getTime())) return "Not recorded";
+  return new Intl.DateTimeFormat(undefined, withTime
+    ? { dateStyle: "medium", timeStyle: "short" }
+    : { dateStyle: "medium" }).format(date);
+}
+
+function numberValue(value: unknown): number | null {
+  if (value === null || value === undefined || String(value).trim() === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : null;
+}
+
+function fmtNumber(value: unknown): string {
+  const number = numberValue(value);
+  return number === null ? "Not reported" : new Intl.NumberFormat().format(number);
+}
+
+function safeUrl(value: unknown): string {
+  const url = String(value || "").trim();
+  return /^https:\/\//i.test(url) ? url : "";
+}
+
+function partKey(part: Part): string {
+  return partMpn(part).toLowerCase();
+}
+
+function fieldValue(part: Part, ...keys: string[]): unknown {
+  for (const key of keys) if (part[key] !== undefined && part[key] !== null && String(part[key]).trim() !== "") return part[key];
+  return null;
+}
+
+function evidenceRows(part: Part): Part[] {
+  const stock = list(part["Stock Evidence"] || part.stock_evidence);
+  const offers = list(part["Supplier Offers"] || part.supplier_offers);
+  const merged = new Map<string, Part>();
+  for (const row of [...stock, ...offers]) {
+    const key = `${String(row.source || row.supplier || row.distributor || "").toLowerCase()}|${String(row.mpn || row.manufacturer_part_number || partMpn(part)).toLowerCase()}`;
+    const prior = merged.get(key);
+    if (!prior) merged.set(key, row);
+    else merged.set(key, {
+      ...prior,
+      ...row,
+      stock: row.stock ?? row.quantity_available ?? prior.stock ?? prior.quantity_available,
+      unit_price: row.unit_price ?? row.price ?? prior.unit_price ?? prior.price,
+      currency: row.currency ?? prior.currency,
+      lead_time_weeks: row.lead_time_weeks ?? prior.lead_time_weeks,
+      retrieved_at: row.retrieved_at ?? prior.retrieved_at,
+      mpn: row.mpn ?? prior.mpn,
+      source: row.source ?? prior.source,
+    });
+  }
+  return Array.from(merged.values());
+}
+
+function providerName(row: Part): string {
+  return cleanUserText(row.source || row.supplier || row.distributor || "Supplier");
+}
+
+function providerMatches(row: Part, supplier: string): boolean {
+  return providerName(row).toLowerCase().includes(supplier.toLowerCase());
+}
+
+function verifiedEvidence(part: Part): boolean {
+  const evidence = object(part.evidence);
+  const cls = String(evidence.evidence_class || part.evidence_class || part.evidence_source || "");
+  if (cls === "live-authorized-supplier" || cls === "authorized-supplier") return true;
+  const fields = object(evidence.fields);
+  return Object.values(fields).some((value) => {
+    const field = object(value);
+    return field.current === true && field.evidence_class === "live-authorized-supplier";
+  });
+}
+
+function complianceState(part: Part, field: "RoHS" | "REACH" | "PFAS"): string {
+  return cleanUserText(part[`${field} Status`] || part[`${field.toLowerCase()}_status`] || object(part.compliance_evidence)[field.toLowerCase()] || "Unknown");
+}
+
+function latestDecisionFor(decisions: DecisionRecord[], mpn: string): DecisionRecord | undefined {
+  return decisions.find((decision) => decision.part_a.trim().toLowerCase() === mpn.trim().toLowerCase());
+}
+
+function decisionLabel(decision?: DecisionRecord): string {
+  if (!decision) return "No decision recorded";
+  if (decision.decision === "approve_alternate") return "Alternate decision recorded";
+  if (decision.decision === "accept_residual_risk") return "Risk acceptance recorded";
+  if (decision.decision === "retain_current_part") return "Current part retained";
+  return decision.decision_label || "Decision recorded";
+}
+
+function Card({ title, eyebrow, onClick, children, className = "" }: {
+  title: string; eyebrow: string; onClick: () => void; children: ReactNode; className?: string;
+}) {
+  return (
+    <article role="button" tabIndex={0} className={`cv-bento-card ${className}`} onClick={onClick} onKeyDown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onClick(); } }} aria-label={`Open ${title}`}>
+      <span className="cv-bento-expand" aria-hidden="true">↗</span>
+      <span className="cv-bento-eyebrow">{eyebrow}</span>
+      <span className="cv-bento-title">{title}</span>
+      <div className="cv-bento-card-content">{children}</div>
+    </article>
+  );
+}
+
+export function ReportBentoDashboard(props: Props) {
+  const { report, decisions, decisionHistoryLoaded, decisionHistoryError, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onDecisionRecorded } = props;
+  const router = useRouter();
+  const [drawer, setDrawer] = useState<DrawerKey | null>(null);
+  const [activePart, setActivePart] = useState<Part | null>(null);
+  const [search, setSearch] = useState("");
+  const [monitoringData, setMonitoringData] = useState<Record<string, unknown> | null>(null);
+  const [monitoringLoading, setMonitoringLoading] = useState(false);
+  const [monitoringError, setMonitoringError] = useState("");
+  const [decisionKind, setDecisionKind] = useState("approve_alternate");
+  const [selectedAlternate, setSelectedAlternate] = useState("");
+  const [rationale, setRationale] = useState("");
+  const [validationChecks, setValidationChecks] = useState<string[]>([]);
+  const [residualRisk, setResidualRisk] = useState("medium");
+  const [decisionBusy, setDecisionBusy] = useState(false);
+  const [decisionError, setDecisionError] = useState("");
+  const [decisionSuccess, setDecisionSuccess] = useState("");
+  const [savedDecision, setSavedDecision] = useState<DecisionRecord | null>(null);
+  const autoAdvanceTimer = useRef<number | null>(null);
+
+  const parts = useMemo(() => list(report.parts), [report.parts]);
+  const riskCounts = useMemo(() => getReportRiskCounts(report), [report]);
+  const reportId = String(report.analysis_id || report.id);
+  const flaggedParts = useMemo(() => parts
+    .filter((part) => riskRank(part) >= 2)
+    .sort((a, b) => riskRank(b) - riskRank(a) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1)), [parts]);
+  const riskParts = flaggedParts.slice(0, 4);
+  const lifecycleCounts = useMemo(() => {
+    const result = { active: 0, nrnd: 0, obsolete: 0, unknown: 0 };
+    for (const part of parts) {
+      const value = String(part.Lifecycle || part.lifecycle || "").toLowerCase();
+      if (!value || /unknown|unverified|not reported/.test(value)) result.unknown += 1;
+      else if (/obsolete|eol|end.of.life|discontinued/.test(value)) result.obsolete += 1;
+      else if (/nrnd|not recommended/.test(value)) result.nrnd += 1;
+      else if (/active|production/.test(value)) result.active += 1;
+      else result.unknown += 1;
+    }
+    return result;
+  }, [parts]);
+  const complianceCounts = useMemo(() => {
+    const topics = ["RoHS", "REACH", "PFAS"] as const;
+    return topics.map((topic) => {
+      let pass = 0; let warning = 0; let unknown = 0;
+      for (const part of parts) {
+        const value = complianceState(part, topic).toLowerCase();
+        const valueWithoutNegativePass = value
+          .replace(/\bunaffected\b|\bnot\s+affected\b|\bnot\s+detected\b|\bno\s+pfas\b/gi, "");
+        if (/non.?compliant|not compliant|affected|detected|fail|restricted|nonconform/.test(valueWithoutNegativePass)) warning += 1;
+        else if (/compliant|unaffected|not affected|not detected|no.{0,12}pfas|pass|complies|no restricted substances/.test(value)) pass += 1;
+        else unknown += 1;
+      }
+      return { topic, pass, warning, unknown };
+    });
+  }, [parts]);
+  const estimatedCost = useMemo(() => {
+    let total = 0;
+    let priced = 0;
+    const currencies = new Set<string>();
+    for (const part of parts) {
+      const price = numberValue(fieldValue(part, "Unit Price", "unit_price", "Best Price", "best_price"));
+      const qty = numberValue(fieldValue(part, "Effective Quantity", "effective_quantity", "Quantity", "quantity"));
+      const rawCurrency = String(fieldValue(part, "Unit Price Currency", "unit_price_currency", "Currency", "currency") || "USD").toUpperCase();
+      const currency = /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : "Mixed";
+      if (price !== null && price > 0 && qty !== null && verifiedEvidence(part)) {
+        total += price * qty;
+        priced += 1;
+        currencies.add(currency);
+      }
+    }
+    return { total, priced, currency: currencies.size === 1 ? Array.from(currencies)[0] : currencies.size ? "Mixed" : "USD", complete: priced === parts.length && parts.length > 0 };
+  }, [parts]);
+  const stockStats = useMemo(() => {
+    const leadTimes = parts.map((part) => numberValue(fieldValue(part, "Lead Time Weeks", "lead_time_weeks"))).filter((value): value is number => value !== null);
+    const zeroStock = parts.filter((part) => numberValue(fieldValue(part, "Total Market Stock", "Stock", "stock", "total_market_stock")) === 0).length;
+    const singleSource = parts.filter((part) => {
+      const rows = evidenceRows(part).filter((row) => numberValue(row.stock ?? row.quantity_available) !== null);
+      return rows.length === 1;
+    }).length;
+    return { longest: leadTimes.length ? Math.max(...leadTimes) : null, zeroStock, singleSource };
+  }, [parts]);
+  const totalParts = numberValue(report.total_parts) ?? parts.length;
+  const scoreRaw = Number(report.health_score);
+  const healthScore = report.health_score !== null && report.health_score !== undefined && String(report.health_score).trim() !== "" && Number.isFinite(scoreRaw) ? Math.max(0, Math.min(100, scoreRaw)) : null;
+  const lifecycleRisk = lifecycleCounts.obsolete + lifecycleCounts.nrnd > 0 ? "Review" : lifecycleCounts.unknown > 0 ? "Unverified" : "Clear";
+  const complianceRisk = complianceCounts.some((topic) => topic.warning > 0) ? "Review" : complianceCounts.some((topic) => topic.unknown > 0) ? "Unknown" : "Clear";
+  const liveRows = Math.min(parts.length, numberValue(report.evidence_summary?.live_count) ?? parts.filter(verifiedEvidence).length);
+  const reportedMissing = (numberValue(report.evidence_summary?.missing_count) ?? 0) + (numberValue(report.evidence_summary?.unverified_count) ?? 0);
+  const missingRows = Math.min(parts.length, Math.max(reportedMissing, parts.length - liveRows));
+  const openDecisions = flaggedParts.filter((part) => {
+    const decision = latestDecisionFor(decisions, partMpn(part));
+    return !decision || decision.decision === "hold_for_review" || decision.decision === "defer_for_validation";
+  }).length;
+  const monitorMetrics = object(monitoringData?.metrics);
+  const monitorPreferences = object(monitoringData?.preferences);
+  const monitoringOptedIn = Boolean(monitorPreferences.supplier_checks);
+  const monitorAlerts = numberValue(monitorMetrics.active_alerts) ?? 0;
+  const monitorFreshness = object(monitoringData?.freshness);
+  const monitorRefresh = object(monitoringData?.refresh);
+  const alerts = list(monitoringData?.alerts);
+
+  const closeAll = useCallback(() => {
+    if (autoAdvanceTimer.current !== null) {
+      window.clearTimeout(autoAdvanceTimer.current);
+      autoAdvanceTimer.current = null;
+    }
+    setDrawer(null);
+    setActivePart(null);
+    setDecisionError("");
+    setDecisionSuccess("");
+    setSearch("");
+  }, []);
+
+  useEffect(() => () => {
+    if (autoAdvanceTimer.current !== null) window.clearTimeout(autoAdvanceTimer.current);
+  }, []);
+
+  const openDrawer = useCallback((key: DrawerKey) => {
+    setDrawer(key);
+    setActivePart(null);
+    setSearch("");
+  }, []);
+
+  const openPart = useCallback((part: Part) => {
+    if (fullTableOpen) onFullTableClose();
+    setActivePart(part);
+    setDrawer(null);
+  }, [fullTableOpen, onFullTableClose]);
+
+  useEffect(() => {
+    if (drawer !== "monitoring" || !accessToken) return;
+    let active = true;
+    setMonitoringLoading(true);
+    setMonitoringError("");
+    setMonitoringData(null);
+    fetchMonitoring(accessToken, reportId)
+      .then((data) => { if (active) setMonitoringData(data); })
+      .catch((error) => { if (active) setMonitoringError(error instanceof Error ? error.message : "Monitoring could not load."); })
+      .finally(() => { if (active) setMonitoringLoading(false); });
+    return () => { active = false; };
+  }, [accessToken, drawer, reportId]);
+
+  useEffect(() => {
+    const open = Boolean(drawer || activePart || fullTableOpen);
+    if (!open) return;
+    const priorOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (fullTableOpen) onFullTableClose();
+      else closeAll();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = priorOverflow;
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [activePart, closeAll, drawer, fullTableOpen, onFullTableClose]);
+
+  useEffect(() => {
+    if (!activePart) return;
+    const mpn = partMpn(activePart);
+    const alternates = list(activePart["Alternate Candidates"] || activePart.alternate_candidates);
+    const firstAlt = alternates.find((candidate) => partMpn(candidate) && partMpn(candidate).toLowerCase() !== mpn.toLowerCase());
+    const altMpn = firstAlt ? partMpn(firstAlt) : "";
+    setDecisionKind("approve_alternate");
+    setSelectedAlternate(altMpn);
+    setValidationChecks([]);
+    setResidualRisk("medium");
+    setDecisionError("");
+    setDecisionSuccess("");
+    setSavedDecision(null);
+    setRationale(altMpn
+      ? `Reviewing ${altMpn} as a possible alternate for ${mpn}. Confirm manufacturer identity, package, electrical limits, lifecycle, and current supplier evidence before using it in a new BOM revision.`
+      : `Reviewing the recorded risk for ${mpn}. Confirm source evidence and document the engineering disposition. This decision will not modify or rescore the saved BOM revision.`);
+  }, [activePart]);
+
+  const filteredParts = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return query ? parts.filter((part) => `${partMpn(part)} ${partManufacturer(part)} ${partRisk(part)}`.toLowerCase().includes(query)) : parts;
+  }, [parts, search]);
+
+  async function saveEngineeringDecision(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activePart || !accessToken) return;
+    const mpn = partMpn(activePart);
+    const candidates = list(activePart["Alternate Candidates"] || activePart.alternate_candidates);
+    const selected = candidates.find((candidate) => partMpn(candidate).toLowerCase() === selectedAlternate.toLowerCase());
+    const approve = decisionKind === "approve_alternate";
+    if (approve && !selected) {
+      setDecisionError("Choose a distinct candidate alternate before recording an approval decision.");
+      return;
+    }
+    if (approve && !["manufacturer_datasheet_reviewed", "package_pinout_verified", "electrical_limits_verified"].every((item) => validationChecks.includes(item))) {
+      setDecisionError("Review the manufacturer datasheet, package and pinout, and electrical limits before recording an alternate approval.");
+      return;
+    }
+    setDecisionBusy(true);
+    setDecisionError("");
+    try {
+      const result = await recordDecision(accessToken, {
+        analysis_id: reportId,
+        part_a: mpn,
+        part_b: approve && selected ? partMpn(selected) : mpn,
+        manufacturer_a: partManufacturer(activePart),
+        manufacturer_b: approve && selected ? partManufacturer(selected) : partManufacturer(activePart),
+        decision: decisionKind,
+        reviewer: reviewer || "Workspace reviewer",
+        rationale: rationale.trim(),
+        validation_checks: validationChecks,
+        residual_risk: decisionKind === "accept_residual_risk" ? residualRisk : "unknown",
+        verified_primary_evidence: false,
+      });
+      onDecisionRecorded(result.record);
+      setSavedDecision(result.record);
+      setDecisionSuccess(`${result.record.decision_label} recorded on ${mpn}. The saved analysis remains unchanged.`);
+      const decisionQueue = flaggedParts.filter((part) => riskRank(part) >= 3);
+      const currentIndex = decisionQueue.findIndex((part) => partKey(part) === partKey(activePart));
+      const next = decisionQueue.slice(Math.max(0, currentIndex + 1)).find((part) =>
+        partKey(part) !== partKey(activePart) && !latestDecisionFor(decisions, partMpn(part)),
+      );
+      if (next) {
+        autoAdvanceTimer.current = window.setTimeout(() => {
+          autoAdvanceTimer.current = null;
+          openPart(next);
+        }, 650);
+      }
+    } catch (error) {
+      setDecisionError(error instanceof Error ? error.message : "The engineering decision could not be saved.");
+    } finally {
+      setDecisionBusy(false);
+    }
+  }
+
+  const riskLabel = cleanUserText(report.health_status || "Needs verification");
+  const ringColor = healthScore === null ? "#b8c4d3" : healthScore >= 80 ? "#21966f" : healthScore >= 60 ? "#d28a18" : "#c94d52";
+  const rowStatus = (text: string) => <span className={`cv-bento-badge ${riskTone(text)}`}>{text}</span>;
+  return (
+    <>
+      <section className="cv-bento-dashboard" aria-label="BOM executive dashboard">
+        <Card title="BOM summary" eyebrow="OVERALL HEALTH" onClick={() => openDrawer("summary")} className="cv-bento-summary-card">
+          <div className="cv-bento-health-row">
+            <div className="cv-bento-gauge" style={{ background: `conic-gradient(${ringColor} ${healthScore ?? 0}%, #e5ebf3 0)` }}>
+              <span>{healthScore === null ? "—" : healthScore}<small>{healthScore === null ? "No score" : "/ 100"}</small></span>
+            </div>
+            <div className="cv-bento-summary-copy">
+              {rowStatus(healthScore === null ? "Needs verification" : riskLabel)}
+              <strong>{estimatedCost.complete && estimatedCost.currency !== "Mixed" ? new Intl.NumberFormat(undefined, { style: "currency", currency: estimatedCost.currency }).format(estimatedCost.total) : "Cost not complete"}</strong>
+              <small>{estimatedCost.priced}/{totalParts} rows with verified price evidence</small>
+            </div>
+          </div>
+          <div className="cv-bento-meta-line"><span>Analyzed {displayDate(report.created_at)}</span><span>Lifecycle {lifecycleRisk}</span><span>Compliance {complianceRisk}</span></div>
+        </Card>
+
+        <Card title="Risk & evidence" eyebrow="BOM COMPOSITION" onClick={() => openDrawer("evidence")}>
+          <div className="cv-bento-risk-bar" role="img" aria-label={`${riskCounts.high} high, ${riskCounts.medium} medium, ${riskCounts.low} low, ${riskCounts.unassessed} need verification`}>
+            {([
+              [riskCounts.high, "#c94d52"], [riskCounts.medium, "#d28a18"], [riskCounts.low, "#21966f"], [riskCounts.unassessed, "#92a0b1"],
+            ] as Array<[number, string]>).map(([count, color], index) => <i key={index} style={{ width: `${totalParts ? Math.max(0, count / totalParts * 100) : 0}%`, background: color }} />)}
+          </div>
+          <div className="cv-bento-count-grid">
+            <span><i className="red" />High <b>{riskCounts.high}</b></span><span><i className="amber" />Medium <b>{riskCounts.medium}</b></span>
+            <span><i className="green" />Low <b>{riskCounts.low}</b></span><span><i className="gray" />Verify <b>{riskCounts.unassessed}</b></span>
+          </div>
+          <div className="cv-bento-evidence-line"><strong>{liveRows}</strong> live authorized evidence rows <span>·</span> <strong>{missingRows}</strong> missing or unverified</div>
+        </Card>
+
+        <Card title="Top risk parts" eyebrow="ACTION REQUIRED" onClick={() => openDrawer("risk")}>
+          <div className="cv-bento-compact-table">
+            {riskParts.length ? riskParts.map((part) => {
+              const risk = partRisk(part);
+              const reason = cleanUserText((Array.isArray(part.risk_reasons) ? part.risk_reasons[0] : "") || String(part["Risk Reasons"] || "").split(/[;,.]/)[0] || "Evidence review");
+              return <span className="cv-bento-risk-row" key={partMpn(part)} onClick={(event) => { event.stopPropagation(); openPart(part); }} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); openPart(part); } }}>
+                <strong>{partMpn(part) || "Unidentified part"}</strong><span className={`cv-bento-score ${riskTone(risk)}`}>{scoreOf(part) ?? risk}</span><small>{reason.split(/\s+/).slice(0, 2).join(" ")}</small>
+              </span>;
+            }) : <span className="cv-bento-empty">No flagged parts in this saved report.</span>}
+          </div>
+        </Card>
+
+        <Card title="Lifecycle audit" eyebrow="LIFECYCLE & OBSOLESCENCE" onClick={() => openDrawer("lifecycle")}>
+          <div className="cv-bento-lifecycle-row">
+            <div className="cv-bento-donut" style={{ background: `conic-gradient(#26936f 0 ${lifecycleCounts.active / Math.max(1,totalParts)*100}%, #d28a18 ${lifecycleCounts.active / Math.max(1,totalParts)*100}% ${(lifecycleCounts.active+lifecycleCounts.nrnd)/Math.max(1,totalParts)*100}%, #c94d52 ${(lifecycleCounts.active+lifecycleCounts.nrnd)/Math.max(1,totalParts)*100}% ${(lifecycleCounts.active+lifecycleCounts.nrnd+lifecycleCounts.obsolete)/Math.max(1,totalParts)*100}%, #a8b3c1 0)` }}><span>{totalParts}<small>parts</small></span></div>
+            <div className="cv-bento-legend"><span><i className="green" />Active <b>{lifecycleCounts.active}</b></span><span><i className="amber" />NRND <b>{lifecycleCounts.nrnd}</b></span><span><i className="red" />Obsolete / EOL <b>{lifecycleCounts.obsolete}</b></span><span><i className="gray" />Unverified <b>{lifecycleCounts.unknown}</b></span></div>
+          </div>
+        </Card>
+
+        <Card title="Lead time & stock" eyebrow="SOURCING EXPOSURE" onClick={() => openDrawer("sourcing")}>
+          <div className="cv-bento-kpi-row"><span><small>Longest lead time</small><strong>{stockStats.longest === null ? "—" : `${stockStats.longest} wks`}</strong></span><span><small>Zero stock</small><strong>{stockStats.zeroStock}</strong></span><span><small>Single source</small><strong>{stockStats.singleSource}</strong></span></div>
+          <div className="cv-bento-mini-bars" aria-hidden="true">{parts.slice(0, 10).map((part, index) => { const stock = numberValue(fieldValue(part, "Total Market Stock", "Stock", "stock")) ?? 0; const height = Math.max(5, Math.min(100, Math.log10(stock + 1) * 27)); return <i key={`${partMpn(part)}-${index}`} style={{ height: `${height}%` }} />; })}</div>
+          <small className="cv-bento-disclaimer">Saved evidence snapshot · not a fresh supplier check</small>
+        </Card>
+
+        <Card title="Regulatory compliance" eyebrow="ROHS · REACH · PFAS" onClick={() => openDrawer("compliance")}>
+          <div className="cv-bento-compliance-rows">{complianceCounts.map((row) => <span key={row.topic}><strong>{row.topic}</strong><em className="green">{row.pass} pass</em><em className="amber">{row.warning} warning</em><em className="gray">{row.unknown} unknown</em></span>)}</div>
+          <small className="cv-bento-disclaimer">Declarations are supplier-reported evidence, not certification.</small>
+        </Card>
+
+        <Card title="Engineering decisions" eyebrow="GOVERNANCE" onClick={() => openDrawer("decisions")}>
+          <div className="cv-bento-decision-kpis"><span><strong>{decisionHistoryLoaded ? openDecisions : "—"}</strong><small>Open review gates</small></span><span><strong>{decisionHistoryLoaded ? decisions.length : "—"}</strong><small>Recorded decisions</small></span></div>
+          <p className="cv-bento-snippet">{decisions[0]?.rationale ? `“${cleanUserText(decisions[0].rationale).slice(0, 100)}${decisions[0].rationale.length > 100 ? "…" : ""}”` : "No engineering rationale recorded for this report yet."}</p>
+          {!decisionHistoryLoaded ? <small className="cv-bento-disclaimer">Loading decision history…</small> : decisionHistoryError ? <small className="cv-bento-disclaimer">Decision history could not be loaded.</small> : null}
+        </Card>
+
+        <Card title="Monitoring & alerts" eyebrow="CONTINUOUS MONITORING" onClick={() => openDrawer("monitoring")}>
+          <div className="cv-bento-monitor-status"><span className={`cv-bento-status-dot ${monitoringData && monitorAlerts ? "amber" : "green"}`} />{monitoringData ? `${monitoringOptedIn ? "Opted in" : "Paused"} · ${monitorAlerts} alert${monitorAlerts === 1 ? "" : "s"}` : "Monitoring status loads when opened"}</div>
+          <div className="cv-bento-meta-line"><span>Baseline {displayDate(report.created_at, false)}</span><span>{monitoringData ? "Saved status" : "Select to review"}</span></div>
+          <span className="cv-bento-card-link">Review monitor signals →</span>
+        </Card>
+
+        <Card title="Revision & exports" eyebrow="REPORT ACTIONS" onClick={() => openDrawer("revisions")}>
+          <div className="cv-bento-revision-summary"><span className="cv-bento-revision-badge">REV {cleanUserText(report.revision || "—")}</span><span>Saved BOM snapshot</span></div>
+          <div className="cv-bento-card-actions" onClick={(event) => event.stopPropagation()}>
+            <button type="button" className="cv-button secondary" onClick={onCompareRevisions}>Compare revisions</button>
+            <button type="button" className="cv-button primary" onClick={onExport}>Export report</button>
+          </div>
+        </Card>
+      </section>
+
+      {drawer ? (
+        <div className="cv-bento-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) closeAll(); }}>
+          <aside className="cv-bento-drawer" role="dialog" aria-modal="true" aria-label={`${drawerTitle(drawer)} details`}>
+            <header className="cv-bento-drawer-head">
+              <div><span className="cv-bento-eyebrow">{cleanUserText(report.project_name || report.bom_name || report.filename || "Saved BOM report")}</span><h2>{drawerTitle(drawer)}</h2><p>Rev {cleanUserText(report.revision || "—")} · {totalParts} components · analyzed {displayDate(report.created_at)}</p></div>
+              <button type="button" className="cv-bento-close" aria-label="Close details" onClick={closeAll}>×</button>
+            </header>
+            <div className="cv-bento-drawer-toolbar"><label><span>Filter components</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, manufacturer, status" /></label><button type="button" className="cv-button secondary" onClick={() => { setDrawer(null); setActivePart(null); }}>Close</button></div>
+            <div className="cv-bento-drawer-body">
+              {drawer === "summary" ? <SummaryDetail report={report} parts={parts} riskCounts={riskCounts} cost={estimatedCost} lifecycleRisk={lifecycleRisk} complianceRisk={complianceRisk} /> : null}
+              {drawer === "evidence" ? <EvidenceDetail parts={filteredParts} openPart={openPart} /> : null}
+              {drawer === "risk" ? <RiskDetail parts={filteredParts.filter((part) => riskRank(part) >= 2)} onOpenPart={openPart} decisions={decisions} /> : null}
+              {drawer === "lifecycle" ? <LifecycleDetail parts={filteredParts} onOpenPart={openPart} /> : null}
+              {drawer === "sourcing" ? <SourcingDetail parts={filteredParts} onOpenPart={openPart} /> : null}
+              {drawer === "compliance" ? <ComplianceDetail parts={filteredParts} onOpenPart={openPart} /> : null}
+              {drawer === "decisions" ? <DecisionsDetail parts={filteredParts} decisions={decisions} loaded={decisionHistoryLoaded} error={decisionHistoryError} onOpenPart={openPart} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
+              {drawer === "monitoring" ? <MonitoringDetail loading={monitoringLoading} error={monitoringError} metrics={monitorMetrics} alerts={alerts} freshness={monitorFreshness} refresh={monitorRefresh} openMonitoring={() => router.push(`/monitoring?analysis_id=${encodeURIComponent(reportId)}`)} /> : null}
+              {drawer === "revisions" ? <RevisionDetail report={report} onCompare={() => { closeAll(); onCompareRevisions(); }} onExport={() => { closeAll(); onExport(); }} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
+            </div>
+          </aside>
+        </div>
+      ) : null}
+
+      {activePart ? (
+        <div className="cv-bento-overlay cv-bento-risk-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !decisionBusy) closeAll(); }}>
+          <section className="cv-bento-risk-modal" role="dialog" aria-modal="true" aria-label={`Risk review for ${partMpn(activePart)}`}>
+            <header className="cv-bento-risk-head">
+              <div><span className="cv-bento-eyebrow">COMPONENT RISK & RESOLUTION</span><h2>{partMpn(activePart)}</h2><p>{partManufacturer(activePart) || "Manufacturer not reported"} · Ref {cleanUserText(activePart["Reference Designators"] || activePart["Reference Designator"] || activePart.reference_designators || "—")} · Qty {fmtNumber(fieldValue(activePart, "Effective Quantity", "effective_quantity", "Quantity", "quantity"))}</p></div>
+              <div className="cv-bento-risk-head-actions"><span className={`cv-bento-score large ${riskTone(partRisk(activePart))}`}>{scoreOf(activePart) ?? partRisk(activePart)}</span><button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, -1, openPart)} aria-label="Previous risk part">← Prev</button><button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, 1, openPart)} aria-label="Next risk part">Next →</button><button type="button" className="cv-bento-close" aria-label="Close risk review" onClick={closeAll}>×</button></div>
+            </header>
+            <div className="cv-bento-risk-split">
+              <section className="cv-bento-risk-left">
+                <h3>Why it’s flagged</h3>
+                <ul className="cv-bento-reasons">{riskReasons(activePart).map((reason, index) => <li key={`${index}-${reason}`}>{reason}</li>)}</ul>
+                <h3>Authorized distributor evidence</h3>
+                <SupplierComparison part={activePart} />
+                <p className="cv-bento-disclaimer">Evidence shown is from this saved analysis snapshot. It may be stale; confirm supplier pages before purchase or release.</p>
+              </section>
+              <section className="cv-bento-risk-right">
+                <form onSubmit={saveEngineeringDecision}>
+                  <h3>Resolution & decision record</h3>
+                  <div className="cv-bento-alternates">
+                    <h4>Candidate alternates</h4>
+                    {list(activePart["Alternate Candidates"] || activePart.alternate_candidates).filter((candidate) => partMpn(candidate) && partMpn(candidate).toLowerCase() !== partMpn(activePart).toLowerCase()).length ? list(activePart["Alternate Candidates"] || activePart.alternate_candidates).filter((candidate) => partMpn(candidate) && partMpn(candidate).toLowerCase() !== partMpn(activePart).toLowerCase()).map((candidate, index) => {
+                      const alt = partMpn(candidate);
+                      const active = selectedAlternate.toLowerCase() === alt.toLowerCase();
+                      const originalPrice = numberValue(fieldValue(activePart, "Unit Price", "unit_price"));
+                      const alternatePrice = numberValue(fieldValue(candidate, "Unit Price", "unit_price"));
+                      const priceDelta = originalPrice !== null && alternatePrice !== null ? alternatePrice - originalPrice : null;
+                      return <label className={`cv-bento-alt-row ${active ? "selected" : ""}`} key={`${alt}-${index}`}><input type="radio" name="approved-alternate" value={alt} checked={active} onChange={() => { setSelectedAlternate(alt); setRationale(`Reviewing ${alt} as a possible alternate for ${partMpn(activePart)}. Confirm manufacturer identity, package, electrical limits, lifecycle, and current supplier evidence before using it in a new BOM revision.`); }} /><span><strong>{alt}</strong><small>{cleanUserText(candidate.Manufacturer || candidate.manufacturer || "Manufacturer not confirmed")} · {cleanUserText(candidate.compatibility || candidate.match_type || candidate.substitute_type || candidate.relationship || candidate.evidence_type || "Candidate lead · verify fit")}</small><small>Lifecycle {cleanUserText(candidate.Lifecycle || candidate.lifecycle || "Unknown")} · stock {fmtNumber(candidate.Stock ?? candidate.stock)} · {priceDelta === null ? "Price delta not reported" : `price delta ${priceDelta < 0 ? "−" : "+"}$${Math.abs(priceDelta).toFixed(2)}/unit`}</small></span><em>Candidate only</em></label>;
+                    }) : <p className="cv-bento-empty">No alternate candidate was returned for this component.</p>}
+                  </div>
+                  <label className="cv-field"><span>Decision type</span><select value={decisionKind} onChange={(event) => { setDecisionKind(event.target.value); if (event.target.value !== "approve_alternate") setRationale(`Decision for ${partMpn(activePart)}: document the evidence reviewed, residual risk, and follow-up required. The saved analysis remains unchanged.`); }}><option value="approve_alternate">Approve alternate (record only)</option><option value="accept_residual_risk">Accept risk / last-time buy</option><option value="hold_for_review">Hold release for redesign / review</option><option value="retain_current_part">Override / retain current part</option></select></label>
+                  {decisionKind === "approve_alternate" ? <div className="cv-bento-checks"><strong>Required qualification checks</strong>{VALIDATION_CHECKS.slice(0, 3).map(([value, label]) => <label key={value}><input type="checkbox" checked={validationChecks.includes(value)} onChange={(event) => setValidationChecks((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))} />{label}</label>)}</div> : null}
+                  {decisionKind === "accept_residual_risk" ? <label className="cv-field"><span>Residual risk accepted</span><select value={residualRisk} onChange={(event) => setResidualRisk(event.target.value)}><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label> : null}
+                  <label className="cv-field"><span>Rationale</span><textarea value={rationale} maxLength={3000} required onChange={(event) => setRationale(event.target.value)} /></label>
+                  {decisionError ? <div className="cv-error" role="alert">{decisionError}</div> : null}
+                  {decisionSuccess ? <div className="cv-evidence-context" role="status">{decisionSuccess}<br /><button type="button" className="cv-link-button" onClick={() => { closeAll(); onOpenRevision(savedDecision?.id); }}>Create a new revision from this decision</button></div> : null}
+                  <div className="cv-bento-decision-note">Saving creates a timestamped EDR. It does not qualify an alternate, change the BOM, or recalculate this report’s score. Use a new revision to apply and re-analyze a selected alternate.</div>
+                  <div className="cv-bento-form-actions"><button type="button" className="cv-button secondary" onClick={closeAll} disabled={decisionBusy}>Close</button><button type="submit" className="cv-button primary" disabled={decisionBusy || !rationale.trim()}>{decisionBusy ? "Saving decision…" : "Save decision & continue"}</button></div>
+                </form>
+              </section>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {fullTableOpen ? (
+        <div className="cv-bento-overlay cv-bento-full-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onFullTableClose(); }}>
+          <section className="cv-bento-full-table" role="dialog" aria-modal="true" aria-label="Full BOM table">
+            <header className="cv-bento-drawer-head"><div><span className="cv-bento-eyebrow">FULL COMPONENT DATA</span><h2>{cleanUserText(report.bom_name || report.filename || "BOM report")}</h2><p>Rev {cleanUserText(report.revision || "—")} · {totalParts} components · saved analysis snapshot</p></div><button type="button" className="cv-bento-close" aria-label="Close full BOM table" onClick={onFullTableClose}>×</button></header>
+            <div className="cv-bento-drawer-toolbar"><label><span>Search BOM</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, manufacturer, status" /></label></div>
+            <div className="cv-bento-full-table-scroll"><PartTable parts={filteredParts} onOpenPart={openPart} decisions={decisions} /></div>
+          </section>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function drawerTitle(key: DrawerKey): string {
+  const titles: Record<DrawerKey, string> = {
+    summary: "BOM executive summary", evidence: "Evidence & provenance", risk: "Top risk parts", lifecycle: "Lifecycle audit", sourcing: "Sourcing & inventory", compliance: "Compliance & certificates", decisions: "Engineering decisions", monitoring: "Monitoring & alerts", revisions: "Revisions & exports",
+  };
+  return titles[key];
+}
+
+function moveRiskPart(parts: Part[], current: Part, direction: number, onSelect: (part: Part) => void) {
+  if (!parts.length) return;
+  const index = parts.findIndex((part) => partKey(part) === partKey(current));
+  const nextIndex = Math.max(0, Math.min(parts.length - 1, index + direction));
+  if (nextIndex !== index) onSelect(parts[nextIndex]);
+}
+
+function riskReasons(part: Part): string[] {
+  const reasons = Array.isArray(part.risk_reasons) ? part.risk_reasons.map((value) => cleanUserText(value)).filter(Boolean) : [];
+  if (reasons.length) return reasons;
+  const raw = cleanUserText(part["Risk Reasons"] || "");
+  return raw ? raw.split(/;\s*/).filter(Boolean) : ["The saved analysis did not include a specific risk explanation."];
+}
+
+function SummaryDetail({ report, parts, riskCounts, cost, lifecycleRisk, complianceRisk }: { report: Report; parts: Part[]; riskCounts: ReturnType<typeof getReportRiskCounts>; cost: { total: number; priced: number; currency: string; complete: boolean }; lifecycleRisk: string; complianceRisk: string }) {
+  const score = Number(report.health_score);
+  const scoreExists = report.health_score !== null && report.health_score !== undefined && Number.isFinite(score);
+  return <div className="cv-bento-detail-grid">
+    <div className="cv-bento-stat-tile"><span>Overall health</span><strong>{scoreExists ? `${score}/100` : "Not scored"}</strong><small>{cleanUserText(report.health_status || "Needs verification")}</small></div>
+    <div className="cv-bento-stat-tile"><span>Components</span><strong>{parts.length}</strong><small>{riskCounts.unassessed} need verification</small></div>
+    <div className="cv-bento-stat-tile"><span>Estimated BOM value</span><strong>{cost.complete && cost.currency !== "Mixed" ? new Intl.NumberFormat(undefined, { style: "currency", currency: cost.currency }).format(cost.total) : "Incomplete"}</strong><small>{cost.priced} of {parts.length} rows have verified price evidence</small></div>
+    <div className="cv-bento-stat-tile"><span>Lifecycle risk</span><strong>{lifecycleRisk}</strong><small>{riskCounts.high} high · {riskCounts.medium} medium · {riskCounts.low} low risk</small></div>
+    <div className="cv-bento-stat-tile"><span>Compliance evidence</span><strong>{complianceRisk}</strong><small>Supplier declarations require source review</small></div>
+    <div className="cv-bento-stat-tile"><span>Revision</span><strong>{cleanUserText(report.revision || "—")}</strong><small>Created {displayDate(report.created_at)}</small></div>
+    {riskCounts.unassessed ? <div className="cv-bento-callout warning"><strong>Score limitation</strong><p>{riskCounts.unassessed} component(s) lack enough verified evidence for a risk score. The report does not treat missing data as low risk.</p></div> : null}
+  </div>;
+}
+
+function EvidenceDetail({ parts, openPart }: { parts: Part[]; openPart: (part: Part) => void }) {
+  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>Component</th><th>Identity</th><th>Coverage</th><th>Supplier evidence</th><th>Captured</th></tr></thead><tbody>{parts.map((part, index) => {
+    const evidence = object(part.evidence);
+    const rows = evidenceRows(part);
+    const exactStatus = cleanUserText(part["Manufacturer Identity Status"] || part.identity_status || (verifiedEvidence(part) ? "Matched" : "Unverified"));
+    const times = rows.map((row) => row.retrieved_at).filter(Boolean);
+    return <tr key={`${partMpn(part)}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => openPart(part)}>{partMpn(part) || "Unknown MPN"}</button><small>{partManufacturer(part) || "Manufacturer not reported"}</small></td><td>{exactStatus}</td><td>{cleanUserText(part["Supplier Sources Checked"] || part.supplier_sources_checked || part["Supplier Coverage"] || part.supplier_coverage || "Not reported")}</td><td>{rows.length ? rows.map(providerName).join(", ") : evidenceSourceLabel(String(evidence.evidence_class || part.evidence_class || "missing"))}</td><td>{times.length ? displayDate(times.sort().at(-1)) : displayDate(part["Sourcing Updated At"] || part.retrieved_at)}</td></tr>;
+  })}</tbody></table></div>;
+}
+
+function RiskDetail({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPart: (part: Part) => void; decisions: DecisionRecord[] }) {
+  return <PartTable parts={parts} onOpenPart={onOpenPart} decisions={decisions} />;
+}
+
+function PartTable({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPart: (part: Part) => void; decisions: DecisionRecord[] }) {
+  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th><th>Manufacturer</th><th>Risk</th><th>Score</th><th>Lifecycle</th><th>Decision</th></tr></thead><tbody>{parts.map((part, index) => {
+    const risk = partRisk(part); const mpn = partMpn(part); const decision = latestDecisionFor(decisions, mpn);
+    return <tr key={`${mpn}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreOf(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}</td></tr>;
+  })}</tbody></table>{parts.length === 0 ? <p className="cv-bento-empty">No matching parts.</p> : null}</div>;
+}
+
+function LifecycleDetail({ parts, onOpenPart }: { parts: Part[]; onOpenPart: (part: Part) => void }) {
+  const sorted = [...parts].sort((a,b) => {
+    const lifecycle = (part: Part) => { const value = String(part.Lifecycle || part.lifecycle || "").toLowerCase(); return /obsolete|eol|discontinued/.test(value) ? 0 : /nrnd/.test(value) ? 1 : /unknown|not reported/.test(value) ? 2 : 3; };
+    return lifecycle(a) - lifecycle(b);
+  });
+  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th><th>Lifecycle</th><th>Evidence</th><th>PCN / dates</th><th>Datasheet</th></tr></thead><tbody>{sorted.map((part,index) => {
+    const datasheet = safeUrl(part["Datasheet URL"] || part.datasheet_url);
+    const lifecycleEvidence = list(part["Lifecycle Evidence"] || part.lifecycle_evidence);
+    return <tr key={`${partMpn(part)}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{partMpn(part)}</button></td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{lifecycleEvidence.length ? lifecycleEvidence.map((item) => cleanUserText(item.source || "Supplier source")).join(", ") : "Not verified"}</td><td>{[part.PCN || part.pcn_number, part["Last Time Buy Date"] || part.last_time_buy_date, part["End of Life Date"] || part.end_of_life_date].filter(Boolean).map(String).join(" · ") || "No notice recorded"}</td><td>{datasheet ? <a href={datasheet} target="_blank" rel="noreferrer">Open datasheet ↗</a> : "Not available"}</td></tr>;
+  })}</tbody></table></div>;
+}
+
+function SourcingDetail({ parts, onOpenPart }: { parts: Part[]; onOpenPart: (part: Part) => void }) {
+  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th><th>Supplier</th><th>Stock</th><th>Price @ break</th><th>Lead time</th><th>Retrieved</th><th>Links</th></tr></thead><tbody>{parts.flatMap((part, index) => {
+    const evidence = evidenceRows(part);
+    const rows = evidence.length ? evidence : [{}];
+    return rows.map((row, rowIndex) => {
+      const product = safeUrl(row.product_url || row.product_detail_url || part["Product URL"] || part.product_url);
+      const price = row.unit_price || row.price || row["Unit Price"];
+      const breakQuantity = row.break_quantity || row.price_break_quantity || row.minimum_quantity || row.quantity_break;
+      return <tr key={`${partMpn(part)}-${index}-${rowIndex}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{partMpn(part)}</button></td><td>{evidence.length ? providerName(row) : "No supplier offer"}</td><td>{fmtNumber(row.stock ?? row.quantity_available ?? row["Stock"] ?? (evidence.length ? null : part.Stock))}</td><td>{price ? <>{String(row.currency || row["Unit Price Currency"] || part["Unit Price Currency"] || "USD")} ${String(price)}{breakQuantity ? <small>at {fmtNumber(breakQuantity)} units</small> : null}</> : "Not reported"}</td><td>{row.lead_time_weeks || row["Lead Time Weeks"] || part["Lead Time Weeks"] ? `${String(row.lead_time_weeks || row["Lead Time Weeks"] || part["Lead Time Weeks"])} wks` : "Not reported"}</td><td>{displayDate(row.retrieved_at || row.timestamp || part["Stock Retrieved At"])}</td><td>{product ? <a href={product} target="_blank" rel="noreferrer">Supplier page ↗</a> : "—"}</td></tr>;
+    });
+  })}</tbody></table></div>;
+}
+
+function ComplianceDetail({ parts, onOpenPart }: { parts: Part[]; onOpenPart: (part: Part) => void }) {
+  const topics = ["RoHS", "REACH", "PFAS", "Conflict Minerals"] as const;
+  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th>{topics.map((topic) => <th key={topic}>{topic}</th>)}<th>Certificate sources</th></tr></thead><tbody>{parts.map((part,index) => <tr key={`${partMpn(part)}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{partMpn(part)}</button></td>{topics.map((topic) => {
+    const field = topic === "Conflict Minerals" ? "Conflict Minerals Status" : `${topic} Status`;
+    const snake = topic.toLowerCase().replaceAll(" ", "_") + "_status";
+    return <td key={topic}>{cleanUserText(part[field] || part[snake] || "Unknown")}</td>;
+  })}<td>{topics.map((topic) => {
+    const field = topic === "Conflict Minerals" ? "Conflict Minerals Source URL" : `${topic} Source URL`;
+    const snake = topic.toLowerCase().replaceAll(" ", "_") + "_source_url";
+    const url = safeUrl(part[field] || part[snake]);
+    return url ? <a key={topic} href={url} target="_blank" rel="noreferrer">{topic} ↗ </a> : null;
+  })}</td></tr>)}</tbody></table></div>;
+}
+
+function DecisionsDetail({ parts, decisions, loaded, error, onOpenPart, onOpenRevision }: { parts: Part[]; decisions: DecisionRecord[]; loaded: boolean; error: string; onOpenPart: (part: Part) => void; onOpenRevision: (id?: string) => void }) {
+  if (error) return <div className="cv-bento-empty-panel"><strong>Decision history is unavailable.</strong><p>{cleanUserText(error)}</p></div>;
+  if (!loaded) return <div className="cv-bento-empty-panel" role="status"><strong>Loading decision history…</strong></div>;
+  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>Component</th><th>Decision</th><th>Reviewer</th><th>Recorded</th><th>Rationale</th><th>Next step</th></tr></thead><tbody>{decisions.map((decision) => <tr key={decision.id}><td><button type="button" className="cv-bento-link" onClick={() => { const part = parts.find((row) => partMpn(row).toLowerCase() === decision.part_a.toLowerCase()); if (part) onOpenPart(part); }}>{decision.part_a}</button></td><td>{decisionLabel(decision)}<small>{decision.qualification_status === "not-qualified-by-cadivor" ? "Does not qualify or change the BOM" : decision.qualification_status}</small></td><td>{decision.reviewer}</td><td>{displayDate(decision.created_at)}</td><td>{cleanUserText(decision.rationale)}</td><td>{decision.decision === "approve_alternate" ? <button className="cv-button secondary" type="button" onClick={() => onOpenRevision(decision.id)}>Create revision</button> : "Review against current BOM"}</td></tr>)}</tbody></table>{decisions.length === 0 ? <div className="cv-bento-empty-panel"><strong>No engineering decisions recorded.</strong><p>Open a flagged part to record a rationale, hold, risk acceptance, or alternate review.</p></div> : null}</div>;
+}
+
+function MonitoringDetail({ loading, error, metrics, alerts, freshness, refresh, openMonitoring }: { loading: boolean; error: string; metrics: Part; alerts: Part[]; freshness: Part; refresh: Part; openMonitoring: () => void }) {
+  return <div className="cv-bento-monitor-detail"><div className="cv-bento-detail-grid"><div className="cv-bento-stat-tile"><span>Active alerts</span><strong>{numberValue(metrics.active_alerts) ?? "—"}</strong></div><div className="cv-bento-stat-tile"><span>High priority</span><strong>{numberValue(metrics.high_priority) ?? "—"}</strong></div><div className="cv-bento-stat-tile"><span>Lifecycle changes</span><strong>{numberValue(metrics.lifecycle_changes) ?? "—"}</strong></div><div className="cv-bento-stat-tile"><span>Last refresh</span><strong>{displayDate(refresh.created_at || refresh.refreshed_at || freshness.last_refresh_at)}</strong><small>Saved monitoring snapshot</small></div></div>
+    {loading ? <p className="cv-bento-empty">Loading saved monitor alerts…</p> : error ? <div className="cv-error">Monitoring status could not be loaded. {error}</div> : alerts.length ? <div className="cv-bento-alert-list">{alerts.slice(0, 12).map((alert,index) => <div key={`${String(alert.id || alert.part_number)}-${index}`}><span className={`cv-bento-badge ${riskTone(String(alert.severity || "medium"))}`}>{cleanUserText(alert.severity || "Alert")}</span><strong>{cleanUserText(alert.part_number || "Component")}</strong><span>{cleanUserText(alert.alert_message || alert.message || alert.alert_type || "Monitoring change")}</span><small>{displayDate(alert.created_at || alert.detected_at)}</small></div>)}</div> : <div className="cv-bento-empty-panel"><strong>No active alerts returned.</strong><p>Monitoring is a read-only snapshot here. Use the monitoring workspace to review or refresh alerts; refresh actions can update saved alerts.</p></div>}
+    <button className="cv-button primary" type="button" onClick={openMonitoring}>Open monitoring workspace</button>
+  </div>;
+}
+
+function RevisionDetail({ report, onCompare, onExport, onOpenRevision }: { report: Report; onCompare: () => void; onExport: () => void; onOpenRevision: (id?: string) => void }) {
+  return <div className="cv-bento-revision-detail"><div className="cv-bento-callout"><strong>Current saved revision · {cleanUserText(report.revision || "—")}</strong><p>The report view is an immutable analysis snapshot. Use a new revision to apply BOM edits and run fresh supplier checks.</p></div><div className="cv-bento-card-actions"><button className="cv-button secondary" type="button" onClick={onCompare}>Compare revisions</button><button className="cv-button primary" type="button" onClick={onExport}>Build stakeholder report</button><button className="cv-button secondary" type="button" onClick={() => onOpenRevision()}>Edit BOM / create revision</button></div></div>;
+}
+
+function SupplierComparison({ part }: { part: Part }) {
+  const rows = evidenceRows(part);
+  const requestedMpn = partMpn(part).toLowerCase();
+  return <div className="cv-bento-supplier-list">{SUPPLIERS.map((supplier) => {
+    const row = rows.find((item) => providerMatches(item, supplier));
+    const rowMpn = String(row?.mpn || row?.manufacturer_part_number || "").trim();
+    const exact = Boolean(row && rowMpn && rowMpn.toLowerCase() === requestedMpn);
+    const productUrl = safeUrl(row?.product_url || row?.product_detail_url || part["Product URL"] || part.product_url);
+    const datasheetUrl = safeUrl(row?.datasheet_url || part["Datasheet URL"] || part.datasheet_url);
+    const stock = row?.stock ?? row?.quantity_available ?? row?.["Stock"];
+    const price = row?.unit_price ?? row?.price ?? row?.["Unit Price"];
+    const lead = row?.lead_time_weeks ?? row?.["Lead Time Weeks"] ?? part["Lead Time Weeks"];
+    const breakQuantity = row?.break_quantity || row?.price_break_quantity || row?.minimum_quantity || row?.quantity_break;
+    const lifecycle = cleanUserText(part.Lifecycle || part.lifecycle || "Unknown");
+    const rohs = cleanUserText(part["RoHS Status"] || part.rohs_status || "Unknown");
+    const reach = cleanUserText(part["REACH Status"] || part.reach_status || "Unknown");
+    const leadSource = cleanUserText(row?.lead_time_source || part["Lead Time Source"] || "saved analysis");
+    return <div className="cv-bento-supplier-row" key={supplier}><strong>{supplier}</strong><span className={`cv-bento-badge ${exact ? "green" : "gray"}`}>{exact ? "Exact MPN" : row ? "Identity unclear" : "No offer"}</span><span>Stock: {stock === undefined ? "unknown" : `${fmtNumber(stock)} units`}</span><span>Price @ BOM qty: {price ? `${String(row?.currency || "USD")} ${String(price)}${breakQuantity ? ` @ ${fmtNumber(breakQuantity)} qty` : ""}` : "unknown"}</span><span>Lead: {lead ? `${String(lead)} wks · ${leadSource}` : "unknown"}</span><span className="cv-bento-supplier-compliance">Saved part record · Lifecycle: {lifecycle} · RoHS: {rohs} · REACH: {reach}</span><small>Retrieved {displayDate(row?.retrieved_at || row?.timestamp)}</small><div>{productUrl ? <a href={productUrl} target="_blank" rel="noreferrer">Product ↗</a> : null}{datasheetUrl ? <a href={datasheetUrl} target="_blank" rel="noreferrer">Datasheet ↗</a> : null}</div></div>;
+  })}</div>;
+}
