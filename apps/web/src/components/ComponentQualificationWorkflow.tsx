@@ -40,8 +40,9 @@ function categoryOf(value: Part): string {
 }
 function isNonComponent(mpn: string, description: string, category: string): boolean {
   const identity = `${mpn} ${description} ${category}`;
-  return /(^|[-_/\s])(EV|EVB|EVK|EVAL|EVALUATION|KIT)([-_/\s]|$)/i.test(mpn)
-    || /evaluation (board|kit|module)|development (board|kit|platform)|demo board|\bassembly\b|\bmodule\b/i.test(identity);
+  const evaluationMarker = /(?:^|[-_./\s])(?:EVKIT|EV(?:M|B|K)?|EVAL(?:UATION)?|KIT)(?=$|[-_./\s]|\d)/i;
+  return evaluationMarker.test(mpn)
+    || /evaluation(?:[-\s]+)(board|kit|module)|development(?:[-\s]+)(board|kit|platform)|demo board|\bassembly\b|\bmodule\b/i.test(identity);
 }
 function currency(value: unknown): string {
   const code = text(value, "USD").toUpperCase();
@@ -301,10 +302,7 @@ export function ComponentQualificationWorkflow({
       setComparisons(returned);
       setExcluded(dropped);
       setSynthesisNotice(text(result.synthesis_notice, ""));
-      if (returned.length) {
-        setSelectedForApproval(returned[0].candidate.mpn);
-        setRationale(generatedRationale(returned[0], quantity, originalMpn));
-      }
+      // Keep sign-off hidden until the engineer explicitly selects a candidate for approval.
       if (!returned.length) setError("No candidates passed the component and category checks. Add a verified component MPN and compare again.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Candidate comparison failed. Try again.");
