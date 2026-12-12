@@ -449,7 +449,11 @@ export function Shell({
                 {backgroundRunning.bomName || backgroundRunning.fileName} ·{" "}
                 {backgroundRunning.progress?.percent ?? 0}% ·{" "}
                 {backgroundRunning.progress?.processed ?? 0} of{" "}
-                {backgroundRunning.progress?.total ?? 0} components checked.
+                {backgroundRunning.progress?.total ?? 0} components checked ·{" "}
+                {backgroundRunning.progress?.active_count ?? 0} checks active.
+              </span>
+              <span>
+                {backgroundRunning.progress?.status_message || "Supplier checks are running."}
               </span>
               <Link href="/bom-analyzer">
                 View live progress <span aria-hidden="true">→</span>
