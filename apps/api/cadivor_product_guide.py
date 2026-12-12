@@ -22,16 +22,26 @@ _WORKFLOW_CUES = re.compile(
     r"how\s+(?:do\s+i|can\s+i|should\s+i|to)\s+(?:start|use|find|open|create|set\s+up|update|make|record|export|compare|monitor|ask|review|log|integrate|connect|configure|generate|view|manage|upload|download))\b",
     re.IGNORECASE,
 )
+_DETAIL_REQUEST_CUES = re.compile(
+    r"\b(?:step[\s-]*by[\s-]*step|steps?\s+by\s+steps?|walk\s+me\s+through|more\s+detail|"
+    r"explain(?:ation)?|how\s+(?:does|do|can)\s+.+?\s+work|how\s+it\s+works|"
+    r"what\s+(?:does|do)\s+.+?\s+(?:do|show|calculate|use))\b",
+    re.IGNORECASE,
+)
 
 
-def is_navigation_question(question: str) -> bool:
-    """Return true for explicit product-navigation or workflow questions."""
+def is_navigation_question(
+    question: str, history: list[dict[str, str]] | None = None
+) -> bool:
+    """Return true for product-navigation or workflow questions."""
     clean_question = str(question or "").strip()
     if _DIRECT_NAVIGATION_CUES.search(clean_question):
         return True
-    if not _WORKFLOW_CUES.search(clean_question):
+    if not (_WORKFLOW_CUES.search(clean_question) or _DETAIL_REQUEST_CUES.search(clean_question)):
         return False
     topic = _choose_topic(clean_question)
+    if topic == "overview":
+        topic = _history_topic(history)
     if topic == "overview":
         return False
     if topic == "bom":
@@ -39,15 +49,20 @@ def is_navigation_question(question: str) -> bool:
     return True
 
 
-def _history_context(history: list[dict[str, str]] | None) -> str:
+def _history_topic(history: list[dict[str, str]] | None) -> str:
+    """Resolve follow-ups from the latest topical user message, never assistant prose."""
     if not history:
-        return ""
-    # Use only recent turns to resolve follow-ups such as "where do I start?".
-    return " ".join(
-        str(item.get("content") or "")
-        for item in history[-8:]
-        if isinstance(item, dict)
-    )
+        return "overview"
+    for item in reversed(history[-12:]):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("role") or "").strip().lower() != "user":
+            continue
+        prior_question = str(item.get("content") or item.get("text") or "").strip()
+        topic = _choose_topic(prior_question)
+        if topic != "overview":
+            return topic
+    return "overview"
 
 
 def _part_value(part: dict[str, Any], *keys: str) -> str:
@@ -107,7 +122,9 @@ def build_product_guide_answer(
     clean_question = str(question or "").strip()
     topic = _choose_topic(clean_question)
     if topic == "overview":
-        topic = _choose_topic(_history_context(history))
+        topic = _history_topic(history)
+        if topic == "overview" and _DETAIL_REQUEST_CUES.search(clean_question):
+            topic = "clarify"
     # Derive the route identifier only from a workspace-authorized report.
     report_id = str((report or {}).get("id") or "").strip()
     actions: list[dict[str, str]] = []
@@ -214,6 +231,14 @@ def build_product_guide_answer(
                 "Open Settings to manage workspace and account preferences.",
                 [_action("Open Settings", "/settings")],
             ),
+            "clarify": (
+                "I can walk you through a Cadivor workflow. Which one do you mean? For example, I can explain how Cost Optimization estimates savings, how to find and check a replacement, or how to set up Monitoring.",
+                [
+                    _action("Cost Optimization", "/cost-optimization"),
+                    _action("Find a replacement", "/find-replacement"),
+                    _action("Monitoring", "/monitoring"),
+                ],
+            ),
             "overview": (
                 "I can guide you to the right Cadivor workspace. Ask where to upload or revise a BOM, review a report, find a replacement, compare parts, set up monitoring, log a decision, or connect the API.",
                 [
@@ -226,6 +251,18 @@ def build_product_guide_answer(
             ),
         }
         answer, actions = guide[topic]
+        if topic == "cost" and _DETAIL_REQUEST_CUES.search(clean_question):
+            answer = (
+                "Cost Optimization estimates a BOM's priced cost and highlights possible savings from saved pricing. "
+                "Use it like this:\n\n"
+                "1. Start with a saved BOM analysis. If prices are missing, import a price sheet or record a supplier quote in Procurement Advisor.\n"
+                "2. Set the build quantity and select Recalculate. Changing quantity alone does not fetch prices; it recalculates order quantities and applies any saved price tiers.\n"
+                "3. Review the priced subtotal, price coverage, largest cost drivers, missing prices, and savings opportunities. Totals are partial when a BOM line has no applicable saved price.\n"
+                "4. Check each opportunity's current and suggested supplier, price evidence, dates, and estimated net savings. For a price break, the estimate subtracts the cost of extra units needed to reach that break.\n"
+                "5. Open Review quote and verify the part identity, supplier, price, availability, minimum order quantity, design fit, freight, and taxes before acting.\n"
+                "6. You can record a pending sourcing decision with a reviewer and rationale. Cadivor does not edit the source BOM automatically; make the change in your BOM and upload the next revision if you approve it.\n\n"
+                "Saved prices are point-in-time records, not guaranteed live quotes or guaranteed savings."
+            )
         if report_id and topic in {"monitoring", "decisions", "reports"}:
             actions.insert(0, _action("Return to this saved BOM", f"/reports/{quote(report_id, safe='')}"))
 
