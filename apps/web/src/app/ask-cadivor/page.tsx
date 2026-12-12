@@ -1107,16 +1107,16 @@ function AskCadivorPageInner() {
                     {[
                       ...(askMode === "guide"
                         ? [
-                            "Where do I start a new BOM analysis?",
-                            "How do I find a replacement and create a new revision?",
-                            "Where can I set up monitoring?",
-                            "Where do I record an engineering decision?",
+                            "Start a BOM analysis",
+                            "Work through Cost Optimization",
+                            "Find and check a replacement",
+                            "Set up monitoring alerts",
                           ]
                         : [
-                            "What are the highest-risk parts in this BOM?",
-                            "What evidence gaps should I review before release?",
+                            "Show highest-risk parts",
+                            "List evidence gaps before release",
                             "Which parts have lifecycle concerns?",
-                            "Which components have limited supplier coverage?",
+                            "Where is supplier coverage limited?",
                           ]),
                     ].map((suggestion) => (
                       <button
