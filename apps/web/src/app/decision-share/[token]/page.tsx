@@ -70,6 +70,20 @@ export default function SharedDecisionRecordPage() {
                 <ul>{record.validation_checks.map((check) => <li key={check}>{check.replaceAll("_", " ")}</li>)}</ul>
               </section>
             ) : null}
+            {record.verification_evidence ? (
+              <section className="cv-decision-share-section">
+                <h2>Verification evidence</h2>
+                <p>{record.verification_evidence.toLowerCase().startsWith("https://")
+                  ? <a href={record.verification_evidence} target="_blank" rel="noreferrer">Open evidence link</a>
+                  : record.verification_evidence}</p>
+              </section>
+            ) : null}
+            {snapshot.engineering_synthesis ? (
+              <section className="cv-decision-share-section">
+                <h2>Engineering synthesis</h2>
+                <p>{String(snapshot.engineering_synthesis)}</p>
+              </section>
+            ) : null}
             {record.follow_up_action ? (
               <section className="cv-decision-share-section">
                 <h2>Follow-up</h2>
