@@ -5,11 +5,21 @@ import {
   compareBomParts,
   recordDecision,
   type DecisionRecord,
+  type BomAnalyzeProgress,
 } from "@/lib/api";
 
 type Part = Record<string, unknown>;
 type Candidate = { mpn: string; manufacturer: string; description: string; category: string };
 type ComparisonItem = { candidate: Candidate; comparison: Record<string, unknown> };
+export type QualificationRevisionRequest = {
+  decisionId: string;
+  originalMpn: string;
+  candidateMpn: string;
+  candidateManufacturer: string;
+  candidateDescription: string;
+  jobId: string;
+  onProgress: (progress: BomAnalyzeProgress) => void;
+};
 type Props = {
   part: Part;
   analysisId: string;
@@ -17,6 +27,7 @@ type Props = {
   reviewer: string;
   onDecisionRecorded: (record: DecisionRecord) => void;
   onOpenRevision: (decisionId?: string) => void;
+  onCreateRevisionFromDecision: (request: QualificationRevisionRequest) => Promise<void>;
 };
 type MatrixRow = { label: string; values: string[]; tones?: string[] };
 
@@ -134,7 +145,9 @@ function packageTone(baseline: string, candidate: string): string {
 }
 
 function complianceValue(evidence: Part, kind: "rohs" | "reach"): string {
-  const proof = obj(obj(evidence.compliance_evidence)[kind]);
+  const compliance = obj(evidence.compliance_evidence);
+  const matched = Object.entries(compliance).find(([key]) => key.toLowerCase() === kind);
+  const proof = obj(matched?.[1]);
   return text(proof.reported_value || evidence[`${kind}_status`], "Not reported");
 }
 function dynamicValue(pair: ComparisonItem, attribute: string, side: "Part A" | "Part B"): string {
@@ -168,7 +181,7 @@ const VERIFY_CHECKS = [
 ] as const;
 
 export function ComponentQualificationWorkflow({
-  part, analysisId, accessToken, reviewer, onDecisionRecorded, onOpenRevision,
+  part, analysisId, accessToken, reviewer, onDecisionRecorded, onOpenRevision, onCreateRevisionFromDecision,
 }: Props) {
   const originalMpn = mpnOf(part);
   const originalManufacturer = manufacturerOf(part);
@@ -207,6 +220,9 @@ export function ComponentQualificationWorkflow({
   const [checks, setChecks] = useState<string[]>([]);
   const [evidence, setEvidence] = useState("");
   const [rationale, setRationale] = useState("");
+  const [savedDecision, setSavedDecision] = useState<DecisionRecord | null>(null);
+  const [analysisProgress, setAnalysisProgress] = useState<BomAnalyzeProgress | null>(null);
+  const [revisionJobId, setRevisionJobId] = useState("");
   
   useEffect(() => {
     setSelectedMpns([]);
@@ -218,6 +234,9 @@ export function ComponentQualificationWorkflow({
     setChecks([]);
     setEvidence("");
     setRationale("");
+    setSavedDecision(null);
+    setAnalysisProgress(null);
+    setRevisionJobId("");
     setError("");
   }, [originalMpn]);
 
@@ -349,44 +368,68 @@ export function ComponentQualificationWorkflow({
   async function saveDecision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedPair) return;
-    const requiredChecks = VERIFY_CHECKS.map(([key]) => key);
-    if (!requiredChecks.every((key) => checks.includes(key))) {
-      setError("Complete all four engineering verification checks before saving.");
-      return;
+    if (!savedDecision) {
+      const requiredChecks = VERIFY_CHECKS.map(([key]) => key);
+      if (!requiredChecks.every((key) => checks.includes(key))) {
+        setError("Complete all four engineering verification checks before saving.");
+        return;
+      }
+      if (!evidence.trim()) {
+        setError("Add a verification evidence reference, test note, datasheet section, or ECO link.");
+        return;
+      }
     }
-    if (!evidence.trim()) {
-      setError("Add a verification evidence reference, test note, datasheet section, or ECO link.");
-      return;
-    }
+
     setSaving(true);
     setError("");
+    setAnalysisProgress(null);
+    let decisionRecord = savedDecision;
     try {
-      const chosen = selectedPair.comparison;
-      const orderedPairs = [chosen, ...comparisons.filter((pair) => pair.candidate.mpn.toLowerCase() !== selectedForApproval.toLowerCase()).map((pair) => pair.comparison)];
-      const comparisonSnapshot = orderedPairs.length === 1
-        ? chosen
-        : { ok: true, part_a: originalMpn, part_b: selectedForApproval, analysis_id: analysisId, candidate_snapshots: orderedPairs };
-      const result = await recordDecision(accessToken, {
-        analysis_id: analysisId,
-        part_a: originalMpn,
-        part_b: selectedForApproval,
-        manufacturer_a: originalManufacturer,
-        manufacturer_b: selectedPair.candidate.manufacturer,
-        decision: "approve_alternate",
-        reviewer: reviewer || "Workspace reviewer",
-        rationale: rationale.trim(),
-        validation_checks: checks,
-        verification_evidence: evidence.trim(),
-        qualification_workflow: "component-qualification-v1",
-        residual_risk: "unknown",
-        decision_candidate_scope: "primary",
-        comparison_snapshot: comparisonSnapshot,
+      if (!decisionRecord) {
+        const chosen = selectedPair.comparison;
+        const orderedPairs = [chosen, ...comparisons.filter((pair) => pair.candidate.mpn.toLowerCase() !== selectedForApproval.toLowerCase()).map((pair) => pair.comparison)];
+        const comparisonSnapshot = orderedPairs.length === 1
+          ? chosen
+          : { ok: true, part_a: originalMpn, part_b: selectedForApproval, analysis_id: analysisId, candidate_snapshots: orderedPairs };
+        const result = await recordDecision(accessToken, {
+          analysis_id: analysisId,
+          part_a: originalMpn,
+          part_b: selectedForApproval,
+          manufacturer_a: originalManufacturer,
+          manufacturer_b: selectedPair.candidate.manufacturer,
+          decision: "approve_alternate",
+          reviewer: reviewer || "Workspace reviewer",
+          rationale: rationale.trim(),
+          validation_checks: checks,
+          verification_evidence: evidence.trim(),
+          qualification_workflow: "component-qualification-v1",
+          residual_risk: "unknown",
+          decision_candidate_scope: "primary",
+          comparison_snapshot: comparisonSnapshot,
+        });
+        decisionRecord = result.record;
+        setSavedDecision(decisionRecord);
+        onDecisionRecorded(decisionRecord);
+      }
+
+      const decisionId = String(decisionRecord.id || decisionRecord.decision_id || "");
+      if (!decisionId) throw new Error("The EDR was saved, but its ID was unavailable for the BOM revision.");
+      const jobId = revisionJobId || globalThis.crypto.randomUUID();
+      if (!revisionJobId) setRevisionJobId(jobId);
+      await onCreateRevisionFromDecision({
+        decisionId,
+        originalMpn,
+        candidateMpn: selectedForApproval,
+        candidateManufacturer: selectedPair.candidate.manufacturer,
+        candidateDescription: selectedPair.candidate.description || text(pairPart(selectedPair, "b").description, ""),
+        jobId,
+        onProgress: setAnalysisProgress,
       });
-      onDecisionRecorded(result.record);
-      const decisionId = String(result.record.id || result.record.decision_id || "");
-      if (decisionId) onOpenRevision(decisionId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The engineering decision could not be saved.");
+      const detail = err instanceof Error ? err.message : "The BOM revision could not be created.";
+      setError(decisionRecord
+        ? `The EDR is saved, but the updated BOM was not created: ${detail}`
+        : detail);
     } finally {
       setSaving(false);
     }
@@ -401,26 +444,26 @@ export function ComponentQualificationWorkflow({
       <div className="cv-qualification-candidates">
         {availableCandidates.length ? availableCandidates.map((candidate) => (
           <label className={`cv-qualification-candidate ${selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase()) ? "selected" : ""}`} key={candidate.mpn}>
-            <input type="checkbox" checked={selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())} onChange={(event) => toggleCandidate(candidate, event.target.checked)} />
+            <input type="checkbox" checked={selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())} disabled={Boolean(savedDecision) || saving} onChange={(event) => toggleCandidate(candidate, event.target.checked)} />
             <span><strong>{candidate.mpn}</strong><small>{candidate.manufacturer || "Manufacturer unconfirmed"}{candidate.description ? ` · ${candidate.description}` : ""}</small></span>
           </label>
         )) : <p className="cv-qualification-empty">No prelisted alternate passed the component filter. Add a custom MPN below.</p>}
       </div>
       <div className="cv-qualification-custom">
-        <label><span>Custom MPN</span><input value={customMpn} onChange={(event) => setCustomMpn(event.target.value)} placeholder="Enter an AVL or engineer-sourced MPN" maxLength={160} /></label>
-        <label><span>Manufacturer (optional)</span><input value={customManufacturer} onChange={(event) => setCustomManufacturer(event.target.value)} placeholder="Manufacturer" maxLength={120} /></label>
-        <button type="button" className="cv-button cv-qualification-secondary" onClick={addCustomCandidate}>+ Add Custom MPN to Compare</button>
+        <label><span>Custom MPN</span><input value={customMpn} onChange={(event) => setCustomMpn(event.target.value)} disabled={Boolean(savedDecision) || saving} placeholder="Enter an AVL or engineer-sourced MPN" maxLength={160} /></label>
+        <label><span>Manufacturer (optional)</span><input value={customManufacturer} onChange={(event) => setCustomManufacturer(event.target.value)} disabled={Boolean(savedDecision) || saving} placeholder="Manufacturer" maxLength={120} /></label>
+        <button type="button" className="cv-button cv-qualification-secondary" onClick={addCustomCandidate} disabled={Boolean(savedDecision) || saving}>+ Add Custom MPN to Compare</button>
       </div>
       {selectedCandidates.length ? <div className="cv-qualification-custom-added">
         <strong>Custom candidates</strong>
         {selectedCandidates.map((candidate) => <label className="cv-qualification-candidate" key={candidate.mpn}>
-          <input type="checkbox" checked={selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())} onChange={(event) => toggleCandidate(candidate, event.target.checked)} />
+          <input type="checkbox" checked={selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())} disabled={Boolean(savedDecision) || saving} onChange={(event) => toggleCandidate(candidate, event.target.checked)} />
           <span><strong>{candidate.mpn}</strong><small>{candidate.manufacturer || "Manufacturer unconfirmed"} · engineer-sourced MPN</small></span>
         </label>)}
       </div> : null}
       <div className="cv-qualification-actions">
         <span>{selectedMpns.length} / 3 selected</span>
-        <button type="button" className="cv-button cv-qualification-primary" onClick={compareSelected} disabled={loading || !selection.length}>
+        <button type="button" className="cv-button cv-qualification-primary" onClick={compareSelected} disabled={loading || Boolean(savedDecision) || !selection.length}>
           {loading ? "Comparing live evidence…" : `Compare Selected Candidates (${selection.length || "1–3"}) vs. Original →`}
         </button>
       </div>
@@ -444,7 +487,7 @@ export function ComponentQualificationWorkflow({
               </table>
             </div>
             <div className="cv-qualification-approval-buttons">
-              {comparisons.map((pair, index) => <button type="button" key={pair.candidate.mpn} className={`cv-button ${selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "cv-qualification-primary" : "cv-qualification-secondary"}`} onClick={() => { setSelectedForApproval(pair.candidate.mpn); setRationale(generatedRationale(pair, quantity, originalMpn)); }}>
+              {comparisons.map((pair, index) => <button type="button" key={pair.candidate.mpn} className={`cv-button ${selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "cv-qualification-primary" : "cv-qualification-secondary"}`} onClick={() => { setSelectedForApproval(pair.candidate.mpn); setRationale(generatedRationale(pair, quantity, originalMpn)); }} disabled={Boolean(savedDecision) || saving}>
                 {selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "Selected for approval" : `Select This Part for Approval · Candidate ${index + 1}`}
               </button>)}
             </div>
@@ -455,11 +498,34 @@ export function ComponentQualificationWorkflow({
                 <span className="cv-qualification-step-number">3</span>
                 <div><h3>Engineering sign-off & evidence log</h3><p>Approval selected: {selectedForApproval}. The EDR stores the signed comparison snapshot and your verification.</p></div>
               </div>
-              <div className="cv-qualification-checks"><strong>Verify before approval</strong>{VERIFY_CHECKS.map(([key, label]) => <label key={key}><input type="checkbox" checked={checks.includes(key)} onChange={(event) => setChecks((current) => event.target.checked ? [...current, key] : current.filter((item) => item !== key))} />{label}</label>)}</div>
-              <label className="cv-qualification-field"><span>Verification evidence <em>Required</em></span><textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} placeholder="Bench test notes, datasheet section, PLM ECO link, or other evidence reference" maxLength={2000} required /></label>
-              <label className="cv-qualification-field"><span>Rationale <em>Editable</em></span><textarea value={rationale} onChange={(event) => setRationale(event.target.value)} maxLength={3000} required /></label>
-              <p className="cv-qualification-update-note">Saving creates the immutable EDR and opens a new revision with this alternate applied. The BOM Health Score updates when you review and save that revision.</p>
-              <div className="cv-qualification-savebar"><span>Saving records an immutable Engineering Decision Record.</span><button type="submit" className="cv-button cv-qualification-primary" disabled={saving || checks.length < 4 || !evidence.trim()}>{saving ? "Saving EDR…" : "Save Decision & Update BOM"}</button></div>
+              <div className="cv-qualification-checks"><strong>Verify before approval</strong>{VERIFY_CHECKS.map(([key, label]) => <label key={key}><input type="checkbox" checked={checks.includes(key)} onChange={(event) => setChecks((current) => event.target.checked ? [...current, key] : current.filter((item) => item !== key))} disabled={Boolean(savedDecision) || saving} />{label}</label>)}</div>
+              <label className="cv-qualification-field"><span>Verification evidence <em>Required</em></span><textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} disabled={Boolean(savedDecision) || saving} placeholder="Bench test notes, datasheet section, PLM ECO link, or other evidence reference" maxLength={2000} required /></label>
+              <label className="cv-qualification-field"><span>Rationale <em>Editable</em></span><textarea value={rationale} onChange={(event) => setRationale(event.target.value)} disabled={Boolean(savedDecision) || saving} maxLength={3000} required /></label>
+              <p className="cv-qualification-update-note">Saving records the immutable EDR, applies this alternate to a new BOM revision, and recalculates its health score. The source report stays unchanged.</p>
+              {saving ? (
+                <div className="cv-qualification-analysis-progress" role="status" aria-live="polite">
+                  <strong>{analysisProgress?.status_message || (savedDecision ? "EDR saved. Preparing the revised BOM…" : "Saving engineering decision…")}</strong>
+                  {analysisProgress ? (
+                    <>
+                      <div className="cv-qualification-progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.max(0, Math.min(100, analysisProgress.percent))} aria-label="BOM revision analysis progress">
+                        <span style={{ width: `${Math.max(0, Math.min(100, analysisProgress.percent))}%` }} />
+                      </div>
+                      <div className="cv-qualification-progress-meta">
+                        <b>{Math.max(0, Math.min(100, Math.round(analysisProgress.percent)))}%</b>
+                        <span>{analysisProgress.processed} of {analysisProgress.total} parts checked</span>
+                        {analysisProgress.eta_seconds && analysisProgress.eta_seconds > 0 ? <span>About {Math.ceil(analysisProgress.eta_seconds)} sec remaining</span> : null}
+                      </div>
+                      <div className="cv-qualification-milestones">
+                        <span className={analysisProgress.stage === "normalizing" ? "active" : "complete"}>1. Normalize part identities</span>
+                        <span className={analysisProgress.stage === "suppliers" ? "active" : ["finalizing", "complete"].includes(analysisProgress.stage) ? "complete" : ""}>2. Verify supplier evidence</span>
+                        <span className={["finalizing", "complete"].includes(analysisProgress.stage) ? "active" : ""}>3. Recalculate risk and health</span>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+              {error && savedDecision ? <button type="button" className="cv-link-button cv-qualification-retry" onClick={() => onOpenRevision(String(savedDecision.id || savedDecision.decision_id || ""))}>Open revision editor instead</button> : null}
+              <div className="cv-qualification-savebar"><span>{savedDecision ? "EDR saved; BOM update can be retried." : "Saving records an immutable Engineering Decision Record."}</span><button type="submit" className="cv-button cv-qualification-primary" disabled={saving || (!savedDecision && (checks.length < 4 || !evidence.trim()))}>{saving ? (savedDecision ? "Analyzing new revision…" : "Saving EDR…") : savedDecision ? "Retry BOM update" : "Save Decision & Update BOM"}</button></div>
             </form>
           ) : null}
         </>

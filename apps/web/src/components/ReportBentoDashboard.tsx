@@ -10,7 +10,7 @@ import {
 } from "@/lib/api";
 import { getReportRiskCounts } from "@/components/ReportOverview";
 import { cleanUserText, evidenceSourceLabel } from "@/lib/display";
-import { ComponentQualificationWorkflow } from "@/components/ComponentQualificationWorkflow";
+import { ComponentQualificationWorkflow, type QualificationRevisionRequest } from "@/components/ComponentQualificationWorkflow";
 
 type Part = Record<string, unknown>;
 type DrawerKey = "summary" | "evidence" | "risk" | "lifecycle" | "sourcing" | "compliance" | "decisions" | "monitoring" | "revisions";
@@ -27,6 +27,7 @@ type Props = {
   onExport: () => void;
   onCompareRevisions: () => void;
   onOpenRevision: (decisionId?: string) => void;
+  onCreateRevisionFromDecision: (request: QualificationRevisionRequest) => Promise<void>;
   onDecisionRecorded: (record: DecisionRecord) => void;
 };
 
@@ -192,7 +193,7 @@ function Card({ title, eyebrow, onClick, children, className = "" }: {
 }
 
 export function ReportBentoDashboard(props: Props) {
-  const { report, decisions, decisionHistoryLoaded, decisionHistoryError, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onDecisionRecorded } = props;
+  const { report, decisions, decisionHistoryLoaded, decisionHistoryError, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onCreateRevisionFromDecision, onDecisionRecorded } = props;
   const router = useRouter();
   const [drawer, setDrawer] = useState<DrawerKey | null>(null);
   const [activePart, setActivePart] = useState<Part | null>(null);
@@ -555,6 +556,7 @@ export function ReportBentoDashboard(props: Props) {
                   reviewer={reviewer}
                   onDecisionRecorded={onDecisionRecorded}
                   onOpenRevision={(decisionId) => { closeAll(); onOpenRevision(decisionId); }}
+                  onCreateRevisionFromDecision={onCreateRevisionFromDecision}
                 />
                 <details className="cv-qualification-other-disposition"><summary>Record a non-alternate disposition</summary>
                 <form onSubmit={saveEngineeringDecision}>
