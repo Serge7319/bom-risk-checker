@@ -7,6 +7,7 @@ does not invent supplier values when providers are missing or unavailable.
 from __future__ import annotations
 
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Mapping
 
@@ -115,11 +116,23 @@ def _part_data_for_row(row: Mapping[str, Any]) -> dict[str, Any]:
         row.get("manufacturer"), row.get("manufacturer_name"), row.get("mfr"), row.get("mfg")
     )
     try:
-        result = (
-            get_best_part_data(mpn, manufacturer=uploaded_manufacturer)
-            if uploaded_manufacturer
-            else get_best_part_data(mpn)
+        import inspect
+
+        try:
+            parameters = inspect.signature(get_best_part_data).parameters.values()
+        except (TypeError, ValueError):
+            parameters = ()
+        supports_retry_limit = any(
+            parameter.name == "supplier_retry_limit"
+            or parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters
         )
+        lookup_kwargs: dict[str, Any] = {}
+        if uploaded_manufacturer:
+            lookup_kwargs["manufacturer"] = uploaded_manufacturer
+        if supports_retry_limit:
+            lookup_kwargs["supplier_retry_limit"] = 0
+        result = get_best_part_data(mpn, **lookup_kwargs)
     except Exception:
         result = {
             "mpn": mpn,
@@ -161,28 +174,43 @@ def _part_data_for_row(row: Mapping[str, Any]) -> dict[str, Any]:
     return part
 
 
-def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
+def _part_analysis(
+    row: Mapping[str, Any],
+    *,
+    part_data: Mapping[str, Any] | None = None,
+    search_alternatives: bool = True,
+) -> dict[str, Any]:
     from integrations.provider_health import unverified_supplier_reason_replacements
     from integrations.stock_coercion import stock_evidence_note
     from src.alternative_engine import suggest_alternatives_v2
     from src.alternate_candidate_evidence import normalize_candidate_evidence
     from src.risk_engine import calculate_risk
 
-    part = _part_data_for_row(row)
+    part = dict(part_data) if isinstance(part_data, Mapping) else _part_data_for_row(row)
     mpn = str(row.get("mpn") or row.get("mpn_normalized") or "").strip()
     normalized = str(row.get("mpn_normalized") or mpn).strip()
     requested_manufacturer = str(part.get("bom_manufacturer") or "").strip()
-    try:
-        alternatives = suggest_alternatives_v2(
-            normalized,
-            original_manufacturer=requested_manufacturer,
-            include_family_search=False,
-        ) or []
-        search_status = "Candidates returned" if alternatives else "No candidate returned; search coverage is incomplete"
-    except Exception:
+    if search_alternatives:
+        try:
+            alternatives = suggest_alternatives_v2(
+                normalized,
+                original_manufacturer=requested_manufacturer,
+                include_family_search=False,
+                original_data=part,
+                supplier_retry_limit=0,
+            ) or []
+            search_status = "Candidates returned" if alternatives else "No candidate returned; search coverage is incomplete"
+        except Exception:
+            alternatives = []
+            search_status = "Search unavailable; supplier coverage is incomplete"
+    else:
         alternatives = []
-        search_status = "Search unavailable; supplier coverage is incomplete"
-
+        if not bool(part.get("supplier_data_verified")):
+            search_status = "Not searched: exact supplier evidence could not be verified."
+        elif not bool(part.get("stock_data_complete")):
+            search_status = "Not searched: supplier coverage is incomplete."
+        else:
+            search_status = "Not searched: low risk with complete supplier coverage."
     risk = calculate_risk(part)
     reasons = list(risk.get("risk_reasons") or [])
     verified = bool(part.get("supplier_data_verified"))
@@ -606,7 +634,10 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         "Photo": str(part.get("image_url") or ""),
         "Has Alternates": bool(candidate_mpns),
         "Alternate Count": len(candidate_mpns),
-        "Alternate Search Status": str(part.get("alternate_search_status") or search_status),
+        "Alternate Search Status": (
+            str(part.get("alternate_search_status") or search_status)
+            if search_alternatives else search_status
+        ),
         "Alternative Part Numbers": ", ".join(candidate_mpns),
         "Alternate Candidates": candidates,
         "alternate_candidates": candidates,
@@ -629,42 +660,191 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _needs_alternative_search(part: Mapping[str, Any]) -> bool:
+    """Search alternates when verified evidence shows an actionable risk."""
+    if not bool(part.get("supplier_data_verified")):
+        # An unverified exact identity cannot support a meaningful alternate
+        # search. Preserve the verification warning in the report and avoid
+        # repeating slow supplier lookups for the same unsupported MPN.
+        return False
+
+    from src.risk_engine import calculate_risk
+
+    risk_level = str(calculate_risk(dict(part)).get("risk_level") or "").casefold()
+    return risk_level in {"high", "medium"} or bool(part.get("lifecycle_conflict"))
+
+
 def analyze_rows(
     frame: pd.DataFrame,
     *,
     progress_callback: Callable[..., None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Run the preserved exact-part supplier and risk workflow for each BOM row."""
+    """Check all exact supplier records, then search alternates for flagged parts."""
     records = [row.to_dict() for _, row in frame.iterrows()]
-    if len(records) <= 1:
-        results = [_part_analysis(record) for record in records]
+    total = len(records)
+    if not records:
+        return []
+
+    supplier_parts: list[dict[str, Any] | None] = [None] * total
+    completed_supplier_checks = 0
+    active_supplier_checks: set[int] = set()
+    progress_lock = threading.Lock()
+
+    def load_supplier_evidence(index: int, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        nonlocal completed_supplier_checks
+        label = str(row.get("mpn") or row.get("mpn_normalized") or f"component {index + 1}").strip()[:64]
+        with progress_lock:
+            active_supplier_checks.add(index)
+            completed_snapshot = completed_supplier_checks
+            active_snapshot = len(active_supplier_checks)
         if progress_callback:
             progress_callback(
                 stage="suppliers",
-                processed=len(results),
-                total=len(records),
-                status_message=f"Checked {len(results)}/{len(records)} components · supplier evidence checks complete.",
+                processed=completed_snapshot,
+                total=total,
+                active_count=active_snapshot,
+                status_message=(
+                    f"Checking exact supplier evidence for {label}; "
+                    f"{active_snapshot} component checks are active."
+                ),
             )
-        return results
-    results: list[dict[str, Any] | None] = [None] * len(records)
-    workers = min(5, len(records))
+        try:
+            return _part_data_for_row(row)
+        except Exception:
+            return None
+        finally:
+            with progress_lock:
+                active_supplier_checks.discard(index)
+
+    workers = min(5, total)
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = {executor.submit(_part_analysis, row): index for index, row in enumerate(records)}
-        processed = 0
+        futures = {
+            executor.submit(load_supplier_evidence, index, row): index
+            for index, row in enumerate(records)
+        }
         for future in as_completed(futures):
             index = futures[future]
             try:
-                results[index] = future.result()
+                supplier_parts[index] = future.result()
             except Exception:
-                results[index] = _part_analysis_failure(records[index])
-            processed += 1
+                supplier_parts[index] = None
+            with progress_lock:
+                completed_supplier_checks += 1
+                completed_snapshot = completed_supplier_checks
+                active_snapshot = len(active_supplier_checks)
+            label = str(
+                records[index].get("mpn")
+                or records[index].get("mpn_normalized")
+                or f"component {index + 1}"
+            ).strip()[:64]
             if progress_callback:
                 progress_callback(
                     stage="suppliers",
-                    processed=processed,
-                    total=len(records),
-                    status_message=f"Checked {processed}/{len(records)} components · collecting supplier evidence.",
+                    processed=completed_snapshot,
+                    total=total,
+                    active_count=active_snapshot,
+                    status_message=(
+                        f"Supplier evidence checked for {completed_snapshot}/{total} components "
+                        f"(latest: {label}); {active_snapshot} checks remain active."
+                    ),
                 )
+
+    results: list[dict[str, Any] | None] = [None] * total
+    alternate_indices: list[int] = []
+    for index, (row, part) in enumerate(zip(records, supplier_parts)):
+        if part is None:
+            results[index] = _part_analysis_failure(row)
+        elif _needs_alternative_search(part):
+            alternate_indices.append(index)
+        else:
+            results[index] = _part_analysis(
+                row,
+                part_data=part,
+                search_alternatives=False,
+            )
+
+    if progress_callback:
+        if alternate_indices:
+            progress_callback(
+                stage="finalizing",
+                processed=total,
+                total=total,
+                active_count=0,
+                status_message=(
+                    f"Supplier checks complete. Searching authorized alternates for "
+                    f"{len(alternate_indices)} components with risk or incomplete evidence."
+                ),
+            )
+        else:
+            progress_callback(
+                stage="finalizing",
+                processed=total,
+                total=total,
+                active_count=0,
+                status_message=(
+                    f"Supplier checks complete for all {total} components. "
+                    "Calculating the report summary."
+                ),
+            )
+
+    if alternate_indices:
+        active_alternate_checks: set[int] = set()
+        alternate_lock = threading.Lock()
+
+        def build_flagged_part(index: int) -> dict[str, Any]:
+            with alternate_lock:
+                active_alternate_checks.add(index)
+                active_count = len(active_alternate_checks)
+                completed_alternates = sum(
+                    1 for item in alternate_indices if results[item] is not None
+                )
+            if progress_callback:
+                progress_callback(
+                    stage="finalizing",
+                    processed=total,
+                    total=total,
+                    active_count=active_count,
+                    status_message=(
+                        f"Searching alternates for risk-flagged components: "
+                        f"{completed_alternates}/{len(alternate_indices)} complete; "
+                        f"{active_count} searches active."
+                    ),
+                )
+            try:
+                return _part_analysis(
+                    records[index],
+                    part_data=supplier_parts[index] or {},
+                    search_alternatives=True,
+                )
+            finally:
+                with alternate_lock:
+                    active_alternate_checks.discard(index)
+
+        with ThreadPoolExecutor(max_workers=min(5, len(alternate_indices))) as executor:
+            futures = {
+                executor.submit(build_flagged_part, index): index
+                for index in alternate_indices
+            }
+            completed_alternates = 0
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    results[index] = future.result()
+                except Exception:
+                    results[index] = _part_analysis_failure(records[index])
+                completed_alternates += 1
+                if progress_callback:
+                    progress_callback(
+                        stage="finalizing",
+                        processed=total,
+                        total=total,
+                        active_count=len(active_alternate_checks),
+                        status_message=(
+                            f"Alternate searches complete for {completed_alternates}/"
+                            f"{len(alternate_indices)} flagged components."
+                        ),
+                    )
+
     return [row for row in results if row is not None]
 
 

@@ -745,6 +745,7 @@ async def _run_boms_analyze_job(
             processed=int(event.get("processed") or 0),
             total=int(event.get("total") or 0),
             status_message=str(event.get("status_message") or "BOM analysis is running."),
+            active_count=int(event.get("active_count") or 0),
         )
 
     try:
