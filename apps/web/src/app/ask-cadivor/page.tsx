@@ -822,7 +822,7 @@ function AskCadivorPageInner() {
       {askMode === "guide" || (report && !reportBusy) ? (
         <>
           <div className={styles.workspaceGrid}>
-            <section className={styles.chatCard} aria-label="Ask Cadivor conversation">
+            <section className={`${styles.chatCard} ${askMode === "guide" ? styles.guideChatCard : ""}`} aria-label="Ask Cadivor conversation">
               <header className={styles.chatHeader}>
                 <div className={styles.chatTitleGroup}>
                   <span className={styles.chatMark} aria-hidden="true">
@@ -1107,10 +1107,10 @@ function AskCadivorPageInner() {
                     {[
                       ...(askMode === "guide"
                         ? [
-                            "Where do I start a new BOM analysis?",
+                            "Explain step by step how Cost Optimization works.",
+                            "What does Cost Optimization calculate?",
                             "How do I find a replacement and create a new revision?",
                             "Where can I set up monitoring?",
-                            "Where do I record an engineering decision?",
                           ]
                         : [
                             "What are the highest-risk parts in this BOM?",

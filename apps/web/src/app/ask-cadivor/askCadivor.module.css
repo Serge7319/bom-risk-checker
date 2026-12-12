@@ -145,6 +145,10 @@
   grid-template-rows: auto auto auto minmax(300px, 1fr) auto auto;
 }
 
+.guideChatCard {
+  grid-template-rows: auto auto minmax(300px, 1fr) auto auto;
+}
+
 .chatHeader {
   display: flex;
   align-items: center;
@@ -597,6 +601,7 @@
 }
 
 .suggestion {
+  align-self: flex-start;
   min-height: 30px;
   padding: 0 10px;
   border: 1px solid #dce7f7;
