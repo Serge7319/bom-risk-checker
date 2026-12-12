@@ -29,6 +29,8 @@ def create_job(job_id: str, workspace_id: str, *, status_message: str = "Prepari
             "report_url": None,
             "created_at": now,
             "updated_at": now,
+            "stage_started_at": now,
+            "stage_processed_start": 0,
         }
         while len(_JOBS) > _MAX_JOBS:
             oldest = min(_JOBS, key=lambda key: _JOBS[key]["updated_at"])
@@ -61,10 +63,14 @@ def update_job(
         else:
             percent = int(job.get("percent") or 0)
         percent = max(int(job.get("percent") or 0), min(99, percent))
-        elapsed = max(0.25, now - float(job["created_at"]))
+        if stage != job.get("stage"):
+            job["stage_started_at"] = now
+            job["stage_processed_start"] = safe_processed
+        elapsed = max(0.25, now - float(job.get("stage_started_at") or now))
+        completed_in_stage = max(0, safe_processed - int(job.get("stage_processed_start") or 0))
         eta_seconds = None
-        if stage == "suppliers" and safe_processed > 0 and safe_total > safe_processed:
-            parts_per_second = safe_processed / elapsed
+        if stage == "suppliers" and completed_in_stage > 0 and safe_total > safe_processed:
+            parts_per_second = completed_in_stage / elapsed
             eta_seconds = max(1, math.ceil((safe_total - safe_processed) / parts_per_second))
         job.update({
             "stage": stage,
@@ -118,7 +124,7 @@ def get_job(job_id: str, workspace_id: str) -> dict[str, Any] | None:
         job = _JOBS.get(job_id)
         if not job or job["workspace_id"] != workspace_id:
             return None
-        return {key: value for key, value in job.items() if key not in {"workspace_id", "created_at", "updated_at"}}
+        return {key: value for key, value in job.items() if key not in {"workspace_id", "created_at", "updated_at", "stage_started_at", "stage_processed_start"}}
 
 
 def _purge_expired(now: float) -> None:
