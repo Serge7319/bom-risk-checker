@@ -403,7 +403,6 @@ export default function BomAnalyzerPage() {
     const cachedReports = readRecentReportsCache(session);
     setRecentReports(cachedReports || []);
     if (cachedReports) {
-      setRecentReports(cachedReports);
       setReportsBusy(false);
     } else {
       setReportsBusy(true);
@@ -1026,6 +1025,7 @@ export default function BomAnalyzerPage() {
       !analyzing &&
       !validating,
   );
+  const hasValidationColumns = Boolean(validation && validation.columns?.length);
   const previewLines = groupBomPreviewRows(validation?.rows || [], groupPreviewDuplicates);
   const detectedRows = (validation?.row_count || 0) + (validation?.blank_rows_skipped || 0);
   const validLineCount =
@@ -1628,7 +1628,7 @@ remove page metadata fields          <div
                     <span className="cv-bom-step-number">1</span>
                     <div><h3 id="cv-bom-mapping-heading">Column role mapping</h3><p>Confirm which source columns identify each component field.</p></div>
                   </div>
-                  {validation?.columns?.length ? (
+                  {hasValidationColumns ? (
                     <div className="cv-bom-role-map-wrap">
                       <table className="cv-bom-role-map">
                         <thead><tr><th>Field</th><th>Column from file</th><th>Match status</th></tr></thead>
