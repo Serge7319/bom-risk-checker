@@ -623,7 +623,7 @@ function ReportPageInner() {
       if (!preview.can_analyze) {
         throw new Error(preview.errors?.[0] || "The qualified BOM revision did not pass validation.");
       }
-      const jobId = globalThis.crypto.randomUUID();
+      const jobId = request.jobId;
       request.onProgress({
         job_id: jobId,
         status: "running",
