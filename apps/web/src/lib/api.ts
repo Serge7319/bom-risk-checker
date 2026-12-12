@@ -1246,6 +1246,7 @@ export async function recordDecision(
     residual_risk?: string;
     verified_primary_evidence?: boolean;
     decision_candidate_scope?: "primary" | "all_selected";
+    verification_evidence?: string;
     comparison_snapshot?: Record<string, unknown> | null;
   },
   datasheets?: { a?: File | null; b?: File | null },
@@ -1403,6 +1404,22 @@ export async function compareParts(
     if (timer) clearTimeout(timer);
     if (options?.signal) options.signal.removeEventListener("abort", onAbort);
   }
+}
+
+export async function compareBomParts(
+  token: string,
+  payload: {
+    analysis_id: string;
+    part_a: string;
+    manufacturer_a?: string;
+    candidates: Array<{ mpn: string; manufacturer?: string; description?: string; category?: string }>;
+  },
+) {
+  return apiJson<Record<string, unknown>>("/bom/parts/compare", {
+    method: "POST",
+    token,
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function askDatasheet(
