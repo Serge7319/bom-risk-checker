@@ -40,7 +40,7 @@ function categoryOf(value: Part): string {
 }
 function isNonComponent(mpn: string, description: string, category: string): boolean {
   const identity = `${mpn} ${description} ${category}`;
-  return /(^|[-_/\s])(EV|EVAL|EVALUATION|KIT)([-_/\s]|$)/i.test(mpn)
+  return /(^|[-_/\s])(EV|EVB|EVK|EVAL|EVALUATION|KIT)([-_/\s]|$)/i.test(mpn)
     || /evaluation (board|kit|module)|development (board|kit|platform)|demo board|\bassembly\b|\bmodule\b/i.test(identity);
 }
 function currency(value: unknown): string {
