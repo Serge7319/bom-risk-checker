@@ -24,7 +24,7 @@ _WORKFLOW_CUES = re.compile(
 )
 _DETAIL_REQUEST_CUES = re.compile(
     r"\b(?:step[\s-]*by[\s-]*step|steps?\s+by\s+steps?|walk\s+me\s+through|more\s+detail|"
-    r"explain(?:ation)?|how\s+(?:does|do|can)\s+.+?\s+work|how\s+it\s+works|"
+    r"explain(?:ation)?|how\s+(?:does|do|can)\s+.+?\s+(?:work|calculate|estimate|use|show)|how\s+it\s+works|"
     r"what\s+(?:does|do)\s+.+?\s+(?:do|show|calculate|use))\b",
     re.IGNORECASE,
 )
@@ -251,7 +251,10 @@ def build_product_guide_answer(
             ),
         }
         answer, actions = guide[topic]
-        if topic == "cost" and _DETAIL_REQUEST_CUES.search(clean_question):
+        if topic == "cost" and (
+            _DETAIL_REQUEST_CUES.search(clean_question)
+            or _WORKFLOW_CUES.search(clean_question)
+        ):
             answer = (
                 "Cost Optimization estimates a BOM's priced cost and highlights possible savings from saved pricing. "
                 "Use it like this:\n\n"
