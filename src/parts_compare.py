@@ -2179,6 +2179,85 @@ def _datasheet_from_upload_payload(
     )
 
 
+def _public_compare_supplier_evidence(part: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose only exact-identity supplier fields needed by a qualification matrix."""
+    from src.normalizer import normalize_part_number
+
+    requested_mpn = str(part.get("manufacturer_part_number") or part.get("mpn") or "").strip()
+    verified = bool(part.get("supplier_data_verified"))
+    output: dict[str, Any] = {
+        "identity_status": str(part.get("identity_status") or ("verified" if verified else "unresolved")),
+        "supplier_data_verified": verified,
+    }
+    if not verified:
+        return output
+
+    def secure_url(value: Any) -> str:
+        url = str(value or "").strip()
+        return url if url.startswith("https://") else ""
+
+    for key in (
+        "manufacturer", "description", "lifecycle_status", "package",
+        "unit_price_currency", "currency", "unit_price", "stock_total",
+        "total_market_stock", "supplier_count", "lead_time_weeks",
+        "product_detail_url", "datasheet_url", "retrieved_at",
+    ):
+        if part.get(key) is not None:
+            output[key] = part.get(key)
+    for key in ("product_detail_url", "datasheet_url"):
+        if key in output:
+            output[key] = secure_url(output[key])
+
+    def clean_rows(value: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+        cleaned: list[dict[str, Any]] = []
+        for row in value if isinstance(value, list) else []:
+            if not isinstance(row, Mapping):
+                continue
+            row_mpn = str(row.get("mpn") or row.get("manufacturer_part_number") or requested_mpn).strip()
+            if normalize_part_number(row_mpn) != normalize_part_number(requested_mpn):
+                continue
+            item = {key: row.get(key) for key in keys if row.get(key) is not None}
+            if "product_url" in item:
+                item["product_url"] = secure_url(item["product_url"])
+            if "source_url" in item:
+                item["source_url"] = secure_url(item["source_url"])
+            cleaned.append(item)
+        return cleaned
+
+    output["supplier_offers"] = clean_rows(
+        part.get("supplier_offers"),
+        ("mpn", "distributor", "unit_price", "currency", "price_break_quantity",
+         "stock", "product_url", "retrieved_at", "lead_time_weeks"),
+    )
+    output["stock_evidence"] = clean_rows(
+        part.get("stock_evidence"),
+        ("source", "manufacturer", "mpn", "stock", "retrieved_at", "product_url"),
+    )
+    output["lead_time_evidence"] = clean_rows(
+        part.get("lead_time_evidence"),
+        ("source", "manufacturer", "mpn", "weeks", "retrieved_at", "product_url"),
+    )
+    output["lifecycle_evidence"] = clean_rows(
+        part.get("lifecycle_evidence"),
+        ("source", "status", "lifecycle_status", "retrieved_at", "product_url"),
+    )
+    raw_compliance = part.get("compliance_evidence")
+    compliance: dict[str, Any] = {}
+    if isinstance(raw_compliance, Mapping):
+        for kind, evidence in raw_compliance.items():
+            if not isinstance(evidence, Mapping):
+                continue
+            compliance[str(kind)] = {
+                key: evidence.get(key)
+                for key in ("reported_value", "source", "source_url", "evidence_class", "retrieved_at", "conflict", "partial")
+                if evidence.get(key) is not None
+            }
+            if "source_url" in compliance[str(kind)]:
+                compliance[str(kind)]["source_url"] = secure_url(compliance[str(kind)]["source_url"])
+    output["compliance_evidence"] = compliance
+    return output
+
+
 def run_compare_parts(
     part_a_mpn: str,
     part_b_mpn: str,
@@ -2408,6 +2487,10 @@ def run_compare_parts(
         "comparison": comparison,
         "error": error,
         "identity_blocked": identity_blocked,
+        "supplier_evidence": {
+            "part_a": _public_compare_supplier_evidence(data_a),
+            "part_b": _public_compare_supplier_evidence(data_b),
+        },
     }
 
 

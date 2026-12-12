@@ -347,6 +347,13 @@ function EngineeringDecisionsPageInner() {
                       </td>
                       <td>
                         <div>{cleanUserText(record.rationale)}</div>
+                        {record.verification_evidence ? (
+                          <div className="cv-small-note">
+                            Verification evidence: {record.verification_evidence.toLowerCase().startsWith("https://")
+                              ? <a href={record.verification_evidence} target="_blank" rel="noreferrer">Open evidence link</a>
+                              : cleanUserText(record.verification_evidence)}
+                          </div>
+                        ) : null}
                         {record.validation_checks?.length ? (
                           <div className="cv-small-note">
                             Checks completed: {record.validation_checks.map((item) => item.replaceAll("_", " ")).join(" · ")}
@@ -372,6 +379,7 @@ function EngineeringDecisionsPageInner() {
                           return (
                             <>
                               {finding ? <div className="cv-small-note">Compare finding: {finding}</div> : null}
+                              {snapshot.engineering_synthesis ? <div className="cv-small-note">Engineering synthesis: {String(snapshot.engineering_synthesis)}</div> : null}
                               <div className="cv-small-note">Snapshot evidence: {evidenceStatus}</div>
                               {sourceA || sourceB ? (
                                 <div className="cv-small-note">

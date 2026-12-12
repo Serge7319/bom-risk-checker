@@ -1905,6 +1905,147 @@ def monitoring_get(request: Request) -> JSONResponse:
         return _json({"detail": "Report not found"}, 404)
 
 
+async def bom_parts_compare_post(request: Request) -> JSONResponse:
+    """Run a signed, family-aware comparison for one original and up to three alternates."""
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    if not plan_limits.effective_plan(ctx).get("datasheet_comparison"):
+        return _json({
+            "code": "feature_unavailable",
+            "detail": "Component qualification comparison is not included in this account's entitlements.",
+        }, 402)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Comparison payload must be an object."}, 400)
+
+    part_a = str(body.get("part_a") or "").strip()
+    analysis_id = str(body.get("analysis_id") or "").strip()
+    manufacturer_a = str(body.get("manufacturer_a") or "").strip()
+    raw_candidates = body.get("candidates")
+    if not part_a or len(part_a) > 160 or not analysis_id:
+        return _json({"detail": "Select a saved BOM component before comparing alternates."}, 400)
+    if not isinstance(raw_candidates, list) or not 1 <= len(raw_candidates) <= 3:
+        return _json({"detail": "Select between one and three candidate MPNs."}, 400)
+
+    try:
+        report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
+    except WorkspaceAccessError:
+        report = None
+    if not report:
+        return _json({"detail": "Report not found"}, 404)
+    saved_part = next(
+        (
+            row for row in report.get("parts") or []
+            if isinstance(row, dict)
+            and str(row.get("MPN") or row.get("mpn") or "").strip().casefold() == part_a.casefold()
+        ),
+        None,
+    )
+    if not saved_part:
+        return _json({"detail": "The original component is not present in this saved BOM report."}, 400)
+
+    def normalized_category(value: object) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+    original_category = normalized_category(
+        saved_part.get("family_id") or saved_part.get("component_family_id")
+        or saved_part.get("category_id")
+    )
+    candidates: list[dict[str, str]] = []
+    excluded: list[dict[str, str]] = []
+    seen = {part_a.casefold()}
+    for raw in raw_candidates:
+        if not isinstance(raw, dict):
+            continue
+        mpn = str(raw.get("mpn") or "").strip()
+        manufacturer = str(raw.get("manufacturer") or "").strip()
+        description = str(raw.get("description") or "").strip()[:500]
+        category = str(raw.get("category") or "").strip()[:120]
+        if not mpn or len(mpn) > 160:
+            continue
+        key = mpn.casefold()
+        if key in seen:
+            excluded.append({"mpn": mpn, "reason": "Duplicate or original MPN."})
+            continue
+        seen.add(key)
+        board_or_kit = bool(re.search(
+            r"(?:^|[-_./\s])(?:EVKIT|EV(?:M|B|K)?|EVAL(?:UATION)?|KIT)(?=$|[-_./\s]|\d)",
+            mpn,
+            flags=re.IGNORECASE,
+        ))
+        non_component_description = bool(re.search(
+            r"evaluation(?:[-\s]+)(?:board|kit|module)|development(?:[-\s]+)(?:board|kit|platform)|demo board|\bassembly\b|\bmodule\b",
+            description,
+            flags=re.IGNORECASE,
+        ))
+        candidate_category = normalized_category(category)
+        if board_or_kit or non_component_description:
+            excluded.append({
+                "mpn": mpn,
+                "reason": "Evaluation kits, boards, assemblies, and modules are not component alternates.",
+            })
+            continue
+        if original_category and candidate_category and original_category != candidate_category:
+            excluded.append({
+                "mpn": mpn,
+                "reason": "Candidate metadata identifies a different component category.",
+            })
+            continue
+        candidates.append({
+            "mpn": mpn,
+            "manufacturer": manufacturer,
+            "description": description,
+            "category": category,
+        })
+    if not candidates:
+        return _json({
+            "ok": True,
+            "analysis_id": analysis_id,
+            "part_a": part_a,
+            "candidates": [],
+            "excluded_candidates": excluded,
+            "engineering_synthesis": "",
+            "synthesis_source": "",
+            "synthesis_notice": "",
+        })
+
+    try:
+        result = await run_in_threadpool(
+            migration_tools.bom_component_compare_payload,
+            workspace_id=ctx["workspace_id"],
+            analysis_id=analysis_id,
+            part_a=part_a,
+            manufacturer_a=manufacturer_a,
+            candidates=candidates,
+            user_context=ctx,
+        )
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found"}, 404)
+    if not isinstance(result, dict) or not result.get("ok"):
+        return _json(result if isinstance(result, dict) else {"detail": "Comparison could not be completed."}, 400)
+
+    signed_candidates = []
+    for item in result.get("candidates") or []:
+        if not isinstance(item, dict):
+            continue
+        comparison = item.get("comparison")
+        if isinstance(comparison, dict) and comparison.get("ok"):
+            item = dict(item)
+            item["comparison"] = attach_snapshot_token(
+                comparison,
+                workspace_id=str(ctx.get("workspace_id") or ""),
+                user_id=str(ctx.get("user_id") or "") or None,
+            )
+        signed_candidates.append(item)
+    result["candidates"] = signed_candidates
+    result["excluded_candidates"] = [*excluded, *(result.get("excluded_candidates") or [])]
+    return _json(result)
+
+
 async def compare_parts_post(request: Request) -> JSONResponse:
     ctx, denied = await _auth_context_async(request)
     if denied or not ctx:
@@ -1989,6 +2130,7 @@ _DECISION_VALIDATION_CHECKS = {
     "thermal_environmental_limits_verified",
     "lifecycle_and_supply_reviewed",
     "prototype_validation_completed",
+    "system_firmware_assembly_verified",
 }
 _DECISION_RISK_LEVELS = {"unknown", "low", "medium", "high"}
 
@@ -2343,7 +2485,7 @@ async def decision_records_post(request: Request) -> JSONResponse:
                 "decision", "reviewer", "rationale",
                 "validation_checks", "follow_up_action", "follow_up_owner",
                 "follow_up_due_date", "residual_risk", "comparison_snapshot",
-                "decision_candidate_scope",
+                "decision_candidate_scope", "verification_evidence", "qualification_workflow",
             )}
             raw_checks = body.get("validation_checks")
             body["validation_checks"] = json.loads(raw_checks) if raw_checks else []
@@ -2399,6 +2541,7 @@ async def decision_records_post(request: Request) -> JSONResponse:
     decision = str(body.get("decision") or "").strip()
     reviewer = str(body.get("reviewer") or "").strip()
     rationale = str(body.get("rationale") or "").strip()
+    verification_evidence = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(body.get("verification_evidence") or "")).strip()
     validation_checks = body.get("validation_checks") or []
     if not isinstance(validation_checks, list) or any(
         not isinstance(item, str) or item not in _DECISION_VALIDATION_CHECKS
@@ -2431,6 +2574,8 @@ async def decision_records_post(request: Request) -> JSONResponse:
         return _json({"detail": "Enter a reviewer name (up to 120 characters)."}, 400)
     if not rationale or len(rationale) > 3000:
         return _json({"detail": "Enter a rationale (up to 3,000 characters)."}, 400)
+    if len(verification_evidence) > 2000:
+        return _json({"detail": "Verification evidence must be 2,000 characters or fewer."}, 400)
     if residual_risk not in _DECISION_RISK_LEVELS:
         return _json({"detail": "Choose a valid residual-risk level."}, 400)
     if len(follow_up_action) > 1000 or len(follow_up_owner) > 120:
@@ -2451,12 +2596,19 @@ async def decision_records_post(request: Request) -> JSONResponse:
         "package_pinout_verified",
         "electrical_limits_verified",
     }
+    qualification_workflow = str(body.get("qualification_workflow") or "").strip()
+    if qualification_workflow not in {"", "component-qualification-v1"}:
+        return _json({"detail": "Unsupported engineering qualification workflow."}, 400)
+    if decision == "approve_alternate" and qualification_workflow == "component-qualification-v1":
+        required_approval_checks.add("system_firmware_assembly_verified")
+        if not verification_evidence:
+            return _json({"detail": "Add a verification evidence reference before approving an alternate."}, 400)
     if decision == "approve_alternate" and not required_approval_checks.issubset(set(validation_checks)):
         return _json(
             {
                 "detail": (
                     "Before approving an alternate, record that its manufacturer datasheet, "
-                    "package/pinout, and electrical limits were reviewed."
+                    "electrical limits, package/pinout, and system/firmware/assembly compatibility were reviewed."
                 )
             },
             400,
@@ -2520,7 +2672,13 @@ async def decision_records_post(request: Request) -> JSONResponse:
                     "decision_label": _DECISION_LABELS[decision],
                     "reviewer": reviewer,
                     "rationale": rationale,
-                    "validation_checks": validation_checks,
+                        "validation_checks": validation_checks,
+                    "verification_evidence": verification_evidence,
+                    "engineering_verification": {
+                        "checks": validation_checks,
+                        "evidence": verification_evidence,
+                        "recorded_at": datetime.now(timezone.utc).isoformat(),
+                    },
                     "follow_up_action": follow_up_action,
                     "follow_up_owner": follow_up_owner,
                     "follow_up_due_date": follow_up_due_date or None,
@@ -2655,6 +2813,9 @@ async def decision_records_post(request: Request) -> JSONResponse:
                 "source_b",
                 "evidence_sources",
                 "datasheet_identity",
+                "supplier_evidence",
+                "engineering_synthesis",
+                "synthesis_source",
                 "package_dimension_evidence",
                 "review_warnings",
                 "gap",
@@ -2692,6 +2853,12 @@ async def decision_records_post(request: Request) -> JSONResponse:
                 "reviewer": reviewer,
                 "rationale": rationale,
                 "validation_checks": validation_checks,
+                "verification_evidence": verification_evidence,
+                "engineering_verification": {
+                    "checks": validation_checks,
+                    "evidence": verification_evidence,
+                    "recorded_at": datetime.now(timezone.utc).isoformat(),
+                },
                 "follow_up_action": follow_up_action,
                 "follow_up_owner": follow_up_owner,
                 "follow_up_due_date": follow_up_due_date or None,
@@ -2699,8 +2866,8 @@ async def decision_records_post(request: Request) -> JSONResponse:
                 "verified_primary_evidence": verified_primary,
                 "qualification_status": "not-qualified-by-cadivor",
                 "qualification_note": (
-                    "This record captures your decision and did not automatically qualify "
-                    "a drop-in replacement or update the BOM."
+                    "This record captures your decision, engineer-submitted verification, and the signed comparison. "
+                    "The source revision remains unchanged; create a new BOM revision to apply the selected alternate."
                 ),
                 "comparison_snapshot": snapshot,
                 "created_by": ctx.get("user_id"),
@@ -7024,6 +7191,8 @@ app = Starlette(
         Route("/workspace/priority-queue", workspace_priority_queue, methods=["GET"]),
         Route("/tools/monitoring", monitoring_get, methods=["GET"]),
         Route("/tools/compare-parts", compare_parts_post, methods=["POST"]),
+        Route("/bom/parts/compare", bom_parts_compare_post, methods=["POST"]),
+        Route("/api/bom/parts/compare", bom_parts_compare_post, methods=["POST"]),
         Route("/decision-records", decision_records_get, methods=["GET"]),
         Route("/decision-records/export/{template}", decision_records_export_get, methods=["GET"]),
         Route("/decision-records", decision_records_post, methods=["POST"]),
