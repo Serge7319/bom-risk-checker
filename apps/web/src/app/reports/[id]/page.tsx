@@ -604,6 +604,7 @@ function ReportPageInner() {
         ...row,
         mpn: request.candidateMpn,
         manufacturer: request.candidateManufacturer || "",
+        description: request.candidateDescription || row.description,
       });
       const header = ["MPN", "Manufacturer", "Description", "Parent MPN", "Line Type", "Quantity"];
       const lines = [
