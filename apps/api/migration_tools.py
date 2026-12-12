@@ -1596,7 +1596,7 @@ def ask_cadivor_payload(
 
     selected_mode = str(mode or "bom").strip().lower()
     use_product_guide = selected_mode == "guide" or (
-        selected_mode == "auto" and is_navigation_question(clean_q)
+        selected_mode == "auto" and is_navigation_question(clean_q, history)
     )
     if use_product_guide:
         report = (
