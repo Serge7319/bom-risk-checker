@@ -1149,6 +1149,17 @@ class IntakeResult:
             normalize_part_number(str(r.normalized.get("mpn") or "")) or str(r.normalized.get("mpn") or "").casefold()
             for r in counted
         }
+        total_quantity_value = 0.0
+        for row in counted:
+            try:
+                total_quantity_value += float(row.normalized.get("quantity") or 0)
+            except (TypeError, ValueError):
+                continue
+        total_quantity: int | float = (
+            int(total_quantity_value)
+            if total_quantity_value.is_integer()
+            else round(total_quantity_value, 4)
+        )
         errors = self._issue_lines("error")
         if self.error_rows and not self.exclude_invalid_rows and not self.file_errors:
             errors.append(
@@ -1183,6 +1194,7 @@ class IntakeResult:
             "blank_rows_skipped": self.blank_rows_skipped,
             "unique_part_count": len(unique_keys),
             "parsed_row_count": len(groups),
+            "total_quantity": total_quantity,
             "rows": [r.as_dict() for r in shown],
             "rows_total": len(self.rows),
             "rows_shown": len(shown),
