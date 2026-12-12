@@ -1223,3 +1223,36 @@
     animation: none;
   }
 }
+
+
+/* Keep the Ask Cadivor page controls compact beside the conversation. */
+.page :global(.cv-button) {
+  min-height: 34px;
+  padding: 7px 11px;
+  font-size: 11px;
+}
+
+.page :global(.cv-button.small) {
+  min-height: 28px;
+  padding: 5px 8px;
+  font-size: 9px;
+}
+
+.modeSwitch button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 10px;
+}
+
+.actionLink {
+  min-height: 28px;
+  padding: 0 8px;
+  gap: 6px;
+  font-size: 9px;
+}
+
+.suggestion {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 9px;
+}

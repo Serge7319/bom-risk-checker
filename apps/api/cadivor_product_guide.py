@@ -261,10 +261,14 @@ def build_product_guide_answer(
     topic_from_history = topic == "overview" and history_topic != "overview"
     if topic_from_history:
         topic = history_topic
+    direct_navigation_requested = bool(_DIRECT_NAVIGATION_CUES.search(clean_question))
     detail_requested = bool(
         _DETAIL_REQUEST_CUES.search(clean_question)
         or _WORKFLOW_CUES.search(clean_question)
         or (topic_from_history and _FOLLOW_UP_CUES.search(clean_question))
+        # A named workflow question should explain the workflow by default. Keep
+        # direct "where do I go" questions concise and link-first.
+        or (topic in _WORKFLOW_GUIDANCE and not direct_navigation_requested)
     )
     if topic == "overview" and detail_requested:
         topic = "clarify"
