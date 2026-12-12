@@ -1557,8 +1557,9 @@ export async function findReplacement(
 export async function askCadivor(
   token: string,
   body: {
-    analysis_id: string;
+    analysis_id?: string;
     question: string;
+    mode?: "bom" | "auto" | "guide";
     history?: Array<{ role: string; content: string }>;
   },
 ) {
