@@ -10,6 +10,7 @@ import {
 } from "@/lib/api";
 import { getReportRiskCounts } from "@/components/ReportOverview";
 import { cleanUserText, evidenceSourceLabel } from "@/lib/display";
+import { ComponentQualificationWorkflow } from "@/components/ComponentQualificationWorkflow";
 
 type Part = Record<string, unknown>;
 type DrawerKey = "summary" | "evidence" | "risk" | "lifecycle" | "sourcing" | "compliance" | "decisions" | "monitoring" | "revisions";
@@ -199,7 +200,7 @@ export function ReportBentoDashboard(props: Props) {
   const [monitoringData, setMonitoringData] = useState<Record<string, unknown> | null>(null);
   const [monitoringLoading, setMonitoringLoading] = useState(false);
   const [monitoringError, setMonitoringError] = useState("");
-  const [decisionKind, setDecisionKind] = useState("approve_alternate");
+  const [decisionKind, setDecisionKind] = useState("accept_residual_risk");
   const [selectedAlternate, setSelectedAlternate] = useState("");
   const [rationale, setRationale] = useState("");
   const [validationChecks, setValidationChecks] = useState<string[]>([]);
@@ -354,7 +355,7 @@ export function ReportBentoDashboard(props: Props) {
     const alternates = list(activePart["Alternate Candidates"] || activePart.alternate_candidates);
     const firstAlt = alternates.find((candidate) => partMpn(candidate) && partMpn(candidate).toLowerCase() !== mpn.toLowerCase());
     const altMpn = firstAlt ? partMpn(firstAlt) : "";
-    setDecisionKind("approve_alternate");
+    setDecisionKind("accept_residual_risk");
     setSelectedAlternate(altMpn);
     setValidationChecks([]);
     setResidualRisk("medium");
@@ -546,28 +547,26 @@ export function ReportBentoDashboard(props: Props) {
                 <p className="cv-bento-disclaimer">Evidence shown is from this saved analysis snapshot. It may be stale; confirm supplier pages before purchase or release.</p>
               </section>
               <section className="cv-bento-risk-right">
-                <form onSubmit={saveEngineeringDecision}>
-                  <h3>Resolution & decision record</h3>
-                  <div className="cv-bento-alternates">
-                    <h4>Candidate alternates</h4>
-                    {list(activePart["Alternate Candidates"] || activePart.alternate_candidates).filter((candidate) => partMpn(candidate) && partMpn(candidate).toLowerCase() !== partMpn(activePart).toLowerCase()).length ? list(activePart["Alternate Candidates"] || activePart.alternate_candidates).filter((candidate) => partMpn(candidate) && partMpn(candidate).toLowerCase() !== partMpn(activePart).toLowerCase()).map((candidate, index) => {
-                      const alt = partMpn(candidate);
-                      const active = selectedAlternate.toLowerCase() === alt.toLowerCase();
-                      const originalPrice = numberValue(fieldValue(activePart, "Unit Price", "unit_price"));
-                      const alternatePrice = numberValue(fieldValue(candidate, "Unit Price", "unit_price"));
-                      const priceDelta = originalPrice !== null && alternatePrice !== null ? alternatePrice - originalPrice : null;
-                      return <label className={`cv-bento-alt-row ${active ? "selected" : ""}`} key={`${alt}-${index}`}><input type="radio" name="approved-alternate" value={alt} checked={active} onChange={() => { setSelectedAlternate(alt); setRationale(`Reviewing ${alt} as a possible alternate for ${partMpn(activePart)}. Confirm manufacturer identity, package, electrical limits, lifecycle, and current supplier evidence before using it in a new BOM revision.`); }} /><span><strong>{alt}</strong><small>{cleanUserText(candidate.Manufacturer || candidate.manufacturer || "Manufacturer not confirmed")} · {cleanUserText(candidate.compatibility || candidate.match_type || candidate.substitute_type || candidate.relationship || candidate.evidence_type || "Candidate lead · verify fit")}</small><small>Lifecycle {cleanUserText(candidate.Lifecycle || candidate.lifecycle || "Unknown")} · stock {fmtNumber(candidate.Stock ?? candidate.stock)} · {priceDelta === null ? "Price delta not reported" : `price delta ${priceDelta < 0 ? "−" : "+"}$${Math.abs(priceDelta).toFixed(2)}/unit`}</small></span><em>Candidate only</em></label>;
-                    }) : <p className="cv-bento-empty">No alternate candidate was returned for this component.</p>}
-                  </div>
-                  <label className="cv-field"><span>Decision type</span><select value={decisionKind} onChange={(event) => { setDecisionKind(event.target.value); if (event.target.value !== "approve_alternate") setRationale(`Decision for ${partMpn(activePart)}: document the evidence reviewed, residual risk, and follow-up required. The saved analysis remains unchanged.`); }}><option value="approve_alternate">Approve alternate (record only)</option><option value="accept_residual_risk">Accept risk / last-time buy</option><option value="hold_for_review">Hold release for redesign / review</option><option value="retain_current_part">Override / retain current part</option></select></label>
+                <h3>Resolution & decision record</h3>
+                <ComponentQualificationWorkflow
+                  part={activePart}
+                  analysisId={reportId}
+                  accessToken={accessToken}
+                  reviewer={reviewer}
+                  onDecisionRecorded={onDecisionRecorded}
+                  onOpenRevision={(decisionId) => { closeAll(); onOpenRevision(decisionId); }}
+                />
+                <details className="cv-qualification-other-disposition"><summary>Record a non-alternate disposition</summary>\n                <form onSubmit={saveEngineeringDecision}>
+                  
+                  <label className="cv-field"><span>Decision type</span><select value={decisionKind} onChange={(event) => { setDecisionKind(event.target.value); if (event.target.value !== "approve_alternate") setRationale(`Decision for ${partMpn(activePart)}: document the evidence reviewed, residual risk, and follow-up required. The saved analysis remains unchanged.`); }}><option value="accept_residual_risk">Accept risk / last-time buy</option><option value="hold_for_review">Hold release for redesign / review</option><option value="retain_current_part">Override / retain current part</option></select></label>
                   {decisionKind === "approve_alternate" ? <div className="cv-bento-checks"><strong>Required qualification checks</strong>{VALIDATION_CHECKS.slice(0, 3).map(([value, label]) => <label key={value}><input type="checkbox" checked={validationChecks.includes(value)} onChange={(event) => setValidationChecks((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))} />{label}</label>)}</div> : null}
                   {decisionKind === "accept_residual_risk" ? <label className="cv-field"><span>Residual risk accepted</span><select value={residualRisk} onChange={(event) => setResidualRisk(event.target.value)}><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label> : null}
                   <label className="cv-field"><span>Rationale</span><textarea value={rationale} maxLength={3000} required onChange={(event) => setRationale(event.target.value)} /></label>
                   {decisionError ? <div className="cv-error" role="alert">{decisionError}</div> : null}
                   {decisionSuccess ? <div className="cv-evidence-context" role="status">{decisionSuccess}<br /><button type="button" className="cv-link-button" onClick={() => { closeAll(); onOpenRevision(savedDecision?.id); }}>Create a new revision from this decision</button></div> : null}
-                  <div className="cv-bento-decision-note">Saving creates a timestamped EDR. It does not qualify an alternate, change the BOM, or recalculate this report’s score. Use a new revision to apply and re-analyze a selected alternate.</div>
-                  <div className="cv-bento-form-actions"><button type="button" className="cv-button secondary" onClick={closeAll} disabled={decisionBusy}>Close</button><button type="submit" className="cv-button primary" disabled={decisionBusy || !rationale.trim()}>{decisionBusy ? "Saving decision…" : "Save decision & continue"}</button></div>
-                </form>
+                  <div className="cv-bento-decision-note">This form records a risk disposition only. Use the qualification workflow above to compare and document an alternate.</div>
+                  <div className="cv-bento-form-actions"><button type="button" className="cv-button secondary" onClick={closeAll} disabled={decisionBusy}>Close</button><button type="submit" className="cv-button primary" disabled={decisionBusy || !rationale.trim()}>{decisionBusy ? "Saving disposition…" : "Save disposition"}</button></div>
+                </form>\n                </details>
               </section>
             </div>
           </section>
