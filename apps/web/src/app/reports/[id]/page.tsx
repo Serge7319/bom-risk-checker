@@ -87,11 +87,27 @@ const initialReportConfig: GuidedReportConfig = {
   columns: [...DEFAULT_REPORT_COLUMNS.engineering],
 };
 
+const REPORT_TITLE_SUGGESTIONS = [
+  "PDU Rev A — Hardware Release Readiness Audit",
+  "SPY-8 — PDU Supply Chain & Obsolescence Review",
+  "PDU Rev A BOM Risk Snapshot (2026-12-12)",
+] as const;
+
 function defaultReportTitle(report: Report, template: GuidedReportTemplate): string {
   const project = String(report.project_name || "").trim() || "Engineering workspace";
   const bom = String(report.bom_name || report.filename || "").trim() || "Saved BOM";
   const templateTitle = REPORT_TEMPLATES.find((item) => item.id === template)?.title || template;
-  return `${project} — ${bom} (${templateTitle})`;
+  const titleKey = (value: string) => value
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  const projectKey = titleKey(project);
+  const bomKey = titleKey(bom);
+  const projectAlreadyIncludesBom = projectKey === bomKey || projectKey.endsWith(` ${bomKey}`);
+  const subject = projectAlreadyIncludesBom ? project : `${project} — ${bom}`;
+  return `${subject} (${templateTitle})`;
 }
 
 function editableRows(parts: Array<Record<string, unknown>>): EditableBomRow[] {
@@ -849,19 +865,6 @@ function ReportPageInner() {
                   <button type="button" className="cv-report-close" aria-label="Close report builder" onClick={() => setReportBuilderOpen(false)} disabled={exporting !== null}>×</button>
                 </div>
 
-                <label className="cv-report-title-field" htmlFor="guided-report-title">
-                  <span>Report title</span>
-                  <input
-                    id="guided-report-title"
-                    className="cv-input"
-                    type="text"
-                    maxLength={180}
-                    value={reportTitle}
-                    onChange={(event) => { setReportTitle(event.target.value); setReportTitleEdited(true); }}
-                    placeholder={defaultReportTitle(report, reportBuilderConfig.template)}
-                  />
-                </label>
-
                 <div className="cv-report-builder-progress" aria-label={`Step ${reportBuilderStep} of 4`}>
                   {["Stakeholder", "BOM scope", "Filters", "Output"].map((step, index) => (
                     <button key={step} type="button" className={index + 1 === reportBuilderStep ? "active" : index + 1 < reportBuilderStep ? "complete" : ""} onClick={() => setReportBuilderStep(index + 1)}>
@@ -974,6 +977,31 @@ function ReportPageInner() {
                       <div className="cv-report-builder-step">
                         <h3>Choose output and generate</h3>
                         <p className="cv-small-note">{REPORT_TEMPLATES.find((item) => item.id === reportBuilderConfig.template)?.title} · {reportBuilderConfig.scope === "compare" ? "two revisions" : reportBuilderConfig.scope === "rollup" ? "assembly roll-up" : "one revision"}</p>
+                        <label className="cv-report-title-field" htmlFor="guided-report-title">
+                          <span>Report title</span>
+                          <input
+                            id="guided-report-title"
+                            className="cv-input"
+                            type="text"
+                            maxLength={180}
+                            value={reportTitle}
+                            onChange={(event) => { setReportTitle(event.target.value); setReportTitleEdited(true); }}
+                            placeholder={defaultReportTitle(report, reportBuilderConfig.template)}
+                          />
+                        </label>
+                        <div className="cv-report-title-suggestions" aria-label="Suggested report titles">
+                          <span>Suggestions</span>
+                          {REPORT_TITLE_SUGGESTIONS.map((suggestion) => (
+                            <button
+                              key={suggestion}
+                              type="button"
+                              className={reportTitle === suggestion ? "selected" : ""}
+                              onClick={() => { setReportTitle(suggestion); setReportTitleEdited(true); }}
+                            >
+                              {suggestion}
+                            </button>
+                          ))}
+                        </div>
                         <div className="cv-report-format-grid">
                           {REPORT_TEMPLATES.find((item) => item.id === reportBuilderConfig.template)?.formats.filter((format) => reportBuilderConfig.scope === "single" || format !== "csv").map((format) => (
                             <button key={format} type="button" className={`cv-report-format-card ${reportBuilderConfig.format === format ? "selected" : ""}`} aria-pressed={reportBuilderConfig.format === format} onClick={() => setReportBuilderConfig((current) => ({ ...current, format }))}>
