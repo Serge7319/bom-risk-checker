@@ -379,6 +379,7 @@ function EngineeringDecisionsPageInner() {
                           return (
                             <>
                               {finding ? <div className="cv-small-note">Compare finding: {finding}</div> : null}
+                              {snapshot.engineering_synthesis ? <div className="cv-small-note">Engineering synthesis: {String(snapshot.engineering_synthesis)}</div> : null}
                               <div className="cv-small-note">Snapshot evidence: {evidenceStatus}</div>
                               {sourceA || sourceB ? (
                                 <div className="cv-small-note">
