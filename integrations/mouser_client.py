@@ -162,7 +162,12 @@ def _mouser_search_parts(
         response = requests.post(url, json=payload, timeout=15)
         response.raise_for_status()
         data = response.json()
-    except Exception:
+    except Exception as exc:
+        # The shared supplier lookup layer owns 429/503 backoff. Preserve those
+        # HTTP failures so it can retry instead of treating them as empty search.
+        response = getattr(exc, "response", None)
+        if int(getattr(response, "status_code", 0) or 0) in {429, 503}:
+            raise
         # A rejected part-number mode should not prevent the keyword lookup.
         return [], True
 

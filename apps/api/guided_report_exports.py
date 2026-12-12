@@ -114,6 +114,26 @@ TEMPLATE_FORMATS = {
     "compliance": ("pdf", "csv"),
     "full": ("csv", "xlsx"),
 }
+TEMPLATE_TITLE_LABELS = {
+    "executive": "Executive / Management Summary",
+    "engineering": "Engineering View",
+    "procurement": "Procurement / Sourcing View",
+    "compliance": "Compliance Audit",
+    "full": "Full Raw Data",
+}
+
+
+def _sanitize_report_title(value: Any) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value or ""))
+    return " ".join(text.split())[:180].strip()
+
+
+def _default_report_title(report: dict[str, Any], template: str) -> str:
+    metadata = _metadata(report)
+    label = TEMPLATE_TITLE_LABELS.get(template, template.title())
+    project = str(metadata.get("Project") or "").strip() or "Engineering workspace"
+    bom = str(metadata.get("BOM") or "").strip() or "Saved BOM"
+    return _sanitize_report_title(f"{project} — {bom} ({label})")
 
 
 def normalize_guided_report_options(raw: Any) -> dict[str, Any]:
@@ -381,10 +401,26 @@ def _has_package_evidence(value: Any) -> bool:
     }
 
 
+def _normalized_component_family(record: dict[str, Any], category: Any = "") -> str:
+    """Normalize common distributor taxonomy labels before family comparison."""
+    from src.component_family_profiles import infer_family_id
+
+    category_text = " ".join((
+        str(category or ""),
+        str(record.get("primary_category") or record.get("Primary Category") or ""),
+        str(record.get("Category") or record.get("category") or ""),
+    )).casefold()
+    if re.search(r"\bmlcc\b|multilayer\s+ceramic|ceramic\s+capacitors?", category_text):
+        return "Capacitor"
+    if re.search(r"\b(?:chip|smd|surface[- ]mount|thick[- ]film|thin[- ]film)\s+resistors?\b|\bresistors?\b", category_text):
+        return "Resistor"
+    normalized_record = {**record, "Category": category_text}
+    return infer_family_id(normalized_record)
+
+
 def _recorded_alternate_leads(report: dict[str, Any], row: dict[str, Any]) -> tuple[list[str], int, bool]:
     """Return only recorded leads with matching component family and package evidence."""
     from src.alternate_candidate_evidence import normalize_candidate_evidence
-    from src.component_family_profiles import infer_family_id
 
     source_mpn = str(row.get("MPN") or "").strip()
     raw_by_mpn = {
@@ -398,12 +434,12 @@ def _recorded_alternate_leads(report: dict[str, Any], row: dict[str, Any]) -> tu
     if not candidates:
         return [], 0, False
 
-    source_profile = infer_family_id({
+    source_category = _field_value(source, "Category", "category", "primary_category", "Primary Category")
+    source_profile = _normalized_component_family({
         **source,
         "MPN": source_mpn,
         "Description": row.get("Description") or _field_value(source, "Description", "description"),
-        "Category": _field_value(source, "Category", "category", "primary_category"),
-    })
+    }, source_category)
     source_package = _field_value(
         source, "package", "Package", "Package / Case", "package_case", "case_package", "footprint", "Footprint"
     )
@@ -427,12 +463,12 @@ def _recorded_alternate_leads(report: dict[str, Any], row: dict[str, Any]) -> tu
     compatible: list[dict[str, Any]] = []
     for candidate in candidates:
         mpn = str(candidate.get("mpn") or "").strip()
-        candidate_profile = infer_family_id({
+        candidate_category = candidate.get("primary_category") or ""
+        candidate_profile = _normalized_component_family({
             **candidate,
             "MPN": mpn,
             "Description": candidate.get("description") or "",
-            "Category": candidate.get("primary_category") or "",
-        })
+        }, candidate_category)
         candidate_package = str(candidate.get("package") or "").strip()
         text = " ".join((mpn, str(candidate.get("description") or ""), str(candidate.get("primary_category") or "")))
         if (
@@ -738,7 +774,7 @@ def build_guided_xlsx(report: dict[str, Any], options: dict[str, Any], compariso
     costs = _estimated_cost(leaf_rows)
     workbook = Workbook()
     workbook.remove(workbook.active)
-    workbook.properties.title = f"Cadivor {options['template'].title()} BOM Report"
+    workbook.properties.title = str(options.get("report_title") or _default_report_title(report, options["template"]))
     workbook.properties.creator = "Cadivor"
 
     summary = workbook.create_sheet("Executive_Summary")
@@ -842,7 +878,8 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, LongTable
 
     buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=landscape(letter), leftMargin=30, rightMargin=30, topMargin=32, bottomMargin=34, title=f"Cadivor {options['template'].title()} BOM Report", author="Cadivor")
+    report_title = str(options.get("report_title") or _default_report_title(report, options["template"]))
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(letter), leftMargin=30, rightMargin=30, topMargin=32, bottomMargin=34, title=report_title, author="Cadivor")
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="CadivorTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=20, leading=24, alignment=TA_LEFT, textColor=colors.HexColor("#10243E"), spaceAfter=6))
     styles.add(ParagraphStyle(name="CadivorSub", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=12, leading=15, textColor=colors.HexColor("#17324D"), spaceBefore=12, spaceAfter=6))
@@ -908,7 +945,7 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
         scorecard_style.append(("BACKGROUND", (index, 0), (index, 0), colors.HexColor(fill)))
     scorecard.setStyle(TableStyle(scorecard_style))
     story: list[Any] = [
-        Paragraph("Cadivor BOM Report", styles["CadivorTitle"]),
+        Paragraph(escape(report_title), styles["CadivorTitle"]),
         Paragraph(f"<b>Project:</b> {escape(str(metadata.get('Project', '')))} &nbsp;&nbsp; <b>BOM:</b> {escape(str(metadata.get('BOM', '')))} &nbsp;&nbsp; <b>Revision:</b> {escape(str(metadata.get('Revision', '')))}", styles["CadivorBody"]),
         Paragraph(f"<b>Template:</b> {options['template'].title()} &nbsp;&nbsp; <b>Scope:</b> {options['scope'].title()} &nbsp;&nbsp; <b>Generated:</b> {generated_at}", styles["CadivorBody"]),
         Paragraph(f"<b>Included filters:</b> {escape(_filter_summary(options['filters']))}", styles["CadivorBody"]),
@@ -1077,6 +1114,8 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
 
 def build_guided_report(report: dict[str, Any], raw_options: Any, *, comparison: dict[str, Any] | None = None) -> tuple[bytes, str, str, dict[str, Any]]:
     options = normalize_guided_report_options(raw_options)
+    raw_title = raw_options.get("report_title") if isinstance(raw_options, dict) else ""
+    options["report_title"] = _sanitize_report_title(raw_title) or _default_report_title(report, options["template"])
     if options["scope"] == "compare" and comparison is None:
         raise ValueError("Select a second revision to compare.")
     if options["scope"] != "compare" and comparison is not None:
@@ -1099,4 +1138,9 @@ def build_guided_report(report: dict[str, Any], raw_options: Any, *, comparison:
 
 
 def guided_report_filename(report: dict[str, Any], options: dict[str, Any], extension: str) -> str:
-    return f"{safe_download_stem(report)}-{options['template']}.{extension}"
+    title = str(options.get("report_title") or _default_report_title(report, options["template"]))
+    filename_stem = re.sub(r"[^A-Za-z0-9._-]+", "-", title)
+    filename_stem = re.sub(r"[-_.]{2,}", "-", filename_stem).strip("-_.")[:120]
+    if not filename_stem:
+        filename_stem = f"{safe_download_stem(report)}-{options['template']}"
+    return f"{filename_stem}.{extension}"

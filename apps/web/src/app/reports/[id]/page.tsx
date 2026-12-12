@@ -87,6 +87,13 @@ const initialReportConfig: GuidedReportConfig = {
   columns: [...DEFAULT_REPORT_COLUMNS.engineering],
 };
 
+function defaultReportTitle(report: Report, template: GuidedReportTemplate): string {
+  const project = String(report.project_name || "").trim() || "Engineering workspace";
+  const bom = String(report.bom_name || report.filename || "").trim() || "Saved BOM";
+  const templateTitle = REPORT_TEMPLATES.find((item) => item.id === template)?.title || template;
+  return `${project} — ${bom} (${templateTitle})`;
+}
+
 function editableRows(parts: Array<Record<string, unknown>>): EditableBomRow[] {
   return parts.map((part) => ({
     mpn: cleanKiCadFieldText(part.MPN || part.mpn || ""),
@@ -144,6 +151,8 @@ function ReportPageInner() {
   const [reportBuilderOpen, setReportBuilderOpen] = useState(false);
   const [reportBuilderStep, setReportBuilderStep] = useState(1);
   const [reportBuilderConfig, setReportBuilderConfig] = useState<GuidedReportConfig>(initialReportConfig);
+  const [reportTitle, setReportTitle] = useState("");
+  const [reportTitleEdited, setReportTitleEdited] = useState(false);
   const [reportBuilderError, setReportBuilderError] = useState("");
   const [reportBuilderLoading, setReportBuilderLoading] = useState(false);
   const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
@@ -227,6 +236,8 @@ function ReportPageInner() {
     const analysisId = String(report.analysis_id || report.id);
     setReportBuilderOpen(true);
     setReportBuilderStep(1);
+    setReportTitle(defaultReportTitle(report, reportBuilderConfig.template));
+    setReportTitleEdited(false);
     setReportBuilderLoading(true);
     setReportBuilderError("");
     setSourceReportId(analysisId);
@@ -263,6 +274,7 @@ function ReportPageInner() {
       format: selected.formats.find((format) => current.scope === "single" || format !== "csv") || selected.formats[0],
       columns: [...DEFAULT_REPORT_COLUMNS[template]],
     }));
+    if (report && !reportTitleEdited) setReportTitle(defaultReportTitle(report, template));
   }
 
   function updateReportScope(scope: GuidedReportScope) {
@@ -285,6 +297,7 @@ function ReportPageInner() {
         session.access_token,
         {
           ...config,
+          report_title: (reportTitleEdited ? reportTitle.trim() : defaultReportTitle(report, config.template)) || defaultReportTitle(report, config.template),
           source_analysis_id: sourceReportId || String(report.analysis_id || report.id),
           comparison_analysis_id: config.scope === "compare" ? comparisonReportId : undefined,
         },
@@ -836,6 +849,19 @@ function ReportPageInner() {
                   <button type="button" className="cv-report-close" aria-label="Close report builder" onClick={() => setReportBuilderOpen(false)} disabled={exporting !== null}>×</button>
                 </div>
 
+                <label className="cv-report-title-field" htmlFor="guided-report-title">
+                  <span>Report title</span>
+                  <input
+                    id="guided-report-title"
+                    className="cv-input"
+                    type="text"
+                    maxLength={180}
+                    value={reportTitle}
+                    onChange={(event) => { setReportTitle(event.target.value); setReportTitleEdited(true); }}
+                    placeholder={defaultReportTitle(report, reportBuilderConfig.template)}
+                  />
+                </label>
+
                 <div className="cv-report-builder-progress" aria-label={`Step ${reportBuilderStep} of 4`}>
                   {["Stakeholder", "BOM scope", "Filters", "Output"].map((step, index) => (
                     <button key={step} type="button" className={index + 1 === reportBuilderStep ? "active" : index + 1 < reportBuilderStep ? "complete" : ""} onClick={() => setReportBuilderStep(index + 1)}>
@@ -868,7 +894,7 @@ function ReportPageInner() {
                               <div className="cv-report-preset-row" key={preset.id}>
                                 <div><strong>{preset.name}</strong><small>{preset.config.template} · {preset.config.format.toUpperCase()}</small></div>
                                 <div>
-                                  <button type="button" className="cv-button secondary compact" onClick={() => { setReportBuilderConfig(preset.config); setReportBuilderStep(1); }}>Load</button>
+                                  <button type="button" className="cv-button secondary compact" onClick={() => { setReportBuilderConfig(preset.config); if (!reportTitleEdited) setReportTitle(defaultReportTitle(report, preset.config.template)); setReportBuilderStep(1); }}>Load</button>
                                   <button type="button" className="cv-button primary compact" disabled={Boolean(exporting) || reportPresetBusy} onClick={() => void onUseReportPreset(preset)}>{exporting === preset.config.format ? "Generating…" : "Use preset"}</button>
                                   <button type="button" className="cv-link-button" disabled={reportPresetBusy} onClick={() => void onDeleteReportPreset(preset.id)}>Delete</button>
                                 </div>

@@ -94,7 +94,10 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
             "evidence_type": str(_first(candidate, "Evidence Type", "evidence_type") or "").strip(),
             "discovery_scope": str(_first(candidate, "Discovery Scope", "discovery_scope") or "").strip(),
             "substitute_type": str(_first(candidate, "Substitute Type", "substitute_type") or "").strip(),
-            "primary_category": str(_first(candidate, "Primary Category", "primary_category") or "").strip(),
+            "primary_category": str(_first(
+                candidate,
+                "Primary Category", "primary_category", "Category", "category", "product_category",
+            ) or "").strip(),
             "package": str(_first(
                 candidate,
                 "package", "Package", "Package / Case", "package_case",

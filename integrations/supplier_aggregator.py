@@ -1,5 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import re
+import threading
+import time
 
 from src.runtime_cache import cache_data
 
@@ -50,6 +54,75 @@ from src.alternative_classification import (
 from src.secrets import get_secret
 from src.part_images import normalize_supplier_image_url
 from src.normalizer import normalize_part_number
+
+
+# Supplier lookups fan out across BOM rows and providers. Keep a process-wide
+# cap here so nested executors cannot multiply into an upstream request burst.
+_SUPPLIER_REQUEST_LIMIT = threading.BoundedSemaphore(4)
+_SUPPLIER_RETRY_LIMIT = 3
+
+
+def _retryable_supplier_status(value: object) -> tuple[int | None, object | None]:
+    response = getattr(value, "response", None)
+    status = getattr(response, "status_code", None) or getattr(value, "status_code", None)
+    headers = getattr(response, "headers", None)
+    if isinstance(value, dict):
+        status = status or value.get("status_code") or value.get("http_status")
+        headers = value.get("headers") or headers
+        if not status:
+            match = re.search(r"\b(429|503)\b", str(value.get("error") or ""))
+            status = int(match.group(1)) if match else None
+    try:
+        status_code = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        status_code = None
+    if status_code not in {429, 503}:
+        cause = getattr(value, "cause", None)
+        if cause is not None and cause is not value:
+            return _retryable_supplier_status(cause)
+    return (status_code if status_code in {429, 503} else None), headers
+
+
+def _supplier_retry_delay(retry_index: int, headers: object | None) -> float:
+    retry_after = ""
+    if callable(getattr(headers, "get", None)):
+        retry_after = str(headers.get("Retry-After") or headers.get("retry-after") or "").strip()
+    delay = None
+    if retry_after:
+        try:
+            delay = float(retry_after)
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                delay = None
+    if delay is None:
+        delay = 0.75 * (2 ** retry_index)
+    # Honor a provider's Retry-After window when it is reasonable, and bound
+    # malformed or extreme values so one request cannot stall an entire BOM.
+    return max(0.0, min(60.0, delay))
+
+
+def call_supplier_with_retry(lookup_func, *args, **kwargs):
+    """Run a supplier API operation under the shared concurrency and retry policy."""
+    for retry_index in range(_SUPPLIER_RETRY_LIMIT + 1):
+        try:
+            with _SUPPLIER_REQUEST_LIMIT:
+                result = lookup_func(*args, **kwargs)
+        except Exception as exc:
+            status, headers = _retryable_supplier_status(exc)
+            if status is None or retry_index >= _SUPPLIER_RETRY_LIMIT:
+                raise
+        else:
+            status, headers = _retryable_supplier_status(result)
+            if status is None or retry_index >= _SUPPLIER_RETRY_LIMIT:
+                return result
+        # The semaphore is released before waiting, so other provider calls can
+        # use the slot while this operation backs off.
+        time.sleep(_supplier_retry_delay(retry_index, headers))
 
 try:
     from integrations.newark_client import search_newark_by_part_number
@@ -229,32 +302,36 @@ def _invoke_supplier_lookup(
     explicit argument — ContextVar values from the parent thread do not apply.
     """
     requested_mfr = str(manufacturer or "").strip()
-    if requested_mfr and str(source_name or "") == "DigiKey":
-        try:
-            import inspect
 
-            parameters = inspect.signature(lookup_func).parameters
-        except (TypeError, ValueError):
-            # Stubs / legacy callables may not expose an inspectable signature.
+    def call_once():
+        if requested_mfr and str(source_name or "") == "DigiKey":
             try:
-                return lookup_func(part_number, manufacturer=requested_mfr)
-            except TypeError:
-                # Older callables may only accept the part number.
-                pass
-        else:
-            accepts_kwargs = any(
-                parameter.kind is inspect.Parameter.VAR_KEYWORD
-                for parameter in parameters.values()
-            )
-            kwargs = {}
-            if "manufacturer" in parameters or accepts_kwargs:
-                kwargs["manufacturer"] = requested_mfr
-            if "preserve_manufacturer_mismatch" in parameters or accepts_kwargs:
-                # Retain an exact MPN under another brand for diagnostics only.
-                # _safe_supplier_lookup withholds its commercial evidence below.
-                kwargs["preserve_manufacturer_mismatch"] = True
-            return lookup_func(part_number, **kwargs)
-    return lookup_func(part_number)
+                import inspect
+
+                parameters = inspect.signature(lookup_func).parameters
+            except (TypeError, ValueError):
+                # Stubs / legacy callables may not expose an inspectable signature.
+                try:
+                    return lookup_func(part_number, manufacturer=requested_mfr)
+                except TypeError:
+                    # Older callables may only accept the part number.
+                    pass
+            else:
+                accepts_kwargs = any(
+                    parameter.kind is inspect.Parameter.VAR_KEYWORD
+                    for parameter in parameters.values()
+                )
+                kwargs = {}
+                if "manufacturer" in parameters or accepts_kwargs:
+                    kwargs["manufacturer"] = requested_mfr
+                if "preserve_manufacturer_mismatch" in parameters or accepts_kwargs:
+                    # Retain an exact MPN under another brand for diagnostics only.
+                    # _safe_supplier_lookup withholds its commercial evidence below.
+                    kwargs["preserve_manufacturer_mismatch"] = True
+                return lookup_func(part_number, **kwargs)
+        return lookup_func(part_number)
+
+    return call_supplier_with_retry(call_once)
 
 
 def _safe_supplier_lookup(
@@ -579,7 +656,7 @@ def _legacy_mpn_review_leads(
 
     def search_review_candidate(source_name, lookup, query_mpn):
         try:
-            result = lookup(query_mpn)
+            result = call_supplier_with_retry(lookup, query_mpn)
         except Exception:
             return None
         if not isinstance(result, dict) or result.get("error"):
@@ -1204,8 +1281,20 @@ def get_best_part_data(part_number: str, manufacturer: str = "") -> dict:
     )
     best_result["lead_time_retrieved_at"] = selected_lead_time.get("retrieved_at")
 
-    # Borrow missing package / pin-count / mounting-style data
-    # from any other supplier that has it.
+    # Borrow missing category / package / pin-count / mounting-style data
+    # from any exact-MPN supplier response that has it. In particular, Mouser
+    # and Newark exact-part endpoints often omit category metadata that
+    # DigiKey returns for the same exact manufacturer part.
+    if not best_result.get("primary_category") and not best_result.get("category"):
+        for result in valid_results:
+            category = str(
+                result.get("primary_category") or result.get("category")
+                or result.get("Category") or ""
+            ).strip()
+            if category:
+                best_result["primary_category"] = category
+                best_result["category"] = category
+                break
     if not best_result.get("package"):
         for result in valid_results:
             if result.get("package"):
@@ -1546,7 +1635,7 @@ def discover_alternative_candidates(
         catalog: list[dict] = []
         errors: list[str] = []
         try:
-            explicit = search_digikey_substitutions(primary_query)
+            explicit = call_supplier_with_retry(search_digikey_substitutions, primary_query)
             status["substitutions"] = "ok"
         except Exception as error:
             status["substitutions"] = "error"
@@ -1554,7 +1643,8 @@ def discover_alternative_candidates(
         try:
             parametric_terms = _parametric_catalog_search_terms(original_data)
             additional = list(dict.fromkeys([*(parametric_terms or []), *extra_family_terms]))
-            catalog = search_digikey_catalog_candidates(
+            catalog = call_supplier_with_retry(
+                search_digikey_catalog_candidates,
                 primary_query,
                 include_family_search=include_family_search,
                 additional_search_terms=additional or None,
@@ -1593,7 +1683,8 @@ def discover_alternative_candidates(
         if status.get("lookup") == "not_configured":
             return source_name, status, [], [], None
         try:
-            candidates = search_func(
+            candidates = call_supplier_with_retry(
+                search_func,
                 requested,
                 include_family_search=include_family_search,
             )
