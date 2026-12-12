@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   compareBomParts,
   recordDecision,
@@ -93,6 +93,45 @@ function priceLabel(evidence: Part, quantity: number): string {
   const price = numberOrNull(evidence.unit_price);
   return price === null || price <= 0 ? "Not reported" : `${currency(evidence.unit_price_currency || evidence.currency)} ${price.toFixed(4)}`;
 }
+function priceDeltaLabel(baseline: Part, candidate: Part, quantity: number): string {
+  const baseOffer = offerAtQuantity(baseline, quantity);
+  const candidateOffer = offerAtQuantity(candidate, quantity);
+  if (!baseOffer || !candidateOffer) return priceLabel(candidate, quantity);
+  const basePrice = numberOrNull(baseOffer.unit_price);
+  const candidatePrice = numberOrNull(candidateOffer.unit_price);
+  const baseCurrency = currency(baseOffer.currency);
+  const candidateCurrency = currency(candidateOffer.currency);
+  if (basePrice === null || candidatePrice === null || baseCurrency !== candidateCurrency) {
+    return `${priceLabel(candidate, quantity)} · currency or baseline price unavailable for delta`;
+  }
+  const unitDelta = candidatePrice - basePrice;
+  const bomDelta = unitDelta * quantity;
+  const percent = basePrice > 0 ? unitDelta / basePrice * 100 : null;
+  const sign = unitDelta < 0 ? "−" : "+";
+  return `${priceLabel(candidate, quantity)} · Δ ${sign}${baseCurrency} ${Math.abs(unitDelta).toFixed(4)}/ea${percent === null ? "" : ` (${sign}${Math.abs(percent).toFixed(1)}%)`} · BOM Δ ${sign}${baseCurrency} ${Math.abs(bomDelta).toFixed(2)}`;
+}
+function stockDeltaLabel(baseline: Part, candidate: Part): string {
+  if (!evidenceConfirmed(candidate)) return "Unverified";
+  const before = numberOrNull(baseline.total_market_stock ?? baseline.stock_total);
+  const after = numberOrNull(candidate.total_market_stock ?? candidate.stock_total);
+  if (after === null) return "Not reported";
+  if (before === null) return stockValue(candidate);
+  const delta = after - before;
+  return `${new Intl.NumberFormat().format(after)} (Δ ${delta < 0 ? "−" : "+"}${new Intl.NumberFormat().format(Math.abs(delta))})`;
+}
+function leadDeltaLabel(baseline: Part, candidate: Part): string {
+  const before = worstLead(baseline);
+  const after = worstLead(candidate);
+  if (after === null) return "Not reported";
+  if (before === null) return `${after} weeks`;
+  const delta = after - before;
+  return `${after} weeks (Δ ${delta < 0 ? "−" : "+"}${Math.abs(delta)} wks)`;
+}
+function packageTone(baseline: string, candidate: string): string {
+  if (baseline === "Not reported" || candidate === "Not reported") return "unknown";
+  return baseline.trim().toLowerCase() === candidate.trim().toLowerCase() ? "match" : "delta";
+}
+
 function complianceValue(evidence: Part, kind: "rohs" | "reach"): string {
   const proof = obj(obj(evidence.compliance_evidence)[kind]);
   return text(proof.reported_value || evidence[`${kind}_status`], "Not reported");
@@ -113,9 +152,11 @@ function generatedRationale(pair: ComparisonItem, quantity: number): string {
   const lifecycle = text(evidence.lifecycle_status || pairPart(pair, "b").lifecycle, "unknown lifecycle");
   const stock = stockValue(evidence);
   const lead = worstLead(evidence);
-  const price = priceLabel(evidence, quantity);
+  const price = priceDeltaLabel(supplierSide(pair, "part_a"), evidence, quantity);
+  const rohs = complianceValue(evidence, "rohs");
+  const reach = complianceValue(evidence, "reach");
   const finding = text(comparison.finding, "needs engineering review");
-  return `Compared ${pair.candidate.mpn} with the original using ${text(comparison.family_display_name || comparison.family, "category-specific")} parameters. Current evidence reports ${finding}, lifecycle ${lifecycle}, authorized stock ${stock}, worst-case lead time ${lead === null ? "not reported" : `${lead} weeks`}, and unit price ${price}; confirm datasheet, footprint, and system compatibility before release.`;
+  return `Compared ${pair.candidate.mpn} with the original using ${text(comparison.family_display_name || comparison.family, "category-specific")} parameters. Current evidence reports ${finding}, lifecycle ${lifecycle}, RoHS ${rohs}, REACH ${reach}, authorized stock ${stock}, worst-case lead time ${lead === null ? "not reported" : `${lead} weeks`}, and ${price}; confirm datasheet, footprint, and system compatibility before release.`;
 }
 
 const VERIFY_CHECKS = [
@@ -164,8 +205,7 @@ export function ComponentQualificationWorkflow({
   const [checks, setChecks] = useState<string[]>([]);
   const [evidence, setEvidence] = useState("");
   const [rationale, setRationale] = useState("");
-  const [savedId, setSavedId] = useState("");
-
+  
   useEffect(() => {
     setSelectedMpns([]);
     setSelectedCandidates([]);
@@ -175,7 +215,6 @@ export function ComponentQualificationWorkflow({
     setChecks([]);
     setEvidence("");
     setRationale("");
-    setSavedId("");
     setError("");
   }, [originalMpn]);
 
@@ -275,12 +314,10 @@ export function ComponentQualificationWorkflow({
     const first = comparisons[0];
     const baselineCard = pairPart(first, "a");
     const baselineEvidence = supplierSide(first, "part_a");
-    const candidateColumn = (getValue: (pair: ComparisonItem) => string, tone?: (pair: ComparisonItem) => string) =>
-      [getValue(first), ...comparisons.map(getValue)].map((value, index) => value);
     const staticRows: MatrixRow[] = [
       { label: "Lifecycle status", values: [text(baselineEvidence.lifecycle_status || baselineCard.lifecycle, "Unknown"), ...comparisons.map((pair) => text(supplierSide(pair, "part_b").lifecycle_status || pairPart(pair, "b").lifecycle, "Unknown"))] },
       { label: "Compatibility verdict", values: ["Baseline", ...comparisons.map((pair) => text(pair.comparison.finding, "Needs verification"))], tones: ["", ...comparisons.map((pair) => statusTone(text(pair.comparison.finding, "")))] },
-      { label: "Package / footprint", values: [text(baselineEvidence.package || baselineCard.package), ...comparisons.map((pair) => text(supplierSide(pair, "part_b").package || pairPart(pair, "b").package))], tones: ["", ...comparisons.map((pair) => statusTone(text(pair.comparison.finding, "")))] },
+      { label: "Package / footprint", values: [text(baselineEvidence.package || baselineCard.package), ...comparisons.map((pair) => text(supplierSide(pair, "part_b").package || pairPart(pair, "b").package))], tones: ["", ...comparisons.map((pair) => packageTone(text(baselineEvidence.package || baselineCard.package), text(supplierSide(pair, "part_b").package || pairPart(pair, "b").package)))] },
     ];
     const attributes = Array.from(new Set(comparisons.flatMap((pair) => arr(pair.comparison.rows).map((row) => text(obj(row).Attribute, "")).filter(Boolean))));
     const categoryRows = attributes.map((attribute) => ({
@@ -294,21 +331,20 @@ export function ComponentQualificationWorkflow({
     const complianceRows: MatrixRow[] = [
       { label: "RoHS", values: [complianceValue(baselineEvidence, "rohs"), ...comparisons.map((pair) => complianceValue(supplierSide(pair, "part_b"), "rohs"))] },
       { label: "REACH", values: [complianceValue(baselineEvidence, "reach"), ...comparisons.map((pair) => complianceValue(supplierSide(pair, "part_b"), "reach"))] },
-      { label: "Authorized stock (total)", values: [stockValue(baselineEvidence), ...comparisons.map((pair) => stockValue(supplierSide(pair, "part_b")))] },
-      { label: "Worst-case lead time", values: [worstLead(baselineEvidence) === null ? "Not reported" : `${worstLead(baselineEvidence)} weeks`, ...comparisons.map((pair) => worstLead(supplierSide(pair, "part_b")) === null ? "Not reported" : `${worstLead(supplierSide(pair, "part_b"))} weeks`)] },
-      { label: `Unit price at BOM quantity (${quantity})`, values: [priceLabel(baselineEvidence, quantity), ...comparisons.map((pair) => priceLabel(supplierSide(pair, "part_b"), quantity))] },
+      { label: "Authorized stock (total)", values: [stockValue(baselineEvidence), ...comparisons.map((pair) => stockDeltaLabel(baselineEvidence, supplierSide(pair, "part_b")))] },
+      { label: "Worst-case lead time", values: [worstLead(baselineEvidence) === null ? "Not reported" : `${worstLead(baselineEvidence)} weeks`, ...comparisons.map((pair) => leadDeltaLabel(baselineEvidence, supplierSide(pair, "part_b")))] },
+      { label: `Unit price & BOM delta (qty ${quantity})`, values: [priceLabel(baselineEvidence, quantity), ...comparisons.map((pair) => priceDeltaLabel(baselineEvidence, supplierSide(pair, "part_b"), quantity))] },
       { label: "Datasheet and supplier", values: [
         [safeLink(baselineEvidence.datasheet_url || baselineCard.datasheet_url), safeLink(baselineEvidence.product_detail_url || baselineCard.supplier_url)].filter(Boolean).join(" · ") || "No verified source links",
         ...comparisons.map((pair) => [safeLink(supplierSide(pair, "part_b").datasheet_url || pairPart(pair, "b").datasheet_url), safeLink(supplierSide(pair, "part_b").product_detail_url || pairPart(pair, "b").supplier_url)].filter(Boolean).join(" · ") || "No verified source links"),
       ] },
     ];
-    void candidateColumn;
     return [...staticRows, ...categoryRows, ...complianceRows];
   }, [comparisons, quantity]);
 
   const selectedPair = comparisons.find((pair) => pair.candidate.mpn.toLowerCase() === selectedForApproval.toLowerCase());
 
-  async function saveDecision(event: React.FormEvent<HTMLFormElement>) {
+  async function saveDecision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedPair) return;
     const requiredChecks = VERIFY_CHECKS.map(([key]) => key);
@@ -344,17 +380,13 @@ export function ComponentQualificationWorkflow({
         comparison_snapshot: comparisonSnapshot,
       });
       onDecisionRecorded(result.record);
-      setSavedId(String(result.record.id || result.record.decision_id || ""));
+      const decisionId = String(result.record.id || result.record.decision_id || "");
+      if (decisionId) onOpenRevision(decisionId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "The engineering decision could not be saved.");
     } finally {
       setSaving(false);
     }
-  }
-
-  function startBomUpdate() {
-    if (!savedId) return;
-    onOpenRevision(savedId);
   }
 
   return (
@@ -416,7 +448,8 @@ export function ComponentQualificationWorkflow({
               <div className="cv-qualification-checks"><strong>Verify before approval</strong>{VERIFY_CHECKS.map(([key, label]) => <label key={key}><input type="checkbox" checked={checks.includes(key)} onChange={(event) => setChecks((current) => event.target.checked ? [...current, key] : current.filter((item) => item !== key))} />{label}</label>)}</div>
               <label className="cv-qualification-field"><span>Verification evidence <em>Required</em></span><textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} placeholder="Bench test notes, datasheet section, PLM ECO link, or other evidence reference" maxLength={2000} required /></label>
               <label className="cv-qualification-field"><span>Rationale <em>Editable</em></span><textarea value={rationale} onChange={(event) => setRationale(event.target.value)} maxLength={3000} required /></label>
-              {savedId ? <div className="cv-qualification-saved" role="status"><strong>EDR saved.</strong> The new revision editor will open with {selectedForApproval} applied. Review it and save the revision to recalculate BOM health.<button type="button" className="cv-link-button" onClick={startBomUpdate}>Open new BOM revision →</button></div> : null}
+              <p className="cv-qualification-update-note">Saving creates the immutable EDR and opens a new revision with this alternate applied. The BOM Health Score updates when you review and save that revision.</p>
+: null}
               <div className="cv-qualification-savebar"><span>Saving records an immutable Engineering Decision Record.</span><button type="submit" className="cv-button cv-qualification-primary" disabled={saving || checks.length < 4 || !evidence.trim()}>{saving ? "Saving EDR…" : "Save Decision & Update BOM"}</button></div>
             </form>
           ) : null}
