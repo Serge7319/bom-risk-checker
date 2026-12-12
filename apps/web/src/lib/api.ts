@@ -614,7 +614,27 @@ export type BomValidationPreview = {
   exclude_invalid_rows?: boolean;
   corrections_applied?: number;
   blank_rows_skipped?: number;
+  total_quantity?: number;
 };
+
+export type BomAnalyzeProgress = {
+  job_id: string;
+  status: "running" | "succeeded" | "failed";
+  stage: "normalizing" | "suppliers" | "finalizing" | "complete" | string;
+  processed: number;
+  total: number;
+  percent: number;
+  status_message: string;
+  eta_seconds?: number | null;
+  report_url?: string | null;
+};
+
+export async function getBomAnalyzeJob(
+  token: string,
+  jobId: string,
+): Promise<BomAnalyzeProgress> {
+  return apiJson("/boms/jobs/" + encodeURIComponent(jobId), { token, cache: "no-store" });
+}
 
 /** Send only the choices the user actually made. */
 function appendIntakeOptions(body: FormData, options?: BomIntakeOptions) {
@@ -657,6 +677,8 @@ export async function analyzeBom(
     usedDecisionIds?: string[];
     intake?: BomIntakeOptions;
   },
+  jobId?: string,
+  onProgress?: (progress: BomAnalyzeProgress) => void,
 ): Promise<AnalyzeSummary> {
   const body = new FormData();
   body.append("file", file);
@@ -671,7 +693,49 @@ export async function analyzeBom(
     body.append("used_decision_ids", JSON.stringify(meta.usedDecisionIds));
   }
   appendIntakeOptions(body, meta?.intake);
-  return apiJson("/boms/analyze", { method: "POST", token, body });
+
+  let stopped = false;
+  let progressTask: Promise<void> | null = null;
+  if (jobId && onProgress) {
+    progressTask = (async () => {
+      while (!stopped) {
+        try {
+          const progress = await getBomAnalyzeJob(token, jobId);
+          onProgress(progress);
+          if (progress.status !== "running") return;
+        } catch {
+          // The analyze POST remains authoritative if a progress poll is briefly unavailable.
+        }
+        if (!stopped) await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+      }
+    })();
+  }
+
+  try {
+    const result = await apiJson<AnalyzeSummary>("/boms/analyze", {
+      method: "POST",
+      token,
+      body,
+      headers: jobId ? { "X-Cadivor-Analysis-Job-ID": jobId } : undefined,
+    });
+    if (jobId && onProgress) {
+      onProgress({
+        job_id: jobId,
+        status: "succeeded",
+        stage: "complete",
+        processed: result.total_parts,
+        total: result.total_parts,
+        percent: 100,
+        status_message: "Analysis complete. Opening your saved report.",
+        eta_seconds: 0,
+        report_url: "/reports/" + encodeURIComponent(result.analysis_id),
+      });
+    }
+    return result;
+  } finally {
+    stopped = true;
+    void progressTask?.catch(() => undefined);
+  }
 }
 
 export async function fetchWorkspaceHome(token: string) {
