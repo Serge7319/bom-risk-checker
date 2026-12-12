@@ -1973,12 +1973,12 @@ async def bom_parts_compare_post(request: Request) -> JSONResponse:
             continue
         seen.add(key)
         board_or_kit = bool(re.search(
-            r"(?:^|[-_./\s])(?:EV|EVB|EVK|EVAL|EVALUATION|KIT)(?:[-_./\s]|$)",
+            r"(?:^|[-_./\s])(?:EVKIT|EV(?:M|B|K)?|EVAL(?:UATION)?|KIT)(?=$|[-_./\s]|\d)",
             mpn,
             flags=re.IGNORECASE,
         ))
         non_component_description = bool(re.search(
-            r"evaluation (?:board|kit|module)|development (?:board|kit|platform)|demo board|\bassembly\b|\bmodule\b",
+            r"evaluation(?:[-\s]+)(?:board|kit|module)|development(?:[-\s]+)(?:board|kit|platform)|demo board|\bassembly\b|\bmodule\b",
             description,
             flags=re.IGNORECASE,
         ))
