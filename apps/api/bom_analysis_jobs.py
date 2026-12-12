@@ -23,6 +23,7 @@ def create_job(job_id: str, workspace_id: str, *, status_message: str = "Prepari
             "stage": "normalizing",
             "processed": 0,
             "total": 0,
+            "active_count": 0,
             "percent": 0,
             "status_message": status_message,
             "eta_seconds": None,
@@ -45,6 +46,7 @@ def update_job(
     processed: int,
     total: int,
     status_message: str,
+    active_count: int = 0,
 ) -> None:
     now = time.monotonic()
     with _LOCK:
@@ -52,7 +54,15 @@ def update_job(
         if not job or job["workspace_id"] != workspace_id or job["status"] != "running":
             return
         safe_total = max(0, int(total))
-        safe_processed = min(safe_total, max(0, int(processed))) if safe_total else 0
+        requested_processed = min(safe_total, max(0, int(processed))) if safe_total else 0
+        safe_processed = max(
+            requested_processed,
+            min(safe_total, int(job.get("processed") or 0)),
+        ) if safe_total else 0
+        stage_order = {"normalizing": 0, "suppliers": 1, "finalizing": 2, "complete": 3}
+        current_stage = str(job.get("stage") or "normalizing")
+        if stage_order.get(stage, 0) < stage_order.get(current_stage, 0):
+            return
         if stage == "normalizing":
             percent = 3 if safe_total else 1
         elif stage == "suppliers":
@@ -78,6 +88,7 @@ def update_job(
             "total": safe_total,
             "percent": percent,
             "status_message": status_message[:240],
+            "active_count": max(0, int(active_count)),
             "eta_seconds": eta_seconds,
             "updated_at": now,
         })
