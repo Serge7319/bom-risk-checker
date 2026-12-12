@@ -24,9 +24,12 @@ from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 from urllib.parse import urlsplit
 
+from io import BytesIO
+
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -727,36 +730,22 @@ async def boms_validate(request: Request) -> JSONResponse:
     return _json({**preview, "workspace_id": ctx["workspace_id"]})
 
 
-async def boms_analyze(request: Request) -> JSONResponse:
-    ctx, denied = await _auth_context_async(request)
-    if denied or not ctx:
-        return denied or _json({"detail": "Unauthorized"}, 401)
-
-    raw_job_id = str(request.headers.get("x-cadivor-analysis-job-id") or "").strip()
-    job_id = raw_job_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", raw_job_id) else ""
-    workspace_id = str(ctx["workspace_id"])
-    progress_callback: Callable[..., None] | None = None
-    if job_id:
-        bom_analysis_jobs.create_job(job_id, workspace_id)
-
-        def progress_callback(**event: Any) -> None:
-            bom_analysis_jobs.update_job(
-                job_id,
-                workspace_id,
-                stage=str(event.get("stage") or "normalizing"),
-                processed=int(event.get("processed") or 0),
-                total=int(event.get("total") or 0),
-                status_message=str(event.get("status_message") or "BOM analysis is running."),
-            )
-
-    try:
-        form = await request.form()
-    except Exception:
-        if job_id:
-            bom_analysis_jobs.fail_job(
-                job_id, workspace_id, status_message="The uploaded form could not be read."
-            )
-        return _json({"detail": "Expected a multipart/form-data upload."}, 400)
+async def _run_boms_analyze_job(
+    request: Request,
+    ctx: dict[str, Any],
+    form: Any,
+    job_id: str,
+    workspace_id: str,
+) -> None:
+    def progress_callback(**event: Any) -> None:
+        bom_analysis_jobs.update_job(
+            job_id,
+            workspace_id,
+            stage=str(event.get("stage") or "normalizing"),
+            processed=int(event.get("processed") or 0),
+            total=int(event.get("total") or 0),
+            status_message=str(event.get("status_message") or "BOM analysis is running."),
+        )
 
     try:
         result = await _analyze_bom_form(
@@ -766,29 +755,126 @@ async def boms_analyze(request: Request) -> JSONResponse:
             allow_one_time_purchase=True,
             progress_callback=progress_callback,
         )
-    except Exception as exc:  # noqa: BLE001
-        if job_id:
-            bom_analysis_jobs.fail_job(
-                job_id, workspace_id, status_message=str(exc) or "BOM analysis could not be completed."
-            )
-        raise
-    if job_id:
         try:
             payload = json.loads(result.body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
         analysis_id = str(payload.get("analysis_id") or "").strip()
-        if analysis_id and (result.status_code == 200 or payload.get("persisted") is True):
+        if analysis_id and result.status_code == 200:
             bom_analysis_jobs.complete_job(
                 job_id,
                 workspace_id,
                 report_url="/reports/" + analysis_id,
                 total=int(payload.get("total_parts") or payload.get("total") or 0),
+                result=payload,
             )
         else:
             detail = str(payload.get("detail") or "BOM analysis could not be completed.")
-            bom_analysis_jobs.fail_job(job_id, workspace_id, status_message=detail)
-    return result
+            bom_analysis_jobs.fail_job(
+                job_id,
+                workspace_id,
+                status_message=detail,
+                error_payload=payload or {"detail": detail},
+                error_status=result.status_code if result.status_code != 200 else 500,
+            )
+    except Exception:  # noqa: BLE001
+        logging.exception("BOM analysis background job failed: %s", job_id)
+        bom_analysis_jobs.fail_job(
+            job_id,
+            workspace_id,
+            status_message="BOM analysis could not be completed. Please retry.",
+            error_payload={"detail": "BOM analysis could not be completed. Please retry."},
+            error_status=500,
+        )
+    finally:
+        upload = form.get("file")
+        if callable(getattr(upload, "close", None)):
+            try:
+                await upload.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def boms_analyze(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+
+    raw_job_id = str(request.headers.get("x-cadivor-analysis-job-id") or "").strip()
+    job_id = raw_job_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", raw_job_id) else ""
+    workspace_id = str(ctx["workspace_id"])
+    try:
+        form = await request.form()
+    except Exception:
+        return _json({"detail": "Expected a multipart/form-data upload."}, 400)
+
+    if not job_id:
+        return await _analyze_bom_form(
+            request,
+            ctx,
+            form,
+            allow_one_time_purchase=True,
+        )
+
+    upload = form.get("file")
+    if upload is None:
+        return _json({"detail": "Missing file"}, 400)
+    filename = getattr(upload, "filename", None) or "bom.csv"
+    try:
+        payload = await upload.read(bom_validation.MAX_BOM_UPLOAD_BYTES + 1)
+    except Exception:
+        return _json({"detail": "The uploaded file could not be read."}, 400)
+    if len(payload) > bom_validation.MAX_BOM_UPLOAD_BYTES:
+        return _json(
+            {
+                "detail": "BOM file must be 10 MB or smaller.",
+                "code": "payload_too_large",
+                "ok": False,
+                "can_analyze": False,
+            },
+            413,
+        )
+    if not payload:
+        return _json(
+            {
+                "detail": "Empty file",
+                "code": "bom_validation_failed",
+                "ok": False,
+                "can_analyze": False,
+            },
+            400,
+        )
+
+    upload_headers = getattr(upload, "headers", None)
+    try:
+        await upload.close()
+    except Exception:  # noqa: BLE001
+        pass
+    background_form = {
+        key: value for key, value in form.items() if key != "file"
+    }
+    background_form["file"] = StarletteUploadFile(
+        file=BytesIO(payload),
+        filename=filename,
+        headers=upload_headers,
+    )
+    bom_analysis_jobs.create_job(job_id, workspace_id)
+    task = BackgroundTask(
+        _run_boms_analyze_job,
+        request,
+        ctx,
+        background_form,
+        job_id,
+        workspace_id,
+    )
+    return JSONResponse(
+        {"job_id": job_id, "status": "running"},
+        status_code=202,
+        headers={"Cache-Control": "no-store"},
+        background=task,
+    )
 
 
 async def boms_analyze_job(request: Request) -> JSONResponse:
@@ -801,7 +887,7 @@ async def boms_analyze_job(request: Request) -> JSONResponse:
     job = bom_analysis_jobs.get_job(job_id, str(ctx["workspace_id"]))
     if not job:
         return _json({"detail": "Analysis job not found."}, 404)
-    return _json(job, headers={"Cache-Control": "no-store"})
+    return JSONResponse(job, headers={"Cache-Control": "no-store"})
 
 
 async def developer_api_analyze_post(request: Request) -> JSONResponse:

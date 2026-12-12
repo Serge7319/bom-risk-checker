@@ -62,6 +62,8 @@ export function Shell({
   const [navOpen, setNavOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [backgroundReady, setBackgroundReady] = useState<AnalyzeJob | null>(null);
+  const [backgroundRunning, setBackgroundRunning] = useState<AnalyzeJob | null>(null);
+  const [backgroundFailed, setBackgroundFailed] = useState<AnalyzeJob | null>(null);
   const [verifiedPlan, setVerifiedPlan] = useState<string | null>(() =>
     planByWorkspace.get(planCacheKey)?.plan || null,
   );
@@ -101,14 +103,32 @@ export function Shell({
   }, [pathname]);
 
   useEffect(() => subscribeAnalyzeJob((job) => {
+    if (!job || !job.background) {
+      setBackgroundRunning(null);
+      if (!job) setBackgroundFailed(null);
+      return;
+    }
+    if (job.status === "running") {
+      setBackgroundRunning(job);
+      setBackgroundReady(null);
+      setBackgroundFailed(null);
+      return;
+    }
+    setBackgroundRunning(null);
     if (
-      job?.status !== "succeeded" ||
-      !job.background ||
-      job.notificationShown ||
-      !job.result?.analysis_id
-    ) return;
-    setBackgroundReady(job);
-    markAnalyzeJobNotificationShown(session);
+      job.status === "succeeded" &&
+      !job.notificationShown &&
+      job.result?.analysis_id
+    ) {
+      setBackgroundReady(job);
+      setBackgroundFailed(null);
+      markAnalyzeJobNotificationShown(session);
+      return;
+    }
+    if (job.status === "failed") {
+      setBackgroundReady(null);
+      setBackgroundFailed(job);
+    }
   }, session), [session]);
 
   useEffect(() => {
@@ -416,6 +436,41 @@ export function Shell({
               type="button"
               aria-label="Dismiss analysis notification"
               onClick={() => setBackgroundReady(null)}
+            >
+              ×
+            </button>
+          </aside>
+        ) : backgroundRunning ? (
+          <aside className="cv-bom-complete-toast cv-bom-running-toast" role="status" aria-live="polite">
+            <div className="cv-bom-complete-toast-mark cv-bom-running-toast-mark" aria-hidden="true">↻</div>
+            <div className="cv-bom-complete-toast-copy">
+              <strong>Analysis running in background</strong>
+              <span>
+                {backgroundRunning.bomName || backgroundRunning.fileName} ·{" "}
+                {backgroundRunning.progress?.percent ?? 0}% ·{" "}
+                {backgroundRunning.progress?.processed ?? 0} of{" "}
+                {backgroundRunning.progress?.total ?? 0} components checked.
+              </span>
+              <Link href="/bom-analyzer">
+                View live progress <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+          </aside>
+        ) : backgroundFailed ? (
+          <aside className="cv-bom-complete-toast cv-bom-failed-toast" role="status" aria-live="polite">
+            <div className="cv-bom-complete-toast-mark cv-bom-failed-toast-mark" aria-hidden="true">!</div>
+            <div className="cv-bom-complete-toast-copy">
+              <strong>BOM analysis needs attention</strong>
+              <span>{backgroundFailed.error || backgroundFailed.progress?.status_message || "The analysis could not be completed."}</span>
+              <Link href="/bom-analyzer">
+                Review analysis <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+            <button
+              className="cv-bom-complete-toast-close"
+              type="button"
+              aria-label="Dismiss analysis notification"
+              onClick={() => setBackgroundFailed(null)}
             >
               ×
             </button>

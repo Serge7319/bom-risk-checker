@@ -8855,6 +8855,16 @@ button {
 .cv-bom-complete-toast-copy a:hover { text-decoration: underline; }
 .cv-bom-complete-toast-close { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; color: #728179; background: transparent; font-size: 19px; line-height: 1; cursor: pointer; }
 .cv-bom-complete-toast-close:hover { background: #eef6f0; }
+.cv-bom-running-toast { border-color: #d5e3fb; color: #2d496f; }
+.cv-bom-running-toast .cv-bom-complete-toast-mark { color: #2d61b2; background: #eaf1ff; }
+.cv-bom-running-toast .cv-bom-complete-toast-copy strong { color: #234675; }
+.cv-bom-running-toast .cv-bom-complete-toast-copy a { color: #285ca8; }
+.cv-bom-running-toast-mark { animation: cv-bom-toast-spin 1.4s linear infinite; }
+.cv-bom-failed-toast { border-color: #f0d1c8; color: #70443c; }
+.cv-bom-failed-toast .cv-bom-complete-toast-mark { color: #a34d3e; background: #fff0ec; }
+.cv-bom-failed-toast .cv-bom-complete-toast-copy strong { color: #7b3f34; }
+.cv-bom-failed-toast .cv-bom-complete-toast-copy a { color: #9a4c3e; }
+@keyframes cv-bom-toast-spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 720px) {
   .cv-bom-import-modal { width: calc(100vw - 18px); max-height: 94dvh; border-radius: 13px; }

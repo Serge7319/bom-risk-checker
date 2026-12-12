@@ -627,6 +627,9 @@ export type BomAnalyzeProgress = {
   status_message: string;
   eta_seconds?: number | null;
   report_url?: string | null;
+  result?: AnalyzeSummary;
+  error_payload?: Record<string, unknown> | null;
+  error_status?: number | null;
 };
 
 export async function getBomAnalyzeJob(
@@ -694,49 +697,84 @@ export async function analyzeBom(
   }
   appendIntakeOptions(body, meta?.intake);
 
-  let stopped = false;
-  let progressTask: Promise<void> | null = null;
-  if (jobId && onProgress) {
-    progressTask = (async () => {
-      while (!stopped) {
-        try {
-          const progress = await getBomAnalyzeJob(token, jobId);
-          onProgress(progress);
-          if (progress.status !== "running") return;
-        } catch {
-          // The analyze POST remains authoritative if a progress poll is briefly unavailable.
-        }
-        if (!stopped) await new Promise((resolve) => window.setTimeout(resolve, 1_000));
-      }
-    })();
-  }
-
-  try {
-    const result = await apiJson<AnalyzeSummary>("/boms/analyze", {
+  const accepted = await apiJson<AnalyzeSummary | { job_id: string; status: string }>(
+    "/boms/analyze",
+    {
       method: "POST",
       token,
       body,
       headers: jobId ? { "X-Cadivor-Analysis-Job-ID": jobId } : undefined,
-    });
+    },
+  );
+  if (!jobId || !("job_id" in accepted)) {
+    const summary = accepted as AnalyzeSummary;
     if (jobId && onProgress) {
       onProgress({
         job_id: jobId,
         status: "succeeded",
         stage: "complete",
-        processed: result.total_parts,
-        total: result.total_parts,
+        processed: summary.total_parts,
+        total: summary.total_parts,
         percent: 100,
         status_message: "Analysis complete. Opening your saved report.",
         eta_seconds: 0,
-        report_url: "/reports/" + encodeURIComponent(result.analysis_id),
+        report_url: "/reports/" + encodeURIComponent(summary.analysis_id),
+        result: summary,
       });
     }
-    return result;
-  } finally {
-    stopped = true;
-    void progressTask?.catch(() => undefined);
+    return summary;
+  }
+  if (accepted.job_id !== jobId) {
+    throw new Error("Cadivor returned a different BOM analysis job.");
+  }
+
+  let consecutivePollFailures = 0;
+  while (true) {
+    let progress: BomAnalyzeProgress;
+    try {
+      progress = await getBomAnalyzeJob(token, jobId);
+      consecutivePollFailures = 0;
+    } catch (error) {
+      consecutivePollFailures += 1;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        throw error;
+      }
+      if (consecutivePollFailures >= 20) {
+        throw new Error(
+          "Could not retrieve BOM analysis progress. Reopen BOM Analyzer or check Reports before retrying.",
+        );
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+      continue;
+    }
+
+    onProgress?.(progress);
+    if (progress.status === "succeeded") {
+      if (!progress.result) {
+        throw new Error(
+          "Analysis finished, but its summary is unavailable. Open Reports to find the saved report.",
+        );
+      }
+      return progress.result;
+    }
+    if (progress.status === "failed") {
+      const rawPayload = progress.error_payload;
+      const payload =
+        rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)
+          ? rawPayload
+          : {};
+      const message = String(
+        payload.detail || progress.status_message || "BOM analysis could not be completed.",
+      );
+      const status =
+        typeof progress.error_status === "number" ? progress.error_status : 500;
+      throw new ApiError(message, status, payload);
+    }
+
+    await new Promise((resolve) => window.setTimeout(resolve, 1_000));
   }
 }
+
 
 export async function fetchWorkspaceHome(token: string) {
   return apiJson<{

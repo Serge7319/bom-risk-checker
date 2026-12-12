@@ -83,7 +83,14 @@ def update_job(
         })
 
 
-def complete_job(job_id: str, workspace_id: str, *, report_url: str, total: int) -> None:
+def complete_job(
+    job_id: str,
+    workspace_id: str,
+    *,
+    report_url: str,
+    total: int,
+    result: dict[str, Any] | None = None,
+) -> None:
     now = time.monotonic()
     with _LOCK:
         job = _JOBS.get(job_id)
@@ -99,11 +106,19 @@ def complete_job(job_id: str, workspace_id: str, *, report_url: str, total: int)
             "status_message": "Analysis complete. The saved report is ready.",
             "eta_seconds": 0,
             "report_url": report_url,
+            "result": dict(result) if isinstance(result, dict) else None,
             "updated_at": now,
         })
 
 
-def fail_job(job_id: str, workspace_id: str, *, status_message: str) -> None:
+def fail_job(
+    job_id: str,
+    workspace_id: str,
+    *,
+    status_message: str,
+    error_payload: dict[str, Any] | None = None,
+    error_status: int | None = None,
+) -> None:
     now = time.monotonic()
     with _LOCK:
         job = _JOBS.get(job_id)
@@ -113,6 +128,8 @@ def fail_job(job_id: str, workspace_id: str, *, status_message: str) -> None:
             "status": "failed",
             "status_message": status_message[:240] or "BOM analysis failed.",
             "eta_seconds": None,
+            "error_payload": dict(error_payload) if isinstance(error_payload, dict) else None,
+            "error_status": int(error_status) if error_status is not None else None,
             "updated_at": now,
         })
 
