@@ -1036,6 +1036,10 @@ export default function BomAnalyzerPage() {
   const elapsedSeconds = analysisJob
     ? Math.max(1, (Date.now() - Date.parse(analysisJob.startedAt)) / 1000)
     : 1;
+  const elapsedLabel = elapsedSeconds >= 60
+    ? `${Math.floor(elapsedSeconds / 60)}m ${Math.floor(elapsedSeconds % 60)}s elapsed`
+    : `${Math.floor(elapsedSeconds)}s elapsed`;
+  const activeChecks = Math.max(0, Number(analysisProgress?.active_count || 0));
   const estimatedSeconds =
     analysisProgress?.eta_seconds ??
     (progressProcessed > 0 && progressTotal > progressProcessed
@@ -1564,7 +1568,13 @@ remove page metadata fields          <div
                   <p className="cv-eyebrow">Live analysis</p>
                   <h3>Analyzing {bomName || file?.name || "BOM"} ({progressTotal || "…"} components)...</h3>
                   <p className="cv-bom-eta">
-                    Estimated time remaining: {estimatedSeconds !== null ? `~${estimatedSeconds} seconds` : analysisProgress?.stage === "finalizing" ? "finishing report save" : "calculating from live checks"}
+                    {estimatedSeconds !== null
+                      ? `Estimated time remaining: ~${estimatedSeconds} seconds`
+                      : analysisProgress?.stage === "suppliers"
+                        ? `${elapsedLabel} · ${activeChecks} component checks active · estimate updates after the first supplier results`
+                        : analysisProgress?.stage === "finalizing"
+                          ? `${elapsedLabel} · ${analysisProgress.status_message || "Finishing the report"}`
+                          : `${elapsedLabel} · Preparing supplier checks`}
                   </p>
                 </div>
               </div>
@@ -1584,6 +1594,7 @@ remove page metadata fields          <div
               </div>
               <p className="cv-bom-progress-counter">
                 <strong>{progressPercent}%</strong> · {progressProcessed.toLocaleString()} of {progressTotal.toLocaleString()} parts checked
+                {analysisProgress?.stage === "suppliers" && activeChecks > 0 ? ` · ${activeChecks} checks active` : ""}
               </p>
 
               <ol className="cv-bom-progress-stages" aria-label="Analysis stages">
@@ -1593,7 +1604,10 @@ remove page metadata fields          <div
                 </li>
                 <li className={analysisProgress?.stage === "suppliers" ? "is-active" : ["finalizing", "complete"].includes(analysisProgress?.stage || "") ? "is-complete" : ""}>
                   <span className="cv-bom-progress-stage-mark" aria-hidden="true">{analysisProgress?.stage === "suppliers" ? "⟳" : ["finalizing", "complete"].includes(analysisProgress?.stage || "") ? "✓" : "2"}</span>
-                  <span><strong>Stage 2: Querying authorized suppliers (DigiKey, Mouser, Newark)</strong><small>{progressProcessed.toLocaleString()} of {progressTotal.toLocaleString()} components checked</small></span>
+                  <span><strong>Stage 2: Querying authorized suppliers (DigiKey, Mouser, Newark)</strong><small>
+                    {progressProcessed.toLocaleString()} of {progressTotal.toLocaleString()} components checked
+                    {analysisProgress?.stage === "suppliers" && activeChecks > 0 ? ` · ${activeChecks} active` : ""}
+                  </small></span>
                 </li>
                 <li className={analysisProgress?.stage === "finalizing" ? "is-active" : analysisProgress?.stage === "complete" ? "is-complete" : ""}>
                   <span className="cv-bom-progress-stage-mark" aria-hidden="true">{analysisProgress?.stage === "finalizing" ? "⟳" : analysisProgress?.stage === "complete" ? "✓" : "3"}</span>
