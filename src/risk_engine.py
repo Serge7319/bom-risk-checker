@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime
 from typing import Any
 
@@ -182,14 +183,17 @@ def calculate_risk(part_data: dict) -> dict:
     reasons: list[str] = []
     evidence_count = 0
     lifecycle_live = lifecycle_field.get("evidence_class") == "live-authorized-supplier"
-    lifecycle_status = ""
-    lifecycle_text = ""
+    lifecycle_status = str(
+        part_data.get("Lifecycle") or part_data.get("lifecycle_status")
+        or part_data.get("Lifecycle Status") or ""
+    ).strip()
+    lifecycle_text = lifecycle_status.casefold().replace("_", " ").replace("-", " ")
+    # Obsolete/EOL is an explicit hard risk floor. The risk level still reflects
+    # a stated lifecycle even when its supplier provenance needs verification.
+    obsolete_lifecycle = bool(
+        re.search(r"\b(?:obsolete|eol|discontinued)\b|\bend of life\b", lifecycle_text)
+    )
     if lifecycle_live:
-        lifecycle_status = str(
-            part_data.get("Lifecycle") or part_data.get("lifecycle_status")
-            or part_data.get("Lifecycle Status") or ""
-        ).strip()
-        lifecycle_text = lifecycle_status.casefold().replace("_", " ")
         evidence_count += 1
         if lifecycle_field.get("conflict") or "conflicting supplier data" in lifecycle_text:
             score += 35
@@ -326,6 +330,13 @@ def calculate_risk(part_data: dict) -> dict:
     elif part_data.get("lead_time_weeks") not in (None, ""):
         reasons.append("Lead time is recorded but lacks a matching timestamped supplier field record")
 
+    if obsolete_lifecycle:
+        # Obsolete/EOL is a release blocker even when other risk factors are low.
+        score = max(score, 60)
+        factor_points["Lifecycle"] = max(factor_points["Lifecycle"], 60)
+        floor_reason = "Obsolete or end-of-life lifecycle imposes a High risk floor"
+        if floor_reason not in reasons:
+            reasons.append(floor_reason)
     score = min(score, 100)
     clean_assessment_complete = bool(
         lifecycle_live and stock_live and stock_complete and coverage_complete
@@ -344,7 +355,7 @@ def calculate_risk(part_data: dict) -> dict:
     else:
         risk_level = "Needs verification"
 
-    assessed_score = score if evidence_count and (
+    assessed_score = score if obsolete_lifecycle or evidence_count and (
         score > 0 or clean_assessment_complete or multi_source_stock_covers_bom
     ) else None
     assessment_basis_note = str(part_data.get("assessment_basis_note") or "").strip()
