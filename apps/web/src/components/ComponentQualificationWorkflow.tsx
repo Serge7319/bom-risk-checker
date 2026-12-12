@@ -40,8 +40,8 @@ function categoryOf(value: Part): string {
 }
 function isNonComponent(mpn: string, description: string, category: string): boolean {
   const identity = `${mpn} ${description} ${category}`;
-  return /(^|[-_/\\s])(EV|EVAL|EVALUATION|KIT)([-_/\\s]|$)/i.test(mpn)
-    || /evaluation (board|kit|module)|development (board|kit|platform)|demo board|\\bassembly\\b|\\bmodule\\b/i.test(identity);
+  return /(^|[-_/\s])(EV|EVAL|EVALUATION|KIT)([-_/\s]|$)/i.test(mpn)
+    || /evaluation (board|kit|module)|development (board|kit|platform)|demo board|\bassembly\b|\bmodule\b/i.test(identity);
 }
 function currency(value: unknown): string {
   const code = text(value, "USD").toUpperCase();
@@ -408,7 +408,13 @@ export function ComponentQualificationWorkflow({
         <label><span>Manufacturer (optional)</span><input value={customManufacturer} onChange={(event) => setCustomManufacturer(event.target.value)} placeholder="Manufacturer" maxLength={120} /></label>
         <button type="button" className="cv-button cv-qualification-secondary" onClick={addCustomCandidate}>+ Add Custom MPN to Compare</button>
       </div>
-      {selectedCandidates.length ? <div className="cv-qualification-custom-added">Custom parts: {selectedCandidates.map((candidate) => candidate.mpn).join(", ")}</div> : null}
+      {selectedCandidates.length ? <div className="cv-qualification-custom-added">
+        <strong>Custom candidates</strong>
+        {selectedCandidates.map((candidate) => <label className="cv-qualification-candidate" key={candidate.mpn}>
+          <input type="checkbox" checked={selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())} onChange={(event) => toggleCandidate(candidate, event.target.checked)} />
+          <span><strong>{candidate.mpn}</strong><small>{candidate.manufacturer || "Manufacturer unconfirmed"} · engineer-sourced MPN</small></span>
+        </label>)}
+      </div> : null}
       <div className="cv-qualification-actions">
         <span>{selectedMpns.length} / 3 selected</span>
         <button type="button" className="cv-button cv-qualification-primary" onClick={compareSelected} disabled={loading || !selection.length}>
@@ -434,7 +440,7 @@ export function ComponentQualificationWorkflow({
               </table>
             </div>
             <div className="cv-qualification-approval-buttons">
-              {comparisons.map((pair, index) => <button type="button" key={pair.candidate.mpn} className={`cv-button ${selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "cv-qualification-primary" : "cv-qualification-secondary"}`} onClick={() => { setSelectedForApproval(pair.candidate.mpn); setRationale(generatedRationale(pair, quantity)); setSavedId(""); }}>
+              {comparisons.map((pair, index) => <button type="button" key={pair.candidate.mpn} className={`cv-button ${selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "cv-qualification-primary" : "cv-qualification-secondary"}`} onClick={() => { setSelectedForApproval(pair.candidate.mpn); setRationale(generatedRationale(pair, quantity)); }}>
                 {selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "Selected for approval" : `Select This Part for Approval · Candidate ${index + 1}`}
               </button>)}
             </div>
@@ -449,7 +455,6 @@ export function ComponentQualificationWorkflow({
               <label className="cv-qualification-field"><span>Verification evidence <em>Required</em></span><textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} placeholder="Bench test notes, datasheet section, PLM ECO link, or other evidence reference" maxLength={2000} required /></label>
               <label className="cv-qualification-field"><span>Rationale <em>Editable</em></span><textarea value={rationale} onChange={(event) => setRationale(event.target.value)} maxLength={3000} required /></label>
               <p className="cv-qualification-update-note">Saving creates the immutable EDR and opens a new revision with this alternate applied. The BOM Health Score updates when you review and save that revision.</p>
-: null}
               <div className="cv-qualification-savebar"><span>Saving records an immutable Engineering Decision Record.</span><button type="submit" className="cv-button cv-qualification-primary" disabled={saving || checks.length < 4 || !evidence.trim()}>{saving ? "Saving EDR…" : "Save Decision & Update BOM"}</button></div>
             </form>
           ) : null}
