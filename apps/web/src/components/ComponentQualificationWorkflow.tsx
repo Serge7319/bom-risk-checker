@@ -35,7 +35,7 @@ function manufacturerOf(value: Part): string {
   return text(value.Manufacturer || value.manufacturer || value["BOM Manufacturer"] || value.bom_manufacturer, "");
 }
 function categoryOf(value: Part): string {
-  return text(value.category || value.component_category || value.family || value.family_id || value.primary_category, "")
+  return text(value.family_id || value.component_family_id || value.category_id, "")
     .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 function isNonComponent(mpn: string, description: string, category: string): boolean {
