@@ -624,6 +624,7 @@ export type BomAnalyzeProgress = {
   processed: number;
   total: number;
   percent: number;
+  active_count?: number;
   status_message: string;
   eta_seconds?: number | null;
   report_url?: string | null;
