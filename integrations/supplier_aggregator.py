@@ -57,8 +57,15 @@ from src.normalizer import normalize_part_number
 
 
 # Supplier lookups fan out across BOM rows and providers. Keep a process-wide
-# cap here so nested executors cannot multiply into an upstream request burst.
-_SUPPLIER_REQUEST_LIMIT = threading.BoundedSemaphore(4)
+# cap plus per-provider caps so BOM checks can finish promptly without creating
+# an unbounded burst against any single distributor.
+_SUPPLIER_REQUEST_LIMIT = threading.BoundedSemaphore(8)
+_SUPPLIER_PROVIDER_LIMITS = {
+    "digikey": threading.BoundedSemaphore(2),
+    "mouser": threading.BoundedSemaphore(2),
+    "newark": threading.BoundedSemaphore(2),
+    "nexarsupply": threading.BoundedSemaphore(2),
+}
 _SUPPLIER_RETRY_LIMIT = 3
 
 
@@ -106,19 +113,42 @@ def _supplier_retry_delay(retry_index: int, headers: object | None) -> float:
     return max(0.0, min(60.0, delay))
 
 
-def call_supplier_with_retry(lookup_func, *args, **kwargs):
-    """Run a supplier API operation under the shared concurrency and retry policy."""
-    for retry_index in range(_SUPPLIER_RETRY_LIMIT + 1):
+def call_supplier_with_retry(
+    lookup_func,
+    *args,
+    retry_limit: int | None = None,
+    provider_name: str = "",
+    **kwargs,
+):
+    """Run a supplier API operation under the shared concurrency and retry policy.
+
+    Bulk BOM analysis can set retry_limit=0 so a provider 429 or timeout is
+    recorded as unavailable instead of holding the whole report in backoff.
+    Other callers keep the established retry policy.
+    """
+    max_retries = (
+        _SUPPLIER_RETRY_LIMIT
+        if retry_limit is None
+        else max(0, min(_SUPPLIER_RETRY_LIMIT, int(retry_limit)))
+    )
+    provider_key = re.sub(r"[^a-z0-9]+", "", str(provider_name or "").casefold())
+    provider_limit = _SUPPLIER_PROVIDER_LIMITS.get(provider_key)
+    for retry_index in range(max_retries + 1):
         try:
-            with _SUPPLIER_REQUEST_LIMIT:
-                result = lookup_func(*args, **kwargs)
+            if provider_limit is None:
+                with _SUPPLIER_REQUEST_LIMIT:
+                    result = lookup_func(*args, **kwargs)
+            else:
+                with provider_limit:
+                    with _SUPPLIER_REQUEST_LIMIT:
+                        result = lookup_func(*args, **kwargs)
         except Exception as exc:
             status, headers = _retryable_supplier_status(exc)
-            if status is None or retry_index >= _SUPPLIER_RETRY_LIMIT:
+            if status is None or retry_index >= max_retries:
                 raise
         else:
             status, headers = _retryable_supplier_status(result)
-            if status is None or retry_index >= _SUPPLIER_RETRY_LIMIT:
+            if status is None or retry_index >= max_retries:
                 return result
         # The semaphore is released before waiting, so other provider calls can
         # use the slot while this operation backs off.
@@ -295,6 +325,7 @@ def _invoke_supplier_lookup(
     *,
     source_name: str = "",
     manufacturer: str = "",
+    retry_limit: int | None = None,
 ):
     """Call a supplier lookup, passing manufacturer only where supported.
 
@@ -331,7 +362,11 @@ def _invoke_supplier_lookup(
                 return lookup_func(part_number, **kwargs)
         return lookup_func(part_number)
 
-    return call_supplier_with_retry(call_once)
+    return call_supplier_with_retry(
+        call_once,
+        retry_limit=retry_limit,
+        provider_name=source_name,
+    )
 
 
 def _safe_supplier_lookup(
@@ -340,6 +375,7 @@ def _safe_supplier_lookup(
     part_number,
     request_id: str = "",
     manufacturer: str = "",
+    retry_limit: int | None = None,
 ):
     from integrations.supplier_diagnostics import (
         attach_supplier_diagnostic,
@@ -393,6 +429,7 @@ def _safe_supplier_lookup(
                 query_variant,
                 source_name=str(source_name or ""),
                 manufacturer=requested_mfr,
+                retry_limit=retry_limit,
             )
             if not candidate_result:
                 continue
@@ -656,7 +693,11 @@ def _legacy_mpn_review_leads(
 
     def search_review_candidate(source_name, lookup, query_mpn):
         try:
-            result = call_supplier_with_retry(lookup, query_mpn)
+            result = call_supplier_with_retry(
+                lookup,
+                query_mpn,
+                provider_name=source_name,
+            )
         except Exception:
             return None
         if not isinstance(result, dict) or result.get("error"):
@@ -697,7 +738,13 @@ def _legacy_mpn_review_leads(
     return sorted(deduped.values(), key=lambda row: (row["mpn"], row["supplier"]))
 
 
-def get_supplier_results(part_number, request_id: str = "", manufacturer: str = ""):
+def get_supplier_results(
+    part_number,
+    request_id: str = "",
+    manufacturer: str = "",
+    *,
+    retry_limit: int | None = None,
+):
     from integrations.supplier_diagnostics import resolve_supplier_diagnostic_request_id
 
     resolved_request_id = resolve_supplier_diagnostic_request_id(request_id)
@@ -720,6 +767,7 @@ def get_supplier_results(part_number, request_id: str = "", manufacturer: str = 
                 part_number,
                 resolved_request_id,
                 requested_mfr,
+                retry_limit,
             ): source_name
             for source_name, lookup_func in suppliers
         }
@@ -807,7 +855,12 @@ def get_first_exact_supplier_result(part_number: str, request_id: str = "") -> d
 
 
 @cache_data(ttl=300, show_spinner=False)
-def get_best_part_data(part_number: str, manufacturer: str = "") -> dict:
+def get_best_part_data(
+    part_number: str,
+    manufacturer: str = "",
+    *,
+    supplier_retry_limit: int | None = None,
+) -> dict:
     from integrations.supplier_diagnostics import resolve_supplier_diagnostic_request_id
 
     # Resolve AF request_id via stack/last-id so Streamlit cache_data executions
@@ -817,7 +870,10 @@ def get_best_part_data(part_number: str, manufacturer: str = "") -> dict:
     requested_mfr = str(manufacturer or "").strip()
     try:
         supplier_results = get_supplier_results(
-            part_number, request_id=request_id, manufacturer=requested_mfr
+            part_number,
+            request_id=request_id,
+            manufacturer=requested_mfr,
+            retry_limit=supplier_retry_limit,
         )
     except TypeError:
         try:
@@ -1558,6 +1614,7 @@ def discover_alternative_candidates(
     include_family_search: bool = True,
     original_data: dict | None = None,
     manufacturer: str = "",
+    supplier_retry_limit: int | None = None,
 ) -> dict:
     """Discover explicit substitutes and catalog candidates across configured sources.
 
@@ -1635,7 +1692,12 @@ def discover_alternative_candidates(
         catalog: list[dict] = []
         errors: list[str] = []
         try:
-            explicit = call_supplier_with_retry(search_digikey_substitutions, primary_query)
+            explicit = call_supplier_with_retry(
+                search_digikey_substitutions,
+                primary_query,
+                retry_limit=supplier_retry_limit,
+                provider_name="DigiKey",
+            )
             status["substitutions"] = "ok"
         except Exception as error:
             status["substitutions"] = "error"
@@ -1648,6 +1710,8 @@ def discover_alternative_candidates(
                 primary_query,
                 include_family_search=include_family_search,
                 additional_search_terms=additional or None,
+                retry_limit=supplier_retry_limit,
+                provider_name="DigiKey",
             )
             status["catalog"] = "ok"
             status["parametric_search"] = "ok" if parametric_terms else "not_requested"
@@ -1687,6 +1751,8 @@ def discover_alternative_candidates(
                 search_func,
                 requested,
                 include_family_search=include_family_search,
+                retry_limit=supplier_retry_limit,
+                provider_name=source_name,
             )
             status.update({
                 "catalog": "ok",
