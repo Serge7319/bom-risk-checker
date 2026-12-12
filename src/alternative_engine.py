@@ -9,6 +9,7 @@ from integrations.stock_coercion import coerce_stock_total, parse_stock_total
 from integrations.supplier_aggregator import get_best_part_data
 from src.risk_engine import calculate_risk
 from integrations.supplier_aggregator import (
+    call_supplier_with_retry,
     discover_alternative_candidates,
     search_supplier_alternatives,
 )
@@ -1706,7 +1707,10 @@ def suggest_alternatives_v2(
     """
     global _LAST_ALTERNATIVE_DISCOVERY
 
-    identity = resolve_engineering_part_identity(original_part_number)
+    identity = call_supplier_with_retry(
+        resolve_engineering_part_identity,
+        original_part_number,
+    )
     canonical_part_number = str(
         identity.get("manufacturer_part_number") or original_part_number
     ).strip()
