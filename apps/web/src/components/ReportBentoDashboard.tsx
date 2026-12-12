@@ -567,7 +567,8 @@ export function ReportBentoDashboard(props: Props) {
                   {decisionSuccess ? <div className="cv-evidence-context" role="status">{decisionSuccess}<br /><button type="button" className="cv-link-button" onClick={() => { closeAll(); onOpenRevision(savedDecision?.id); }}>Create a new revision from this decision</button></div> : null}
                   <div className="cv-bento-decision-note">This form records a risk disposition only. Use the qualification workflow above to compare and document an alternate.</div>
                   <div className="cv-bento-form-actions"><button type="button" className="cv-button secondary" onClick={closeAll} disabled={decisionBusy}>Close</button><button type="submit" className="cv-button primary" disabled={decisionBusy || !rationale.trim()}>{decisionBusy ? "Saving disposition…" : "Save disposition"}</button></div>
-                </form>\n                </details>
+                </form>
+                </details>
               </section>
             </div>
           </section>
