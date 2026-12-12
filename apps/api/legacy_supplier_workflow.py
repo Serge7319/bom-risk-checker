@@ -439,6 +439,19 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
             "detail": detail,
             "listing_url": listing_url,
         })
+    category = next((
+        str(part.get(key) or row.get(key) or "").strip()
+        for key in ("category", "primary_category", "product_category", "Category")
+        if str(part.get(key) or row.get(key) or "").strip()
+    ), "")
+    package = next((
+        str(part.get(key) or row.get(key) or "").strip()
+        for key in (
+            "package", "Package", "Package / Case", "package_case", "case_package",
+            "supplier_device_package", "footprint", "Footprint",
+        )
+        if str(part.get(key) or row.get(key) or "").strip()
+    ), "")
     return {
         "MPN": mpn,
         "mpn": mpn,
@@ -457,7 +470,12 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
         "manufacturer_part_number": str(part.get("manufacturer_part_number") or ""),
         "Description": str(part.get("description") or row.get("description") or row.get("part_description") or ""),
         "description": str(part.get("description") or row.get("description") or row.get("part_description") or ""),
-        "Category": str(part.get("category") or part.get("architecture") or row.get("category") or ""),
+        "Category": category or str(part.get("architecture") or ""),
+        "category": category or str(part.get("architecture") or ""),
+        "Package": package,
+        "package": package,
+        "Package / Case": package,
+        "package_case": package,
         "Quantity": row.get("quantity", 0),
         "quantity": row.get("quantity", 0),
         "Parent MPN": row.get("parent_mpn") or "",
