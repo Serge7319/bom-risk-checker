@@ -23,9 +23,15 @@ _WORKFLOW_CUES = re.compile(
     re.IGNORECASE,
 )
 _DETAIL_REQUEST_CUES = re.compile(
-    r"\b(?:step[\s-]*by[\s-]*step|steps?\s+by\s+steps?|walk\s+me\s+through|more\s+detail|"
+    r"\b(?:step[\s-]*by[\s-]*step|steps?\s+by\s+steps?|walk\s+me\s+through|more\s+details?|"
+    r"tell\s+me\s+more(?:\s+about)?|tell\s+me\s+about|overview\s+of|describe|what\s+is|what\s+are|"
     r"explain(?:ation)?|how\s+(?:does|do|can)\s+.+?\s+(?:work|calculate|estimate|use|show)|how\s+it\s+works|"
     r"what\s+(?:does|do)\s+.+?\s+(?:do|show|calculate|use))\b",
+    re.IGNORECASE,
+)
+_FOLLOW_UP_CUES = re.compile(
+    r"\b(?:what if|why|what happens|what does that|how is that|does that|can it|"
+    r"tell me more|what do you mean|and then|what about)\b",
     re.IGNORECASE,
 )
 
@@ -40,12 +46,21 @@ def is_navigation_question(
     if not (_WORKFLOW_CUES.search(clean_question) or _DETAIL_REQUEST_CUES.search(clean_question)):
         return False
     topic = _choose_topic(clean_question)
-    if topic == "overview":
-        topic = _history_topic(history)
+    history_topic = _history_topic(history)
+    topic_from_history = topic == "overview" and history_topic != "overview"
+    if topic_from_history:
+        topic = history_topic
+    has_follow_up = topic_from_history and bool(_FOLLOW_UP_CUES.search(clean_question))
     if topic == "overview":
         return False
+    if not (
+        _WORKFLOW_CUES.search(clean_question)
+        or _DETAIL_REQUEST_CUES.search(clean_question)
+        or has_follow_up
+    ):
+        return False
     if topic == "bom":
-        return bool(re.search(r"\b(upload|revision|new analysis|create a bom|bom analyzer)\b", clean_question, re.IGNORECASE))
+        return bool(re.search(r"\b(upload|revision|new analysis|create a bom|bom analyzer)\b", clean_question, re.IGNORECASE)) or has_follow_up
     return True
 
 
@@ -85,16 +100,16 @@ def _choose_topic(text: str) -> str:
         return "datasheet"
     if re.search(r"\b(compare parts|comparison|compare component)\w*\b", value):
         return "compare"
-    if re.search(r"\b(procurement|sourcing|supplier stock|quantity break|unit price)\w*\b", value):
+    if re.search(r"\b(supply risk|scenario|lead time scenario|inventory shortfall|stock reduction|build capacity)\w*\b", value):
+        return "supply"
+    if re.search(r"\b(procurement|sourcing|supplier stock|supplier quote|quantity break|unit price)\w*\b", value):
         return "procurement"
     if re.search(r"\b(portfolio|across (?:my|the) boms|multiple boms)\b", value):
         return "portfolio"
     if re.search(r"\b(component impact|where.?used|design impact)\w*\b", value):
         return "impact"
-    if re.search(r"\b(plan|billing|subscription|account settings|workspace settings)\w*\b", value):
+    if re.search(r"\b(plan|billing|subscription|account settings|workspace settings|preferences)\w*\b", value):
         return "settings"
-    if re.search(r"\b(supply risk|scenario|lead time scenario)\w*\b", value):
-        return "supply"
     if re.search(r"\b(cost|pricing|cost optimization|save money)\w*\b", value):
         return "cost"
     if re.search(r"\b(api|api key|integration|webhook|sdk)\w*\b", value):
@@ -106,6 +121,129 @@ def _choose_topic(text: str) -> str:
     if re.search(r"\b(used in (?:a |the )?design|find .*designs|saved designs|where[- ]used)\b", value):
         return "impact"
     return "overview"
+
+
+_WORKFLOW_GUIDANCE = {
+    "bom": (
+        "To analyze a BOM or add a revision:\n\n"
+        "1. Open BOM Analyzer and choose a new BOM or an existing project that needs another revision.\n"
+        "2. Enter the project and revision details, then upload the BOM as CSV or XLSX.\n"
+        "3. Map the uploaded columns to fields such as manufacturer part number, manufacturer, and quantity. Review the preview and resolve missing or ambiguous values instead of guessing.\n"
+        "4. Run the analysis and save the revision. Cadivor creates a report tied to that revision.\n"
+        "5. Review the report's component identity, supplier evidence, risk, and any gaps. Use that saved report for downstream workspaces and report-grounded Q&A.\n\n"
+        "If you change the source BOM later, upload it as another revision so the earlier analysis remains available."
+    ),
+    "reports": (
+        "To review or export a BOM report:\n\n"
+        "1. Open Reports and choose the saved BOM and revision you want to review.\n"
+        "2. Check component findings, risk flags, supplier evidence, missing data, and the evidence dates. Each report represents the saved analysis for that revision.\n"
+        "3. Choose the report format that fits your review, such as PDF, Excel, or CSV, and download it.\n"
+        "4. If you need newer supplier evidence or changed BOM data, refresh or reanalyze through the relevant workflow and save a new analysis/revision before exporting again.\n\n"
+        "An export reflects the saved analysis; it is not a live quote or a supplier refresh."
+    ),
+    "replacement": (
+        "To investigate a replacement:\n\n"
+        "1. Open Find a replacement from the flagged component or enter its exact manufacturer part number; add the manufacturer when needed to disambiguate it.\n"
+        "2. Review the search result and candidate parts. Check whether each candidate is an exact match or only a possible alternative, and inspect the available manufacturer and supplier evidence.\n"
+        "3. Verify the engineering requirements that matter for your design, including package, pinout, electrical limits, temperature range, lifecycle, and datasheet details. Use Compare Parts or Datasheet Q&A for closer review.\n"
+        "4. Record the selected candidate, reviewer, and rationale in Engineering Decisions.\n"
+        "5. If approved, update your source BOM yourself and upload the change as a new revision in BOM Analyzer.\n\n"
+        "A candidate is not an automatic interchangeability approval, and Cadivor does not silently edit the saved BOM."
+    ),
+    "compare": (
+        "To compare component candidates:\n\n"
+        "1. Open Compare Parts and enter the current component's exact part number and manufacturer.\n"
+        "2. Add up to four candidate part numbers. Include the saved BOM context or datasheets when they are available.\n"
+        "3. Run the comparison, then review the side-by-side attributes, supplier evidence, and fields that are missing or different.\n"
+        "4. Check the attributes against your circuit and manufacturing requirements. A similar name, package, or score by itself does not prove that two parts are interchangeable.\n"
+        "5. Record the engineering rationale in Engineering Decisions if you want a traceable review, then update the source BOM and upload a new revision after approval."
+    ),
+    "decisions": (
+        "To record an engineering decision:\n\n"
+        "1. Open Engineering Decisions from the relevant saved BOM report when possible, so the decision stays linked to that analysis.\n"
+        "2. Select the affected part and enter the proposed choice, decision status, rationale, and reviewer or owner requested by the form.\n"
+        "3. Review the linked BOM evidence and any comparison or supplier snapshots before submitting the record.\n"
+        "4. Return to the decision history to see the recorded outcome and supporting context.\n\n"
+        "The record preserves the review trail; it does not approve a part for your organization or modify the source BOM. Upload a new BOM revision after making an approved change."
+    ),
+    "monitoring": (
+        "To monitor a component:\n\n"
+        "1. Open Monitoring and choose the saved BOM or component you want to watch.\n"
+        "2. Opt in the specific parts and select the available checks and alert preferences for your workspace.\n"
+        "3. Run a refresh when you need a current check. Opening the page alone does not refresh supplier evidence; scheduled checks depend on the monitoring configuration.\n"
+        "4. Review each observation, source, and checked date, then open the related part or report to assess a change.\n"
+        "5. Update the BOM or record a decision through the appropriate workflow if action is needed.\n\n"
+        "Only opted-in parts are monitored, and alerts reflect the evidence Cadivor could verify for those parts."
+    ),
+    "procurement": (
+        "To review sourcing options in Procurement Advisor:\n\n"
+        "1. Choose the saved BOM revision you want to source.\n"
+        "2. Resolve any part-identity or availability blockers first; supplier offers should be evaluated against the exact component, not a loose text match.\n"
+        "3. Review confirmed supplier coverage, stock, lead time, minimum order quantities, and price breaks where those fields are available.\n"
+        "4. Import a supplier CSV/XLSX or record a quote when you need to add sourcing evidence, then review its source and date.\n"
+        "5. Compare viable options and send a candidate to Cost Optimization or Engineering Decisions for follow-up.\n\n"
+        "Availability and prices are saved evidence snapshots, not guaranteed live quotes or purchase orders."
+    ),
+    "datasheet": (
+        "To ask about a datasheet:\n\n"
+        "1. Open Datasheet Q&A and select or enter the exact manufacturer and part number.\n"
+        "2. Upload the component's datasheet PDF and wait for it to be processed.\n"
+        "3. Ask a focused question, such as a parameter limit, pin function, package detail, or operating condition.\n"
+        "4. Review the answer with its supporting datasheet evidence. Check the cited material yourself, especially where a value is absent, ambiguous, or conditional.\n"
+        "5. Compare the result with your circuit requirements and record any resulting decision in Engineering Decisions.\n\n"
+        "The answer is bounded by the document and evidence available in that Q&A; it is not an independent component qualification."
+    ),
+    "impact": (
+        "To see where a component is used:\n\n"
+        "1. Open Component Impact and search by the component's manufacturer part number; include the manufacturer if needed to distinguish similar part numbers.\n"
+        "2. Review the saved BOMs and revisions that contain the component.\n"
+        "3. Open each affected report to understand the component's role in that BOM and review its evidence and risk.\n"
+        "4. Use the report's replacement, procurement, monitoring, or decision workflow to investigate follow-up.\n\n"
+        "Component Impact searches designs saved in Cadivor. It cannot show an unsaved or unuploaded design."
+    ),
+    "cost": (
+        "Cost Optimization estimates a BOM's priced cost and highlights possible savings from saved pricing. Use it like this:\n\n"
+        "1. Start with a saved BOM analysis. If prices are missing, import a price sheet or record a supplier quote in Procurement Advisor.\n"
+        "2. Set the build quantity and select Recalculate. Changing quantity alone does not fetch prices; it recalculates order quantities and applies any saved price tiers.\n"
+        "3. Review the priced subtotal, price coverage, largest cost drivers, missing prices, and savings opportunities. Totals are partial when a BOM line has no applicable saved price.\n"
+        "4. Check each opportunity's current and suggested supplier, price evidence, dates, and estimated net savings. For a price break, the estimate subtracts the cost of extra units needed to reach that break.\n"
+        "5. Open Review quote and verify the part identity, supplier, price, availability, minimum order quantity, design fit, freight, and taxes before acting.\n"
+        "6. You can record a pending sourcing decision with a reviewer and rationale. Cadivor does not edit the source BOM automatically; make the change in your BOM and upload the next revision if you approve it.\n\n"
+        "Saved prices are point-in-time records, not guaranteed live quotes or guaranteed savings."
+    ),
+    "supply": (
+        "Supply Risk Scenario stress-tests whether the inventory recorded for a BOM could cover a planned build under your assumptions:\n\n"
+        "1. Open the saved BOM or portfolio scenario you want to assess. Use a single BOM when you need results tied to one revision.\n"
+        "2. Set the planned build quantity and the inventory-reduction percentage. The reduction is a stress assumption for usable stock; it does not change the saved inventory record.\n"
+        "3. Run the scenario, then compare the baseline build capacity with the scenario capacity. Review the limiting part and the parts that fall short, including the shortfall for each part.\n"
+        "4. Check the inventory source and observation date before treating a result as actionable. Missing inventory is unknown, not proof of zero stock, and the scenario does not itself refresh supplier data.\n"
+        "5. Refresh or add stock evidence in Procurement Advisor if needed. When the single-BOM save option is available, save the assumptions and results to the report for later review.\n\n"
+        "The result is a planning scenario based on recorded inventory and the assumptions you entered; it is not a delivery or availability guarantee."
+    ),
+    "portfolio": (
+        "To review portfolio-wide exposure:\n\n"
+        "1. Open Portfolio Intelligence after you have saved BOM analyses.\n"
+        "2. Review the portfolio health and risk signals across the latest saved revision of each BOM, along with evidence coverage and any withheld or unassessed areas.\n"
+        "3. Inspect shared components to find parts that appear in more than one saved BOM, then open the affected reports for component-level evidence.\n"
+        "4. Use Monitoring, Procurement Advisor, or Engineering Decisions for follow-up on specific parts.\n\n"
+        "Portfolio indicators summarize saved evidence. A missing or stale check is not the same as a verified low risk, and unsaved designs are not included."
+    ),
+    "api": (
+        "To connect Cadivor through its API:\n\n"
+        "1. Open APIs and review the authentication, endpoint, and integration documentation for the workflow you are building.\n"
+        "2. Create a named workspace API key and copy the secret when it is shown; store it in a server-side secret manager or environment variable.\n"
+        "3. Make a small authenticated request from your backend and confirm the response and permissions before wiring it into a larger workflow.\n"
+        "4. Rotate keys by installing and verifying the new key before revoking the old one. Do not put secrets in browser code, a public repository, or screenshots.\n\n"
+        "The guide can point you to setup information, but it cannot create or validate a key for you."
+    ),
+    "settings": (
+        "To change Cadivor preferences:\n\n"
+        "1. Open Settings and review your profile and workspace preference sections.\n"
+        "2. Update the fields you need, such as language, time zone, appearance, density, units, or currency when those options are available.\n"
+        "3. Save the changes and revisit the relevant workspace to confirm the display reflects your preferences.\n"
+        "4. For plan, trial, or subscription changes, use the billing controls shown in Settings rather than changing a display preference."
+    ),
+}
 
 
 def _action(label: str, href: str) -> dict[str, str]:
@@ -121,10 +259,17 @@ def build_product_guide_answer(
     """Return a concise product answer with direct workspace links."""
     clean_question = str(question or "").strip()
     topic = _choose_topic(clean_question)
-    if topic == "overview":
-        topic = _history_topic(history)
-        if topic == "overview" and _DETAIL_REQUEST_CUES.search(clean_question):
-            topic = "clarify"
+    history_topic = _history_topic(history)
+    topic_from_history = topic == "overview" and history_topic != "overview"
+    if topic_from_history:
+        topic = history_topic
+    detail_requested = bool(
+        _DETAIL_REQUEST_CUES.search(clean_question)
+        or _WORKFLOW_CUES.search(clean_question)
+        or (topic_from_history and _FOLLOW_UP_CUES.search(clean_question))
+    )
+    if topic == "overview" and detail_requested:
+        topic = "clarify"
     # Derive the route identifier only from a workspace-authorized report.
     report_id = str((report or {}).get("id") or "").strip()
     actions: list[dict[str, str]] = []
@@ -232,42 +377,42 @@ def build_product_guide_answer(
                 [_action("Open Settings", "/settings")],
             ),
             "clarify": (
-                "I can walk you through a Cadivor workflow. Which one do you mean? For example, I can explain how Cost Optimization estimates savings, how to find and check a replacement, or how to set up Monitoring.",
+                "Which Cadivor workflow should I explain? I can walk through Supply Risk Scenario, Cost Optimization, Procurement Advisor, replacement review, Compare Parts, Monitoring, Datasheet Q&A, and the other workspaces.",
                 [
+                    _action("Supply Risk Scenario", "/supply-risk"),
                     _action("Cost Optimization", "/cost-optimization"),
+                    _action("Procurement Advisor", "/procurement"),
                     _action("Find a replacement", "/find-replacement"),
-                    _action("Monitoring", "/monitoring"),
+                    _action("Compare Parts", "/compare-parts"),
+                    _action("All Cadivor workspaces", "/ask-cadivor?mode=guide"),
                 ],
             ),
             "overview": (
-                "I can guide you to the right Cadivor workspace. Ask where to upload or revise a BOM, review a report, find a replacement, compare parts, set up monitoring, log a decision, or connect the API.",
+                "I can explain how to use Cadivor's workspaces, including what information to enter, how to read results, and what each workflow does not verify. Ask for steps for any workspace, or choose one from the links.",
                 [
                     _action("BOM Analyzer", "/bom-analyzer"),
                     _action("Reports", "/reports"),
                     _action("Find a replacement", "/find-replacement"),
-                    _action("Monitoring", "/monitoring"),
+                    _action("Compare Parts", "/compare-parts"),
                     _action("Engineering Decisions", "/engineering-decisions"),
+                    _action("Monitoring", "/monitoring"),
+                    _action("Procurement Advisor", "/procurement"),
+                    _action("Datasheet Q&A", "/datasheet-qa"),
+                    _action("Component Impact", "/design-impact"),
+                    _action("Cost Optimization", "/cost-optimization"),
+                    _action("Supply Risk Scenario", "/supply-risk"),
+                    _action("Portfolio Intelligence", "/portfolio-intelligence"),
+                    _action("APIs", "/apis"),
+                    _action("Settings", "/settings"),
                 ],
             ),
         }
         answer, actions = guide[topic]
-        if topic == "cost" and (
-            _DETAIL_REQUEST_CUES.search(clean_question)
-            or _WORKFLOW_CUES.search(clean_question)
-        ):
-            answer = (
-                "Cost Optimization estimates a BOM's priced cost and highlights possible savings from saved pricing. "
-                "Use it like this:\n\n"
-                "1. Start with a saved BOM analysis. If prices are missing, import a price sheet or record a supplier quote in Procurement Advisor.\n"
-                "2. Set the build quantity and select Recalculate. Changing quantity alone does not fetch prices; it recalculates order quantities and applies any saved price tiers.\n"
-                "3. Review the priced subtotal, price coverage, largest cost drivers, missing prices, and savings opportunities. Totals are partial when a BOM line has no applicable saved price.\n"
-                "4. Check each opportunity's current and suggested supplier, price evidence, dates, and estimated net savings. For a price break, the estimate subtracts the cost of extra units needed to reach that break.\n"
-                "5. Open Review quote and verify the part identity, supplier, price, availability, minimum order quantity, design fit, freight, and taxes before acting.\n"
-                "6. You can record a pending sourcing decision with a reviewer and rationale. Cadivor does not edit the source BOM automatically; make the change in your BOM and upload the next revision if you approve it.\n\n"
-                "Saved prices are point-in-time records, not guaranteed live quotes or guaranteed savings."
-            )
         if report_id and topic in {"monitoring", "decisions", "reports"}:
             actions.insert(0, _action("Return to this saved BOM", f"/reports/{quote(report_id, safe='')}"))
+
+    if detail_requested and topic in _WORKFLOW_GUIDANCE:
+        answer = _WORKFLOW_GUIDANCE[topic]
 
     return {
         "ok": True,
