@@ -7,6 +7,7 @@ import { Shell } from "@/components/Shell";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
 import { getReportRiskCounts } from "@/components/ReportOverview";
 import { ReportBentoDashboard } from "@/components/ReportBentoDashboard";
+import type { QualificationRevisionRequest } from "@/components/ComponentQualificationWorkflow";
 import {
   analyzeBom,
   deleteReportPreset,
@@ -21,6 +22,7 @@ import {
   saveReportPreset,
   validateBom,
   type DecisionRecord,
+  type BomAnalyzeProgress,
   type GuidedReportConfig,
   type GuidedReportFormat,
   type GuidedReportScope,
@@ -567,6 +569,101 @@ function ReportPageInner() {
     });
   }
 
+  const createRevisionFromQualification = useCallback(async (request: QualificationRevisionRequest) => {
+    if (!session || !report) throw new Error("Open a saved BOM report before creating a qualified revision.");
+    const currentId = String(report.analysis_id || report.id || "");
+    if (!currentId) throw new Error("The source report ID is unavailable.");
+    setRevisionBusy(true);
+    setRevisionError("");
+    try {
+      const [{ reports }, { projects }] = await Promise.all([
+        listReports(session.access_token),
+        listProjects(session.access_token),
+      ]);
+      const bomId = String(report.bom_id || "");
+      const used = new Set(
+        (reports || [])
+          .filter((row) => String(row.bom_id || "") === bomId)
+          .map((row) => String(row.revision || "").trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const projectName = userFacingLabel(
+        projects.find((project) => String(project.id || "") === String(report.project_id || ""))?.name
+          || String(report.project_name || "").split(" — ")[0],
+        "General",
+      );
+      const bomName = userFacingLabel(report.bom_name || report.filename, "Saved BOM");
+      const revision = revisionCandidate(String(report.revision || "A"), used);
+      let rows = editableRows(report.parts || []).filter((row) => row.mpn.trim());
+      const sourceIndex = rows.findIndex((row) => row.mpn.trim().toLowerCase() === request.originalMpn.trim().toLowerCase());
+      if (sourceIndex < 0) throw new Error(`The source component ${request.originalMpn} is no longer present in this BOM.`);
+      if (rows.some((row, index) => index !== sourceIndex && row.mpn.trim().toLowerCase() === request.candidateMpn.trim().toLowerCase())) {
+        throw new Error(`The candidate ${request.candidateMpn} is already present in this BOM.`);
+      }
+      rows = rows.map((row, index) => index !== sourceIndex ? row : {
+        ...row,
+        mpn: request.candidateMpn,
+        manufacturer: request.candidateManufacturer || "",
+      });
+      const header = ["MPN", "Manufacturer", "Description", "Parent MPN", "Line Type", "Quantity"];
+      const lines = [
+        header.map(csvCell).join(","),
+        ...rows.map((row) => [
+          row.mpn,
+          row.manufacturer,
+          row.description,
+          row.parentMpn,
+          row.lineType,
+          row.quantity,
+        ].map(csvCell).join(",")),
+      ];
+      const filename = `${bomName.trim().replace(/[^a-z0-9-_]+/gi, "-")}-rev-${revision.trim()}.csv`;
+      const file = new File([lines.join("\r\n")], filename, { type: "text/csv" });
+      const preview = await validateBom(file, session.access_token);
+      if (!preview.can_analyze) {
+        throw new Error(preview.errors?.[0] || "The qualified BOM revision did not pass validation.");
+      }
+      const jobId = globalThis.crypto.randomUUID();
+      request.onProgress({
+        job_id: jobId,
+        status: "running",
+        stage: "normalizing",
+        processed: 0,
+        total: rows.length,
+        percent: 0,
+        status_message: "Starting analysis of the revised BOM…",
+        eta_seconds: null,
+      } satisfies BomAnalyzeProgress);
+      const created = await analyzeBom(file, session.access_token, {
+        projectName,
+        bomName,
+        revision,
+        sourceAnalysisId: currentId,
+        usedDecisionIds: [request.decisionId],
+      }, jobId, request.onProgress);
+      request.onProgress({
+        job_id: jobId,
+        status: "succeeded",
+        stage: "complete",
+        processed: created.total_parts,
+        total: created.total_parts,
+        percent: 100,
+        status_message: "Analysis complete. Opening the updated BOM report.",
+        eta_seconds: 0,
+        report_url: `/reports/${encodeURIComponent(created.analysis_id)}`,
+        result: created,
+      });
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      router.push(`/reports/${encodeURIComponent(created.analysis_id)}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "The qualified BOM revision could not be analyzed.";
+      setRevisionError(message);
+      throw err;
+    } finally {
+      setRevisionBusy(false);
+    }
+  }, [report, router, session]);
+
   async function saveBomRevision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!session || !report) return;
@@ -850,6 +947,7 @@ function ReportPageInner() {
             onExport={() => void openReportBuilder()}
             onCompareRevisions={() => void openRevisionCompare()}
             onOpenRevision={(decisionId) => void openBomEditor(decisionId)}
+            onCreateRevisionFromDecision={createRevisionFromQualification}
             onDecisionRecorded={(record) => setDecisions((current) => [record, ...current.filter((item) => item.id !== record.id)])}
           />
 
