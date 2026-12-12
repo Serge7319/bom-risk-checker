@@ -835,6 +835,7 @@ export async function downloadGuidedReport(
   options: GuidedReportConfig & {
     source_analysis_id?: string;
     comparison_analysis_id?: string;
+    report_title?: string;
   },
 ): Promise<void> {
   assertApiBaseConfigured();
