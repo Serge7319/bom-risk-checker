@@ -146,7 +146,7 @@ function statusTone(value: string): string {
   if (/different|mismatch|conflict|material difference|incompatible/.test(lower)) return "delta";
   return "unknown";
 }
-function generatedRationale(pair: ComparisonItem, quantity: number): string {
+function generatedRationale(pair: ComparisonItem, quantity: number, originalMpn: string): string {
   const comparison = pair.comparison;
   const evidence = supplierSide(pair, "part_b");
   const lifecycle = text(evidence.lifecycle_status || pairPart(pair, "b").lifecycle, "unknown lifecycle");
@@ -156,7 +156,7 @@ function generatedRationale(pair: ComparisonItem, quantity: number): string {
   const rohs = complianceValue(evidence, "rohs");
   const reach = complianceValue(evidence, "reach");
   const finding = text(comparison.finding, "needs engineering review");
-  return `Compared ${pair.candidate.mpn} with the original using ${text(comparison.family_display_name || comparison.family, "category-specific")} parameters. Current evidence reports ${finding}, lifecycle ${lifecycle}, RoHS ${rohs}, REACH ${reach}, authorized stock ${stock}, worst-case lead time ${lead === null ? "not reported" : `${lead} weeks`}, and ${price}; confirm datasheet, footprint, and system compatibility before release.`;
+  return `Compared ${pair.candidate.mpn} with original ${originalMpn} using ${text(comparison.family_display_name || comparison.family, "category-specific")} parameters. Current evidence reports ${finding}, lifecycle ${lifecycle}, RoHS ${rohs}, REACH ${reach}, authorized stock ${stock}, worst-case lead time ${lead === null ? "not reported" : `${lead} weeks`}, and ${price}; confirm datasheet, footprint, and system compatibility before release.`;
 }
 
 const VERIFY_CHECKS = [
@@ -198,6 +198,7 @@ export function ComponentQualificationWorkflow({
   const [selectedCandidates, setSelectedCandidates] = useState<Candidate[]>([]);
   const [comparisons, setComparisons] = useState<ComparisonItem[]>([]);
   const [excluded, setExcluded] = useState<Array<{ mpn: string; reason: string }>>([]);
+  const [synthesisNotice, setSynthesisNotice] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -211,6 +212,7 @@ export function ComponentQualificationWorkflow({
     setSelectedCandidates([]);
     setComparisons([]);
     setExcluded([]);
+    setSynthesisNotice("");
     setSelectedForApproval("");
     setChecks([]);
     setEvidence("");
@@ -277,6 +279,7 @@ export function ComponentQualificationWorkflow({
     setError("");
     setComparisons([]);
     setSelectedForApproval("");
+    setSynthesisNotice("");
     setChecks([]);
     setEvidence("");
     setRationale("");
@@ -297,9 +300,10 @@ export function ComponentQualificationWorkflow({
       })).filter((item) => item.mpn);
       setComparisons(returned);
       setExcluded(dropped);
+      setSynthesisNotice(text(result.synthesis_notice, ""));
       if (returned.length) {
         setSelectedForApproval(returned[0].candidate.mpn);
-        setRationale(generatedRationale(returned[0], quantity));
+        setRationale(generatedRationale(returned[0], quantity, originalMpn));
       }
       if (!returned.length) setError("No candidates passed the component and category checks. Add a verified component MPN and compare again.");
     } catch (err) {
@@ -434,6 +438,7 @@ export function ComponentQualificationWorkflow({
               <div><h3>Side-by-side engineering comparison</h3><p>Original: {originalMpn} · {text(comparisons[0].comparison.family_display_name || comparisons[0].comparison.family, "General electronic component")} profile. Green cells indicate matching evidence; amber cells need review.</p></div>
             </div>
             {text(obj(comparisons[0].comparison).engineering_synthesis, "") ? <div className="cv-qualification-synthesis"><strong>Engineering synthesis · {text(comparisons[0].comparison.synthesis_source, "AI review")}</strong><p>{text(comparisons[0].comparison.engineering_synthesis, "")}</p></div> : null}
+            {synthesisNotice ? <p className="cv-qualification-update-note" role="status">{synthesisNotice}</p> : null}
             <div className="cv-qualification-table-wrap">
               <table className="cv-qualification-table">
                 <thead><tr><th>Attribute</th><th>Original · {originalMpn}</th>{comparisons.map((pair, index) => <th key={pair.candidate.mpn}>Candidate {index + 1} · {pair.candidate.mpn}</th>)}</tr></thead>
@@ -441,7 +446,7 @@ export function ComponentQualificationWorkflow({
               </table>
             </div>
             <div className="cv-qualification-approval-buttons">
-              {comparisons.map((pair, index) => <button type="button" key={pair.candidate.mpn} className={`cv-button ${selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "cv-qualification-primary" : "cv-qualification-secondary"}`} onClick={() => { setSelectedForApproval(pair.candidate.mpn); setRationale(generatedRationale(pair, quantity)); }}>
+              {comparisons.map((pair, index) => <button type="button" key={pair.candidate.mpn} className={`cv-button ${selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "cv-qualification-primary" : "cv-qualification-secondary"}`} onClick={() => { setSelectedForApproval(pair.candidate.mpn); setRationale(generatedRationale(pair, quantity, originalMpn)); }}>
                 {selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "Selected for approval" : `Select This Part for Approval · Candidate ${index + 1}`}
               </button>)}
             </div>
