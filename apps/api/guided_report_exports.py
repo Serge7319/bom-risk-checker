@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import re
+import unicodedata
 from datetime import datetime, timezone
 from io import BytesIO, StringIO
 from typing import Any
@@ -133,7 +134,20 @@ def _default_report_title(report: dict[str, Any], template: str) -> str:
     label = TEMPLATE_TITLE_LABELS.get(template, template.title())
     project = str(metadata.get("Project") or "").strip() or "Engineering workspace"
     bom = str(metadata.get("BOM") or "").strip() or "Saved BOM"
-    return _sanitize_report_title(f"{project} — {bom} ({label})")
+
+    def title_key(value: str) -> str:
+        normalized = "".join(
+            char
+            for char in unicodedata.normalize("NFKD", value).casefold()
+            if not unicodedata.combining(char)
+        )
+        return " ".join(re.sub(r"[\W_]+", " ", normalized).split())
+
+    project_key = title_key(project)
+    bom_key = title_key(bom)
+    project_includes_bom = project_key == bom_key or project_key.endswith(f" {bom_key}")
+    subject = project if project_includes_bom else f"{project} — {bom}"
+    return _sanitize_report_title(f"{subject} ({label})")
 
 
 def normalize_guided_report_options(raw: Any) -> dict[str, Any]:
@@ -1140,7 +1154,7 @@ def build_guided_report(report: dict[str, Any], raw_options: Any, *, comparison:
 def guided_report_filename(report: dict[str, Any], options: dict[str, Any], extension: str) -> str:
     title = str(options.get("report_title") or _default_report_title(report, options["template"]))
     filename_stem = re.sub(r"[^A-Za-z0-9._-]+", "-", title)
-    filename_stem = re.sub(r"[-_.]{2,}", "-", filename_stem).strip("-_.")[:120]
+    filename_stem = re.sub(r"[-_.]{2,}", "-", filename_stem).strip("-_.")[:120].lower()
     if not filename_stem:
         filename_stem = f"{safe_download_stem(report)}-{options['template']}"
     return f"{filename_stem}.{extension}"

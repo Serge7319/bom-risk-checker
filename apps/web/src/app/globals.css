@@ -5541,12 +5541,43 @@ button {
 .cv-report-title-field {
   display: grid;
   gap: 7px;
-  margin: -8px 0 20px;
+  margin: 0 0 7px;
   color: #334a68;
   font-size: 12px;
   font-weight: 760;
 }
 .cv-report-title-field .cv-input { width: 100%; }
+.cv-report-title-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 16px;
+}
+.cv-report-title-suggestions > span {
+  color: #71839b;
+  font-size: 11px;
+  font-weight: 800;
+}
+.cv-report-title-suggestions button {
+  max-width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #d7e1ef;
+  border-radius: 999px;
+  background: #f7f9fc;
+  color: #405975;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.cv-report-title-suggestions button:hover,
+.cv-report-title-suggestions button.selected {
+  border-color: #8cb2ff;
+  background: #edf4ff;
+  color: #155eef;
+}
 .cv-report-builder-step h3 { margin: 0 0 5px; color: #162c4d; font-size: 18px; letter-spacing: -.02em; }
 .cv-report-builder-step > .cv-small-note { margin: 0 0 16px; color: #667994; font-size: 12px; line-height: 1.5; }
 .cv-report-template-grid,
