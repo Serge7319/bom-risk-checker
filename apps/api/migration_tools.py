@@ -780,7 +780,7 @@ def compare_parts_payload(
             if key:
                 by_mpn[key] = part
 
-    from src.parts_compare import _verify_compare_lookup_identity
+    from src.parts_compare import _public_compare_supplier_evidence, _verify_compare_lookup_identity
 
     source_a = "synthetic-preview"
     source_b = "synthetic-preview"
@@ -943,7 +943,10 @@ def compare_parts_payload(
             },
             "evidence_sources": evidence_sources,
             "datasheet_identity": comparison.get("datasheet_identity") or {},
-        "supplier_evidence": engine_result.get("supplier_evidence") or {},
+        "supplier_evidence": {
+                "part_a": _public_compare_supplier_evidence(data_a),
+                "part_b": _public_compare_supplier_evidence(data_b),
+            },
             "review_warnings": comparison.get("review_warnings") or [],
             "comparison": {
                 k: comparison.get(k)
@@ -1262,6 +1265,7 @@ def _comparison_payload_from_engine(
         "evidence_sources": comparison.get("evidence_sources") or {},
         "package_dimension_evidence": comparison.get("package_dimension_evidence") or {},
         "datasheet_identity": comparison.get("datasheet_identity") or {},
+        "supplier_evidence": engine_result.get("supplier_evidence") or {},
         "review_warnings": comparison.get("review_warnings") or [],
         "comparison": {
             key: comparison.get(key)
