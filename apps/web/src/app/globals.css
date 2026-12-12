@@ -8965,3 +8965,16 @@ button {
   .cv-qualification-savebar { bottom: -16px; margin: 0 -16px -16px; padding: 10px 16px; }
   .cv-qualification-table { min-width: 660px; }
 }
+
+
+.cv-qualification-analysis-progress{display:grid;gap:10px;margin:12px 0;padding:14px;border:1px solid #bfd1f0;border-radius:12px;background:#f2f7ff;color:#183867}
+.cv-qualification-progress-track{height:10px;overflow:hidden;border-radius:999px;background:#dce7f6}
+.cv-qualification-progress-track span{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#3477e8,#17a88b);transition:width .25s ease}
+.cv-qualification-progress-meta{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px;color:#56657b}
+.cv-qualification-progress-meta b{font-size:15px;color:#194781}
+.cv-qualification-milestones{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.cv-qualification-milestones span{padding:8px;border-radius:8px;background:#fff;color:#66748a;font-size:11px;line-height:1.35}
+.cv-qualification-milestones span.active{background:#e4efff;color:#1e5fbd;font-weight:700}
+.cv-qualification-milestones span.complete{background:#e8f7f0;color:#1a7652}
+.cv-qualification-retry{margin:0 0 10px}
+@media(max-width:680px){.cv-qualification-milestones{grid-template-columns:1fr}.cv-qualification-progress-meta{gap:8px}}
