@@ -349,7 +349,7 @@ function EngineeringDecisionsPageInner() {
                         <div>{cleanUserText(record.rationale)}</div>
                         {record.verification_evidence ? (
                           <div className="cv-small-note">
-                            Verification evidence: {/^(https):\\/\\//i.test(record.verification_evidence)
+                            Verification evidence: {record.verification_evidence.toLowerCase().startsWith("https://")
                               ? <a href={record.verification_evidence} target="_blank" rel="noreferrer">Open evidence link</a>
                               : cleanUserText(record.verification_evidence)}
                           </div>
