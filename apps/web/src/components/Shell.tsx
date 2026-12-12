@@ -16,6 +16,7 @@ import {
 } from "@/lib/api";
 import { workspaceDisplayName } from "@/lib/display";
 import { NAV_GROUPS } from "@/lib/routes";
+import { clearFinishedAnalyzeJob, markAnalyzeJobNotificationShown, subscribeAnalyzeJob, type AnalyzeJob } from "@/lib/bomDraft";
 
 // Each page mounts its own Shell. Keep short-lived account-scoped snapshots so
 // soft navigation does not repeat the same status requests on every route.
@@ -60,6 +61,7 @@ export function Shell({
   const planCacheKey = `${maintenanceCacheKey}:${session.workspace_id || session.workspace}`;
   const [navOpen, setNavOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [backgroundReady, setBackgroundReady] = useState<AnalyzeJob | null>(null);
   const [verifiedPlan, setVerifiedPlan] = useState<string | null>(() =>
     planByWorkspace.get(planCacheKey)?.plan || null,
   );
@@ -97,6 +99,17 @@ export function Shell({
   useEffect(() => {
     setNavOpen(false);
   }, [pathname]);
+
+  useEffect(() => subscribeAnalyzeJob((job) => {
+    if (
+      job?.status !== "succeeded" ||
+      !job.background ||
+      job.notificationShown ||
+      !job.result?.analysis_id
+    ) return;
+    setBackgroundReady(job);
+    markAnalyzeJobNotificationShown(session);
+  }, session), [session]);
 
   useEffect(() => {
     let current = true;
@@ -382,6 +395,32 @@ export function Shell({
           />
           {children}
         </main>
+        {backgroundReady?.result?.analysis_id ? (
+          <aside className="cv-bom-complete-toast" role="status" aria-live="polite">
+            <div className="cv-bom-complete-toast-mark" aria-hidden="true">✓</div>
+            <div className="cv-bom-complete-toast-copy">
+              <strong>BOM Analysis Ready</strong>
+              <span>{backgroundReady.bomName || backgroundReady.fileName} is ready to review.</span>
+              <Link
+                href={`/reports/${encodeURIComponent(backgroundReady.result.analysis_id)}`}
+                onClick={() => {
+                  clearFinishedAnalyzeJob(session);
+                  setBackgroundReady(null);
+                }}
+              >
+                View Report <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+            <button
+              className="cv-bom-complete-toast-close"
+              type="button"
+              aria-label="Dismiss analysis notification"
+              onClick={() => setBackgroundReady(null)}
+            >
+              ×
+            </button>
+          </aside>
+        ) : null}
       </div>
     </div>
   );
