@@ -16,6 +16,7 @@ export type QualificationRevisionRequest = {
   originalMpn: string;
   candidateMpn: string;
   candidateManufacturer: string;
+  jobId: string;
   onProgress: (progress: BomAnalyzeProgress) => void;
 };
 type Props = {
@@ -218,6 +219,7 @@ export function ComponentQualificationWorkflow({
   const [rationale, setRationale] = useState("");
   const [savedDecision, setSavedDecision] = useState<DecisionRecord | null>(null);
   const [analysisProgress, setAnalysisProgress] = useState<BomAnalyzeProgress | null>(null);
+  const [revisionJobId, setRevisionJobId] = useState("");
   
   useEffect(() => {
     setSelectedMpns([]);
@@ -231,6 +233,7 @@ export function ComponentQualificationWorkflow({
     setRationale("");
     setSavedDecision(null);
     setAnalysisProgress(null);
+    setRevisionJobId("");
     setError("");
   }, [originalMpn]);
 
@@ -408,11 +411,14 @@ export function ComponentQualificationWorkflow({
 
       const decisionId = String(decisionRecord.id || decisionRecord.decision_id || "");
       if (!decisionId) throw new Error("The EDR was saved, but its ID was unavailable for the BOM revision.");
+      const jobId = revisionJobId || globalThis.crypto.randomUUID();
+      if (!revisionJobId) setRevisionJobId(jobId);
       await onCreateRevisionFromDecision({
         decisionId,
         originalMpn,
         candidateMpn: selectedForApproval,
         candidateManufacturer: selectedPair.candidate.manufacturer,
+        jobId,
         onProgress: setAnalysisProgress,
       });
     } catch (err) {
@@ -440,20 +446,20 @@ export function ComponentQualificationWorkflow({
         )) : <p className="cv-qualification-empty">No prelisted alternate passed the component filter. Add a custom MPN below.</p>}
       </div>
       <div className="cv-qualification-custom">
-        <label><span>Custom MPN</span><input value={customMpn} onChange={(event) => setCustomMpn(event.target.value)} placeholder="Enter an AVL or engineer-sourced MPN" maxLength={160} /></label>
-        <label><span>Manufacturer (optional)</span><input value={customManufacturer} onChange={(event) => setCustomManufacturer(event.target.value)} placeholder="Manufacturer" maxLength={120} /></label>
+        <label><span>Custom MPN</span><input value={customMpn} onChange={(event) => setCustomMpn(event.target.value)} disabled={Boolean(savedDecision) || saving} placeholder="Enter an AVL or engineer-sourced MPN" maxLength={160} /></label>
+        <label><span>Manufacturer (optional)</span><input value={customManufacturer} onChange={(event) => setCustomManufacturer(event.target.value)} disabled={Boolean(savedDecision) || saving} placeholder="Manufacturer" maxLength={120} /></label>
         <button type="button" className="cv-button cv-qualification-secondary" onClick={addCustomCandidate} disabled={Boolean(savedDecision) || saving}>+ Add Custom MPN to Compare</button>
       </div>
       {selectedCandidates.length ? <div className="cv-qualification-custom-added">
         <strong>Custom candidates</strong>
         {selectedCandidates.map((candidate) => <label className="cv-qualification-candidate" key={candidate.mpn}>
-          <input type="checkbox" checked={selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())} onChange={(event) => toggleCandidate(candidate, event.target.checked)} />
+          <input type="checkbox" checked={selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())} disabled={Boolean(savedDecision) || saving} onChange={(event) => toggleCandidate(candidate, event.target.checked)} />
           <span><strong>{candidate.mpn}</strong><small>{candidate.manufacturer || "Manufacturer unconfirmed"} · engineer-sourced MPN</small></span>
         </label>)}
       </div> : null}
       <div className="cv-qualification-actions">
         <span>{selectedMpns.length} / 3 selected</span>
-        <button type="button" className="cv-button cv-qualification-primary" onClick={compareSelected} disabled={loading || !selection.length}>
+        <button type="button" className="cv-button cv-qualification-primary" onClick={compareSelected} disabled={loading || Boolean(savedDecision) || !selection.length}>
           {loading ? "Comparing live evidence…" : `Compare Selected Candidates (${selection.length || "1–3"}) vs. Original →`}
         </button>
       </div>
