@@ -861,8 +861,15 @@ export async function downloadGuidedReport(
   }
   const blob = await response.blob();
   const disposition = response.headers.get("Content-Disposition") || "";
+  const requestedTitle = options.report_title?.trim() || `cadivor-${options.template}-report`;
+  const fallbackStem = requestedTitle
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/[-_.]{2,}/g, "-")
+    .replace(/^[-_.]+|[-_.]+$/g, "")
+    .slice(0, 120)
+    .toLowerCase();
   const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1]
-    || `cadivor-${options.template}-report.${options.format}`;
+    || `${fallbackStem || `cadivor-${options.template}-report`}.${options.format}`;
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
