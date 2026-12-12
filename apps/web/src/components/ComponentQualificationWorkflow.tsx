@@ -16,6 +16,7 @@ export type QualificationRevisionRequest = {
   originalMpn: string;
   candidateMpn: string;
   candidateManufacturer: string;
+  candidateDescription: string;
   jobId: string;
   onProgress: (progress: BomAnalyzeProgress) => void;
 };
@@ -144,7 +145,9 @@ function packageTone(baseline: string, candidate: string): string {
 }
 
 function complianceValue(evidence: Part, kind: "rohs" | "reach"): string {
-  const proof = obj(obj(evidence.compliance_evidence)[kind]);
+  const compliance = obj(evidence.compliance_evidence);
+  const matched = Object.entries(compliance).find(([key]) => key.toLowerCase() === kind);
+  const proof = obj(matched?.[1]);
   return text(proof.reported_value || evidence[`${kind}_status`], "Not reported");
 }
 function dynamicValue(pair: ComparisonItem, attribute: string, side: "Part A" | "Part B"): string {
@@ -418,6 +421,7 @@ export function ComponentQualificationWorkflow({
         originalMpn,
         candidateMpn: selectedForApproval,
         candidateManufacturer: selectedPair.candidate.manufacturer,
+        candidateDescription: selectedPair.candidate.description || text(pairPart(selectedPair, "b").description, ""),
         jobId,
         onProgress: setAnalysisProgress,
       });
