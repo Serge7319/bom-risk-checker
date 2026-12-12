@@ -1772,6 +1772,7 @@ def suggest_alternatives_v2(
             original_data=original_data,
             supplier_retry_limit=supplier_retry_limit,
         )
+    _LAST_ALTERNATIVE_DISCOVERY = discovery
     supplier_results = list(discovery.get("candidates") or [])
 
     original_feature_text = " ".join(
