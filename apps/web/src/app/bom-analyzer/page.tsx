@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { Icon } from "@/components/Icons";
 import { KpiCard } from "@/components/KpiCard";
@@ -18,6 +19,7 @@ import {
   validateBom,
   type AnalyzeSummary,
   type BomIntakeOptions,
+  type BomIntakeRow,
   type BomValidationPreview,
 } from "@/lib/api";
 import {
@@ -29,6 +31,7 @@ import {
   identityKey,
   isInternalTestDraft,
   loadDraftFile,
+  markAnalyzeJobBackground,
   materializeBomFile,
   parseAnalyzeSummary,
   readDraftMeta,
@@ -36,6 +39,7 @@ import {
   startAnalyzeJob,
   subscribeAnalyzeJob,
   writeDraftMeta,
+  type AnalyzeJob,
   type BomDraftMeta,
 } from "@/lib/bomDraft";
 import { PAGE_META } from "@/lib/routes";
@@ -82,6 +86,82 @@ function csvCell(value: unknown): string {
   return `"${String(value ?? "").replaceAll('"', '""')}"`;
 }
 
+
+const RECENT_REPORTS_CACHE_PREFIX = "cadivor_bom_recent_reports_v1";
+
+type RecentReportsSession = {
+  user_id?: string;
+  email?: string;
+  workspace_id?: string;
+  workspace?: string;
+};
+
+function recentReportsCacheKey(session: RecentReportsSession): string {
+  const identity = session.user_id || session.email?.trim().toLowerCase() || "anonymous";
+  const workspace = session.workspace_id || session.workspace || "no-workspace";
+  return `${RECENT_REPORTS_CACHE_PREFIX}:${identity}:${workspace}`;
+}
+
+function readRecentReportsCache(session: RecentReportsSession): Array<Record<string, unknown>> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(recentReportsCacheKey(session));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; reports?: unknown };
+    if (Date.now() - Number(parsed.savedAt || 0) > 7 * 24 * 60 * 60 * 1000) return null;
+    return Array.isArray(parsed.reports)
+      ? parsed.reports.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object")
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRecentReportsCache(session: RecentReportsSession, reports: Array<Record<string, unknown>>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      recentReportsCacheKey(session),
+      JSON.stringify({ savedAt: Date.now(), reports }),
+    );
+  } catch {
+    // Recent reports still load from the API when session storage is unavailable.
+  }
+}
+
+type BomPreviewLine = {
+  row: BomIntakeRow;
+  rowNumbers: number[];
+  quantity: number | string;
+  status: BomIntakeRow["status"];
+};
+
+function groupBomPreviewRows(rows: BomIntakeRow[], grouped: boolean): BomPreviewLine[] {
+  const views = new Map<string, BomPreviewLine>();
+  const statusRank: Record<BomIntakeRow["status"], number> = { ok: 0, warning: 1, excluded: 2, error: 3 };
+  for (const row of rows) {
+    const normalized = row.normalized || {};
+    const mpn = String(normalized.mpn ?? row.raw.mpn ?? "").trim();
+    const parent = String(normalized.parent_mpn ?? row.raw.parent_mpn ?? "").trim();
+    const key = grouped && mpn ? `${mpn.toUpperCase()}::${parent.toUpperCase()}` : `line:${row.row_number}`;
+    const rawQuantity = normalized.quantity ?? row.raw.quantity ?? "";
+    const numericQuantity = rawQuantity === "" ? null : Number(rawQuantity);
+    const quantity: number | string = numericQuantity !== null && Number.isFinite(numericQuantity)
+      ? numericQuantity
+      : String(rawQuantity || "—");
+    const existing = views.get(key);
+    if (!existing) {
+      views.set(key, { row, rowNumbers: [row.row_number], quantity, status: row.status });
+      continue;
+    }
+    existing.rowNumbers.push(row.row_number);
+    if (typeof existing.quantity === "number" && typeof quantity === "number") {
+      existing.quantity += quantity;
+    }
+    if (statusRank[row.status] > statusRank[existing.status]) existing.status = row.status;
+  }
+  return [...views.values()];
+}
 function clearSavedBomSourceQuery(): void {
   if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
@@ -226,13 +306,20 @@ function reportedCountTotal(reports: Array<Record<string, unknown>>, field: stri
 
 export default function BomAnalyzerPage() {
   const session = useRequireSession();
+  const router = useRouter();
   const accessToken = session?.access_token || "";
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const preflightDialogRef = useRef<HTMLDialogElement>(null);
   const draftFileWriteRef = useRef<Promise<void> | null>(null);
+  const redirectingJobRef = useRef("");
+  const redirectTimerRef = useRef<number | null>(null);
   const [recentReports, setRecentReports] = useState<Array<Record<string, unknown>>>([]);
   const [reportsBusy, setReportsBusy] = useState(true);
   const [reportsError, setReportsError] = useState("");
   const [isDraggingBom, setIsDraggingBom] = useState(false);
+  const [isPreflightOpen, setIsPreflightOpen] = useState(false);
+  const [groupPreviewDuplicates, setGroupPreviewDuplicates] = useState(true);
+  const [analysisJob, setAnalysisJob] = useState<AnalyzeJob | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [projectName, setProjectName] = useState("");
   const [bomName, setBomName] = useState("");
@@ -261,7 +348,6 @@ export default function BomAnalyzerPage() {
   const [clearingBom, setClearingBom] = useState(false);
   const [ignoredTestDraft, setIgnoredTestDraft] = useState(false);
   const ignoredTestDraftRef = useRef(false);
-  const [backgroundNote, setBackgroundNote] = useState("");
   const [draftPersistNotice, setDraftPersistNotice] = useState("");
   const [validatedFileKey, setValidatedFileKey] = useState("");
   const [fileContentKey, setFileContentKey] = useState("");
@@ -314,14 +400,25 @@ export default function BomAnalyzerPage() {
 
   const refreshRecentReports = useCallback(() => {
     if (!session) return;
-    setReportsBusy(true);
+    const cachedReports = readRecentReportsCache(session);
+    setRecentReports(cachedReports || []);
+    if (cachedReports) {
+      setReportsBusy(false);
+    } else {
+      setReportsBusy(true);
+    }
     setReportsError("");
     listReports(session.access_token)
       .then((payload) => {
-        setRecentReports(payload.reports || []);
+        const reports = payload.reports || [];
+        writeRecentReportsCache(session, reports);
+        setRecentReports(reports);
+        setReportsError("");
       })
       .catch((err) => {
-        setReportsError(err instanceof Error ? err.message : "Reports could not load.");
+        if (!cachedReports) {
+          setReportsError(err instanceof Error ? err.message : "Reports could not load.");
+        }
       })
       .finally(() => {
         setReportsBusy(false);
@@ -338,14 +435,120 @@ export default function BomAnalyzerPage() {
     if (billingResult.status === "fulfilled") setBillingSnapshot(billingResult.value);
   }, [accessToken]);
 
-  useEffect(() => {
-    if (!accessToken) return;
+  function handleAnalyzeSuccess(job: AnalyzeJob) {
+    if (redirectingJobRef.current === job.id) return;
+    redirectingJobRef.current = job.id;
+    const summaryResult = parseAnalyzeSummary(job.result);
+    setAnalysisJob(job);
+    setAnalyzing(false);
+    setIsPreflightOpen(true);
+    if (!summaryResult) {
+      setAnalyzeError("Analyze returned an incomplete summary.");
+      clearFinishedAnalyzeJob(session || undefined);
+      return;
+    }
+    if (summaryResult.persisted === false) {
+      setAnalyzeError("Analysis completed but was not saved to your workspace. Retry the analysis.");
+      setSummary(null);
+      setAnalysisId(null);
+      clearFinishedAnalyzeJob(session || undefined);
+      return;
+    }
+
+    trackMarketingEventOnce(
+      "bom_uploaded",
+      `bom_uploaded:${summaryResult.analysis_id}`,
+      { flow: "saved-bom-analysis" },
+      "/bom-analyzer",
+    );
+    trackMarketingEventOnce(
+      "first_analysis_completed",
+      `first_analysis_completed:${session?.user_id || ""}`,
+      { flow: "saved-bom-analysis" },
+      "/bom-analyzer",
+    );
+    setSummary(summaryResult);
+    setAnalysisId(summaryResult.analysis_id);
+    setAnalyzeError("");
+    setOneTimeReportRequired(false);
+    rememberAnalysis({ ...summaryResult, filename: job.fileName }, session || undefined);
+    if (session) {
+      writeDraftMeta(
+        {
+          ...readDraftMeta(session),
+          summary: summaryResult,
+          analysisId: summaryResult.analysis_id,
+          analyzeError: "",
+          oneTimeReportRequired: false,
+        },
+        session,
+      );
+    }
+    clearSavedBomSourceQuery();
     refreshRecentReports();
-  }, [accessToken, refreshRecentReports]);
+    void refreshUsageAndBilling();
+
+    if (job.background) return;
+    setAnalysisJob({
+      ...job,
+      progress: {
+        job_id: job.id,
+        status: "succeeded",
+        stage: "complete",
+        processed: summaryResult.total_parts,
+        total: summaryResult.total_parts,
+        percent: 100,
+        status_message: "Analysis complete. Opening your saved report.",
+        eta_seconds: 0,
+        report_url: `/reports/${encodeURIComponent(summaryResult.analysis_id)}`,
+      },
+    });
+    redirectTimerRef.current = window.setTimeout(() => {
+      if (window.location.pathname === "/bom-analyzer") {
+        clearFinishedAnalyzeJob(session || undefined);
+        router.push(`/reports/${encodeURIComponent(summaryResult.analysis_id)}`);
+      } else {
+        redirectingJobRef.current = "";
+      }
+    }, 400);
+  }
+
+  function handleAnalyzeFailure(job: AnalyzeJob) {
+    setAnalysisJob(job);
+    setAnalyzing(false);
+    setAnalyzeError(job.error || "Analyze failed");
+    setOneTimeReportRequired(Boolean(job.oneTimeReportRequired));
+    if (session) {
+      writeDraftMeta(
+        {
+          ...readDraftMeta(session),
+          analyzeError: job.error || "Analyze failed",
+          oneTimeReportRequired: Boolean(job.oneTimeReportRequired),
+        },
+        session,
+      );
+    }
+    clearFinishedAnalyzeJob(session || undefined);
+  }
+
+  useEffect(() => () => {
+    if (redirectTimerRef.current !== null) window.clearTimeout(redirectTimerRef.current);
+  }, []);
 
   useEffect(() => {
+    if (!accessToken) return;
+    // The saved-report list powers the KPI cards and the Continue review card;
+    // fetch it in parallel with the plan and billing snapshots.
+    refreshRecentReports();
     void refreshUsageAndBilling();
-  }, [refreshUsageAndBilling]);
+  }, [accessToken, refreshRecentReports, refreshUsageAndBilling]);
+
+  useEffect(() => {
+    const dialog = preflightDialogRef.current;
+    if (!dialog) return;
+    if (isPreflightOpen && !dialog.open) dialog.showModal();
+    if (!isPreflightOpen && dialog.open) dialog.close();
+  }, [isPreflightOpen]);
 
   useEffect(() => {
     if (!session) return;
@@ -449,58 +652,17 @@ export default function BomAnalyzerPage() {
         }
       }
       const job = getActiveAnalyzeJob(session);
+      if (job) setAnalysisJob(job);
       if (job?.status === "running") {
         setAnalyzing(true);
+        setIsPreflightOpen(true);
         setBackgroundNote(
-          "Analysis continues in this browser session while you use other pages. Return here to see status.",
+          "Analysis is running. You can keep this window open or continue elsewhere.",
         );
       } else if (job?.status === "succeeded" && job.result) {
-        const summaryResult = parseAnalyzeSummary(job.result);
-        if (!summaryResult) {
-          setAnalyzeError("Analyze returned an incomplete summary.");
-          setAnalyzing(false);
-          clearFinishedAnalyzeJob(session);
-        } else if (summaryResult.persisted === false) {
-          setAnalyzeError(
-            "Analysis completed but was not saved to your workspace. Retry the analysis.",
-          );
-          setSummary(null);
-          setAnalysisId(null);
-          setAnalyzing(false);
-          clearFinishedAnalyzeJob(session);
-        } else {
-          trackMarketingEventOnce(
-            "bom_uploaded",
-            `bom_uploaded:${summaryResult.analysis_id}`,
-            { flow: "saved-bom-analysis" },
-            "/bom-analyzer",
-          );
-          trackMarketingEventOnce(
-            "first_analysis_completed",
-            `first_analysis_completed:${session.user_id || ""}`,
-            { flow: "saved-bom-analysis" },
-            "/bom-analyzer",
-          );
-          setSummary(summaryResult);
-          setAnalysisId(summaryResult.analysis_id);
-          setAnalyzing(false);
-          rememberAnalysis({ ...summaryResult, filename: job.fileName }, session);
-          persistMeta({
-            summary: summaryResult,
-            analysisId: summaryResult.analysis_id,
-            analyzeError: "",
-            oneTimeReportRequired: false,
-          });
-          clearFinishedAnalyzeJob(session);
-          clearSavedBomSourceQuery();
-          refreshRecentReports();
-          void refreshUsageAndBilling();
-        }
+        handleAnalyzeSuccess(job);
       } else if (job?.status === "failed") {
-        setAnalyzeError(job.error || "Analyze failed");
-        setOneTimeReportRequired(Boolean(job.oneTimeReportRequired));
-        setAnalyzing(false);
-        clearFinishedAnalyzeJob(session);
+        handleAnalyzeFailure(job);
       }
       setDraftReady(true);
     })();
@@ -514,85 +676,24 @@ export default function BomAnalyzerPage() {
   useEffect(() => {
     if (!session) return;
     return subscribeAnalyzeJob((job) => {
-      if (ignoredTestDraftRef.current) return;
-      if (!job) return;
-      if (job.ownerKey && job.ownerKey !== identityKey(session)) {
-        return;
-      }
+      if (ignoredTestDraftRef.current || !job) return;
+      if (job.ownerKey && job.ownerKey !== identityKey(session)) return;
+      setAnalysisJob(job);
       if (job.status === "running") {
         setAnalyzing(true);
+        setIsPreflightOpen(true);
         setAnalyzeError("");
-        setBackgroundNote(
-          "Analysis continues in this browser session while you use other pages. Return here to see status.",
-        );
         return;
       }
       if (job.status === "succeeded" && job.result) {
-        const summaryResult = parseAnalyzeSummary(job.result);
-        setAnalyzing(false);
-        if (!summaryResult) {
-          setAnalyzeError("Analyze returned an incomplete summary.");
-          clearFinishedAnalyzeJob(session);
-          return;
-        }
-        if (summaryResult.persisted === false) {
-          setAnalyzeError(
-            "Analysis completed but was not saved to your workspace. Retry the analysis.",
-          );
-          setSummary(null);
-          setAnalysisId(null);
-          clearFinishedAnalyzeJob(session);
-          return;
-        }
-        trackMarketingEventOnce(
-          "bom_uploaded",
-          `bom_uploaded:${summaryResult.analysis_id}`,
-          { flow: "saved-bom-analysis" },
-          "/bom-analyzer",
-        );
-        trackMarketingEventOnce(
-          "first_analysis_completed",
-          `first_analysis_completed:${session.user_id || ""}`,
-          { flow: "saved-bom-analysis" },
-          "/bom-analyzer",
-        );
-        setSummary(summaryResult);
-        setAnalysisId(summaryResult.analysis_id);
-        setAnalyzeError("");
-        setOneTimeReportRequired(false);
-        rememberAnalysis({ ...summaryResult, filename: job.fileName }, session);
-        writeDraftMeta(
-          {
-            ...readDraftMeta(session),
-            summary: summaryResult,
-            analysisId: summaryResult.analysis_id,
-            analyzeError: "",
-            oneTimeReportRequired: false,
-          },
-          session,
-        );
-        clearFinishedAnalyzeJob(session);
-        clearSavedBomSourceQuery();
-        refreshRecentReports();
-        void refreshUsageAndBilling();
+        handleAnalyzeSuccess(job);
         return;
       }
-      if (job.status === "failed") {
-        setAnalyzing(false);
-        setAnalyzeError(job.error || "Analyze failed");
-        setOneTimeReportRequired(Boolean(job.oneTimeReportRequired));
-        writeDraftMeta(
-          {
-            ...readDraftMeta(session),
-            analyzeError: job.error || "Analyze failed",
-            oneTimeReportRequired: Boolean(job.oneTimeReportRequired),
-          },
-          session,
-        );
-        clearFinishedAnalyzeJob(session);
-      }
+      if (job.status === "failed") handleAnalyzeFailure(job);
     }, session);
-  }, [session, refreshRecentReports]);
+  // The handler closures only change when their session-scoped request helpers change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, refreshRecentReports, refreshUsageAndBilling]);
 
   useEffect(() => {
     if (!session || !draftReady || ignoredTestDraftRef.current) return;
@@ -670,6 +771,9 @@ export default function BomAnalyzerPage() {
     selectedFileKeyRef.current = "";
     setFileContentKey("");
     setFile(next);
+    setIsPreflightOpen(true);
+    setGroupPreviewDuplicates(true);
+    setAnalysisJob(null);
     setValidation(null);
     // A new file never inherits another file's mapping or corrections.
     setIntake(nextIntake);
@@ -682,8 +786,12 @@ export default function BomAnalyzerPage() {
     setAnalyzeError("");
     setAnalysisPackError("");
     setOneTimeReportRequired(false);
-    setBackgroundNote("");
     setValidating(Boolean(next));
+    if (!/\.(csv|xlsx)$/i.test(next.name)) {
+      setValidating(false);
+      setValidationError("Choose a .csv or .xlsx BOM file.");
+      return;
+    }
     if (next.size > 10 * 1024 * 1024) {
       setValidating(false);
       setValidationError("BOM file must be 10 MB or smaller.");
@@ -749,6 +857,8 @@ export default function BomAnalyzerPage() {
   async function onClearBom() {
     if (!session || analyzing || validating || clearingBom) return;
     setClearingBom(true);
+    setIsPreflightOpen(false);
+    setAnalysisJob(null);
     ++validationRequestIdRef.current;
     selectedFileKeyRef.current = "";
     if (fileInputRef.current) fileInputRef.current.value = "";
@@ -772,7 +882,6 @@ export default function BomAnalyzerPage() {
     setAnalyzeError("");
     setAnalysisPackError("");
     setOneTimeReportRequired(false);
-    setBackgroundNote("");
     ignoredTestDraftRef.current = false;
     setIgnoredTestDraft(false);
     clearDraftMeta(session);
@@ -793,8 +902,8 @@ export default function BomAnalyzerPage() {
       const text = await response.text();
       const sample = new File([text], "Cadivor_sample_BOM.csv", { type: "text/csv" });
       setProjectName("Sample controller project");
-      await onFileChosen(sample);
       setBomName("Sample controller BOM");
+      await onFileChosen(sample);
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : "Could not load the sample BOM.");
     }
@@ -835,6 +944,16 @@ export default function BomAnalyzerPage() {
     void runValidation(file, requestId, fileContentKey, intake);
   }
 
+  function onColumnRoleChange(roleId: string, columnIndex: string) {
+    if (!validation) return;
+    const nextMapping = { ...(intake.columnMapping ?? validation.applied_mapping ?? {}) };
+    for (const [index, role] of Object.entries(nextMapping)) {
+      if (role === roleId) nextMapping[index] = "ignore";
+    }
+    if (columnIndex) nextMapping[columnIndex] = roleId;
+    setIntake({ ...intake, columnMapping: nextMapping });
+  }
+
   const intakeDirty = intakeSignature(intake) !== intakeSignature(appliedIntake);
 
   function onAnalyze() {
@@ -850,10 +969,8 @@ export default function BomAnalyzerPage() {
     setOneTimeReportRequired(false);
     setSummary(null);
     setAnalysisId(null);
-    setBackgroundNote(
-      "Analysis continues in this browser session while you use other pages. Return here to see status for your account.",
-    );
-    startAnalyzeJob(
+    setIsPreflightOpen(true);
+    const job = startAnalyzeJob(
       file,
       session.access_token,
       {
@@ -865,7 +982,15 @@ export default function BomAnalyzerPage() {
       },
       session,
     );
+    setAnalysisJob(job);
     setAnalyzing(true);
+  }
+
+  function onContinueInBackground() {
+    if (!analyzing) return;
+    markAnalyzeJobBackground(session || undefined);
+    setIsPreflightOpen(false);
+    router.push("/");
   }
 
   const validationMatchesFile = Boolean(
@@ -900,8 +1025,26 @@ export default function BomAnalyzerPage() {
       !analyzing &&
       !validating,
   );
+  const hasValidationColumns = Boolean(validation && validation.columns?.length);
+  const previewLines = groupBomPreviewRows(validation?.rows || [], groupPreviewDuplicates);
+  const detectedRows = (validation?.row_count || 0) + (validation?.blank_rows_skipped || 0);
+  const validLineCount =
+    (validation?.counts?.rows_clean || 0) + (validation?.counts?.rows_with_warnings || 0);
+  const needsReviewCount =
+    (validation?.counts?.rows_with_warnings || 0) + (validation?.counts?.rows_with_errors || 0);
+  const analysisProgress = analysisJob?.progress;
+  const progressTotal = analysisProgress?.total || validation?.unique_part_count || 0;
+  const progressProcessed = analysisProgress?.processed || 0;
+  const progressPercent = Math.min(100, Math.max(0, analysisProgress?.percent || 0));
+  const elapsedSeconds = analysisJob
+    ? Math.max(1, (Date.now() - Date.parse(analysisJob.startedAt)) / 1000)
+    : 1;
+  const estimatedSeconds =
+    analysisProgress?.eta_seconds ??
+    (progressProcessed > 0 && progressTotal > progressProcessed
+      ? Math.max(1, Math.ceil((progressTotal - progressProcessed) / (progressProcessed / elapsedSeconds)))
+      : null);
 
-  const savedAnalysisId = String(analysisId || summary?.analysis_id || "");
   const usageLimits = asRecord(planUsageSnapshot?.limits);
   const usage = asRecord(planUsageSnapshot?.usage);
   const overageCredits = asRecord(usage.overage_credits);
@@ -920,41 +1063,6 @@ export default function BomAnalyzerPage() {
   const analysisPackLabel = analysisPackCredits > 0
     ? `Buy ${analysisPackCredits.toLocaleString()} more analyses${analysisPackPrice ? ` · ${analysisPackPrice} one time` : ""}`
     : "Buy analysis pack";
-  const primary = savedAnalysisId
-    ? {
-        label: "Review risk findings",
-        href: `/detailed-risk-report?analysis_id=${encodeURIComponent(savedAnalysisId)}`,
-      }
-    : analyzing
-      ? { label: "Analysis in progress…", disabled: true }
-      : validating
-        ? { label: "Validating…", disabled: true }
-        : file && validationMatchesFile && intakeDirty
-          ? { label: "Re-check with my changes", action: "recheck" as const }
-          : analyzeError
-          ? { label: "Retry analysis", action: "retry-analyze" as const }
-          : canAnalyze
-            ? { label: "Analyze BOM", action: "analyze" as const }
-            : file && validationMatchesFile && validation && !validation.can_analyze
-              ? { label: "Fix file and re-check", action: "choose-file" as const }
-              : { label: "Choose BOM file", action: "choose-file" as const };
-
-  function handlePrimary() {
-    if ("disabled" in primary && primary.disabled) return;
-    if (!("action" in primary)) return;
-    if (primary.action === "choose-file") {
-      fileInputRef.current?.click();
-      return;
-    }
-    if (primary.action === "recheck") {
-      onRecheck();
-      return;
-    }
-    if (primary.action === "analyze" || primary.action === "retry-analyze") {
-      onAnalyze();
-    }
-  }
-
   return (
     <Shell session={session}>
       <div className="cv-bom-page">
@@ -1029,15 +1137,13 @@ export default function BomAnalyzerPage() {
           </div>
         </div>
 
-      <div
-        className={`cv-bom-workspace-grid${file ? " cv-bom-workspace-grid--review" : ""}`}
-      >
+      <div className="cv-bom-workspace-grid">
         <section className="cv-card pad cv-bom-create-card">
           <div>
             <span className="cv-eyebrow cv-bom-create-eyebrow">New analysis</span>
             <h2 className="cv-card-title">Create a BOM analysis</h2>
             <p className="cv-card-subtitle">
-              Add project details, upload the file, then review validation before analysis.
+              Upload a CSV or XLSX file. Preflight opens in a centered review window before analysis.
             </p>
             {loadingSavedBom ? (
               <div className="cv-evidence-context" role="status" style={{ marginTop: 10 }}>
@@ -1058,11 +1164,6 @@ export default function BomAnalyzerPage() {
             ) : null}
           </div>
 
-          {backgroundNote && analyzing ? (
-            <p className="cv-small-note cv-bom-background-note" role="status">
-              {backgroundNote}
-            </p>
-          ) : null}
           {draftPersistNotice ? (
             <p className="cv-bom-validation-warnings" role="status">
               {draftPersistNotice}
@@ -1096,37 +1197,7 @@ export default function BomAnalyzerPage() {
             </div>
           ) : null}
 
-          <div className="cv-bom-fields cv-bom-fields-grid">
-            <label className="cv-field">
-              <span>Project</span>
-              <input
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-                placeholder="e.g. Motor controller"
-                disabled={analyzing || clearingBom}
-              />
-            </label>
-            <label className="cv-field">
-              <span>BOM name</span>
-              <input
-                value={bomName}
-                onChange={(e) => setBomName(e.target.value)}
-                placeholder="Defaults to filename"
-                disabled={analyzing || clearingBom}
-              />
-            </label>
-            <label className="cv-field">
-              <span>Revision</span>
-              <input
-                value={revision}
-                onChange={(e) => setRevision(e.target.value)}
-                placeholder="e.g. A"
-                disabled={analyzing || clearingBom}
-              />
-            </label>
-          </div>
-
-          <div
+remove page metadata fields          <div
             className={`cv-upload-zone cv-bom-upload-zone cv-bom-dropzone${isDraggingBom ? " is-dragging" : ""}`}
             onDragOver={(event: DragEvent<HTMLDivElement>) => {
               event.preventDefault();
@@ -1146,8 +1217,8 @@ export default function BomAnalyzerPage() {
             <h3>{file ? (sourceAnalysisId ? savedBomNameForAnalysis || bomName : file.name) : "Drop your BOM file here"}</h3>
             <p>
               {sourceAnalysisId
-                ? "This saved BOM is ready to analyze. Review the part list below or choose a different file."
-                : "Choose a CSV or XLSX file, or drag it into this area. Add Parent MPN and Line Type columns for assembly-level risk roll-ups."}
+                ? "This saved BOM is ready to analyze. Review the part list in the preflight window or choose a different file."
+                : "Choose a CSV or XLSX file, or drag it here. Preflight will open automatically so you can review the lines before analysis. Add Parent MPN and Line Type columns for assembly-level risk roll-ups."}
             </p>
             <div className="cv-bom-upload-controls">
               <label className="cv-bom-file-picker">
@@ -1157,11 +1228,25 @@ export default function BomAnalyzerPage() {
                   type="file"
                   accept=".csv,.xlsx"
                   disabled={analyzing || validating || clearingBom}
-                  onChange={(e) => void onFileChosen(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const selected = e.target.files?.[0] || null;
+                    e.currentTarget.value = "";
+                    if (selected) void onFileChosen(selected);
+                  }}
                 />
                 <small>{file ? file.name : "CSV or XLSX · up to 10 MB"}</small>
               </label>
               <div className="cv-bom-upload-actions">
+                {file && !isPreflightOpen ? (
+                  <button
+                    type="button"
+                    className="cv-button small"
+                    onClick={() => setIsPreflightOpen(true)}
+                    disabled={analyzing || clearingBom}
+                  >
+                    Review preflight
+                  </button>
+                ) : null}
                 {file ? (
                   <button
                     type="button"
@@ -1192,219 +1277,27 @@ export default function BomAnalyzerPage() {
             </div>
           </div>
 
-          {file ? (
-            <section className="cv-bom-validation" aria-live="polite">
-              <div className="cv-bom-validation-heading">
-                <h3 className="cv-card-title">Validation preview</h3>
-                <p className="cv-card-subtitle">
-                  Uses the same parse path as analysis. Analysis stays disabled until required checks pass.
-                  Row counts are source BOM rows before part aggregation. Nothing is guessed: unclear columns and values are flagged for you.
-                </p>
-              </div>
-              {validating ? (
-                <p className="cv-bom-recent-state" role="status">
-                  Validating columns and part counts…
-                </p>
-              ) : null}
-              {validation ? (
-                <>
-                  <dl className="cv-bom-validation-stats">
-                    <div>
-                      <dt>Rows</dt>
-                      <dd>{validation.row_count}</dd>
-                    </div>
-                    <div>
-                      <dt>Unique parts</dt>
-                      <dd>{validation.unique_part_count}</dd>
-                    </div>
-                    <div>
-                      <dt>Columns detected</dt>
-                      <dd>{validation.detected_columns.length}</dd>
-                    </div>
-                    <div>
-                      <dt>Ready to analyze</dt>
-                      <dd>{validation.can_analyze ? "Yes" : "No"}</dd>
-                    </div>
-                  </dl>
-                  {validation.columns?.length ? (
-                    <BomIntakeReview
-                      validation={validation}
-                      options={intake}
-                      onChange={setIntake}
-                      onApply={onRecheck}
-                      dirty={intakeDirty}
-                      busy={validating || analyzing}
-                    />
-                  ) : (
-                    <>
-                  {validation.detected_columns.length ? (
-                    <div className="cv-bom-column-list">
-                      <p className="cv-small-note">Detected columns</p>
-                      <ul>
-                        {validation.detected_columns.map((col) => (
-                          <li key={`${col.source}-${col.normalized}`}>
-                            <strong>{col.source}</strong>
-                            <span>→ {col.normalized || "unmapped"}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-                  {validation.errors.length ? (
-                    <div className="cv-error" role="alert">
-                      <strong>Validation errors</strong>
-                      <ul>
-                        {validation.errors.map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                      {validation.missing_required.length ? (
-                        <p className="cv-small-note" style={{ marginTop: 8 }}>
-                          Missing required: {validation.missing_required.join(", ")}
-                        </p>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {validation.warnings.length ? (
-                    <div className="cv-bom-validation-warnings" role="status">
-                      <strong>Warnings</strong>
-                      <ul>
-                        {validation.warnings.map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-                    </>
-                  )}
-                </>
-              ) : null}
-              {validationError && !validation?.errors.length ? (
-                <div className="cv-error" role="alert">
-                  {validationError}
-                </div>
-              ) : null}
-            </section>
-          ) : null}
-
-          {analyzeError ? (
-            <div className="cv-error" role="alert">
-              {analyzeError}
-              <p className="cv-small-note" style={{ marginTop: 8 }}>
-                Your selected file and project details are still available. Fix the issue, then retry analysis.
-              </p>
-              {oneTimeReportRequired || reachedMonthlyLimit ? (
-                <div style={{ marginTop: 10 }}>
-                  {canBuyAnalysisPack ? (
-                    <div style={{ marginBottom: 10 }}>
-                      <button
-                        className="cv-button primary"
-                        type="button"
-                        disabled={analysisPackBusy}
-                        onClick={() => void onBuyAnalysisPack("limit")}
-                      >
-                        {analysisPackBusy ? "Opening checkout…" : analysisPackLabel}
-                      </button>
-                      <p className="cv-small-note" style={{ marginTop: 6 }}>
-                        Add analysis capacity to your subscription, then return here and retry this BOM.
-                      </p>
-                    </div>
-                  ) : reachedMonthlyLimit ? (
-                    <p style={{ margin: "0 0 10px" }}>
-                      <Link href="/settings?tab=billing">Review plan and usage options</Link>
-                    </p>
-                  ) : null}
-                  {analysisPackError ? <p role="alert" style={{ margin: "0 0 10px" }}>{analysisPackError}</p> : null}
-                  {oneTimeReportRequired ? (
-                    <>
-                      <Link
-                        className="cv-button"
-                        href="/single-bom-report"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        Open one-time report purchase
-                      </Link>
-                      <p className="cv-small-note" style={{ marginTop: 8 }}>
-                        Keep this BOM open. After checkout is confirmed, return here and run the analysis; your selected file will still be ready.
-                      </p>
-                    </>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {summary ? (
-            <div className="cv-bom-success" role="status">
-              <p className="cv-bom-summary">
-                Saved {userFacingLabel(summary.project_name || summary.bom_name, "BOM analysis")}
-                {summary.has_hierarchy
-                  ? ` · assembly roll-up ${summary.top_rolled_risk || "n/a"}`
-                  : ""}{" "}
-                · {summary.total_parts} parts · health{" "}
-                {summary.health_score != null
-                  ? summary.health_score
-                  : summary.health_status === "Needs verification"
-                    ? "Needs verification"
-                    : "—"}
-              </p>
-              <p className="cv-small-note">
-                Your analysis is saved. Other workspace pages remain available while you review it.
-                {sourceAnalysisId ? " The previous saved report is unchanged; this report contains the new Procurement snapshot." : ""}
-              </p>
-              <Link
-                className="cv-button"
-                href={`/procurement?analysis_id=${encodeURIComponent(String(summary.analysis_id || ""))}`}
-                style={{ width: "fit-content" }}
+          {file && !isPreflightOpen ? (
+            <div className="cv-bom-preflight-reopen" role="status">
+              <strong>{analyzing ? "Analysis is running in the preflight window." : "BOM file ready for review."}</strong>
+              <span>
+                {validationError || analyzeError ||
+                  (validating ? "Checking columns and source lines…" : "Open the centered preflight window to review mappings, quantities, and source lines.")}
+              </span>
+              <button
+                type="button"
+                className="cv-button small"
+                onClick={() => setIsPreflightOpen(true)}
+                disabled={analyzing}
               >
-                Open this report in Procurement
-              </Link>
-              <section className="cv-bom-next-step" aria-labelledby="cv-bom-next-step-title">
-                <span className="cv-eyebrow">Next step</span>
-                <h3 id="cv-bom-next-step-title">Review the highest-priority finding</h3>
-                <p>Open the risk review to inspect flagged parts and their evidence before deciding what to do next.</p>
-              </section>
-            </div>
-          ) : null}
-
-          {file || savedAnalysisId || analyzing || analyzeError ? (
-            <div className="cv-bom-analyze-actions cv-bom-primary-cta">
-              {"href" in primary && primary.href ? (
-                <Link className="cv-button primary" href={primary.href}>
-                  {primary.label}
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  className="cv-button primary"
-                  disabled={
-                    ("disabled" in primary && primary.disabled) ||
-                    (("action" in primary) && (primary.action === "analyze" || primary.action === "retry-analyze")
-                      ? !canAnalyze
-                      : false)
-                  }
-                  onClick={handlePrimary}
-                >
-                  {primary.label}
-                </button>
-              )}
-              {canAnalyze && (! ("action" in primary) || primary.action !== "analyze") ? (
-                <button
-                  type="button"
-                  className="cv-button"
-                  disabled={!canAnalyze}
-                  onClick={onAnalyze}
-                >
-                  Analyze BOM
-                </button>
-              ) : null}
+                Review preflight
+              </button>
             </div>
           ) : null}
         </section>
 
         <aside className="cv-bom-side-cards" aria-label="Saved review and getting started">
-          {!file && !savedAnalysisId && !analyzing && !analyzeError && latestSavedReport ? (
+          {latestSavedReport ? (
             <section className="cv-card pad cv-bom-side-card cv-bom-resume-card" aria-labelledby="cv-bom-resume-title">
               <span className="cv-eyebrow">Continue your work</span>
               <h2 id="cv-bom-resume-title" className="cv-card-title">Continue a saved review</h2>
@@ -1437,14 +1330,31 @@ export default function BomAnalyzerPage() {
             </section>
           ) : null}
 
-          {!file && !savedAnalysisId && !analyzing && !analyzeError && !latestSavedReport && reportsBusy ? (
-            <section className="cv-card pad cv-bom-side-card" aria-live="polite">
-              <h2 className="cv-card-title">Your saved work</h2>
-              <p className="cv-bom-recent-state">Loading saved analyses…</p>
+          {!latestSavedReport && reportsBusy ? (
+            <section
+              className="cv-card pad cv-bom-side-card cv-bom-resume-card cv-bom-resume-skeleton"
+              aria-label="Loading your saved review"
+              aria-busy="true"
+              role="status"
+            >
+              <span className="cv-eyebrow">Continue your work</span>
+              <span className="cv-bom-skeleton-line is-heading" />
+              <span className="cv-bom-skeleton-line is-subtitle" />
+              <span className="cv-bom-skeleton-summary">
+                <span className="cv-bom-skeleton-line" />
+                <span className="cv-bom-skeleton-line is-short" />
+                <span className="cv-bom-skeleton-line is-medium" />
+              </span>
+              <span className="cv-bom-skeleton-action" />
+              <span className="cv-bom-skeleton-steps">
+                <span className="cv-bom-skeleton-line is-medium" />
+                <span className="cv-bom-skeleton-line is-medium" />
+                <span className="cv-bom-skeleton-line is-medium" />
+              </span>
             </section>
           ) : null}
 
-          {!file && !savedAnalysisId && !analyzing && !analyzeError && !latestSavedReport && !reportsBusy && !reportsError ? (
+          {!latestSavedReport && !reportsBusy && !reportsError ? (
             <section className="cv-card pad cv-bom-side-card cv-bom-checklist-card" aria-labelledby="cv-bom-first-run-title">
               <span className="cv-eyebrow">A simple workflow</span>
               <h2 id="cv-bom-first-run-title" className="cv-card-title">Get started</h2>
@@ -1474,7 +1384,7 @@ export default function BomAnalyzerPage() {
             </section>
           ) : null}
 
-          {!file && !savedAnalysisId && !analyzing && !analyzeError && reportsError ? (
+          {!latestSavedReport && reportsError ? (
             <section className="cv-card pad cv-bom-side-card" aria-labelledby="cv-bom-recent-error-title">
               <h2 id="cv-bom-recent-error-title" className="cv-card-title">Continue your review</h2>
               <p className="cv-bom-recent-state" role="alert">
@@ -1569,6 +1479,349 @@ export default function BomAnalyzerPage() {
             )}
           </section>
       </div>
+      <dialog
+        ref={preflightDialogRef}
+        className="cv-bom-import-modal"
+        aria-labelledby="cv-bom-import-title"
+        onCancel={(event) => {
+          event.preventDefault();
+          if (!analyzing) setIsPreflightOpen(false);
+        }}
+      >
+        <div className="cv-bom-import-shell">
+          <header className="cv-bom-modal-header">
+            <div className="cv-bom-modal-heading">
+              <span className="cv-eyebrow">{analyzing ? "BOM analysis" : "BOM import"}</span>
+              <h2 id="cv-bom-import-title">{analyzing ? "Analysis in progress" : "BOM Import & Preflight"}</h2>
+              <p>{file?.name || "No BOM file selected"}</p>
+            </div>
+            {!analyzing ? (
+              <div className="cv-bom-modal-header-actions">
+                <button
+                  type="button"
+                  className="cv-button small"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={validating || clearingBom}
+                >
+                  Replace File
+                </button>
+                <button
+                  type="button"
+                  className="cv-button small"
+                  onClick={() => setIsPreflightOpen(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+            {!analyzing ? (
+              <div className="cv-bom-modal-fields">
+                <label className="cv-field">
+                  <span>Project</span>
+                  <input
+                    value={projectName}
+                    onChange={(event) => setProjectName(event.target.value)}
+                    placeholder="e.g. Motor controller"
+                    disabled={clearingBom}
+                  />
+                </label>
+                <label className="cv-field">
+                  <span>BOM name</span>
+                  <input
+                    value={bomName}
+                    onChange={(event) => setBomName(event.target.value)}
+                    placeholder="Defaults to filename"
+                    disabled={clearingBom}
+                  />
+                </label>
+                <label className="cv-field">
+                  <span>Revision</span>
+                  <input
+                    value={revision}
+                    onChange={(event) => setRevision(event.target.value)}
+                    placeholder="e.g. A"
+                    disabled={clearingBom}
+                  />
+                </label>
+              </div>
+            ) : null}
+          </header>
+
+          {analysisJob?.status === "succeeded" && summary ? (
+            <div className="cv-bom-analysis-complete" role="status">
+              <span className="cv-bom-analysis-complete-mark" aria-hidden="true">✓</span>
+              <p className="cv-eyebrow">Analysis complete</p>
+              <h3>Analysis Complete!</h3>
+              <p>
+                {summary.total_parts} components checked. Your report is saved and ready.
+              </p>
+              <Link className="cv-button primary small" href={`/reports/${encodeURIComponent(summary.analysis_id)}`}>
+                View Report <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+          ) : analyzing ? (
+            <section className="cv-bom-progress-view" aria-label="BOM analysis progress">
+              <div className="cv-bom-progress-intro">
+                <span className="cv-bom-progress-orbit" aria-hidden="true"><span /></span>
+                <div>
+                  <p className="cv-eyebrow">Live analysis</p>
+                  <h3>Analyzing {bomName || file?.name || "BOM"} ({progressTotal || "…"} components)...</h3>
+                  <p className="cv-bom-eta">
+                    Estimated time remaining: {estimatedSeconds !== null ? `~${estimatedSeconds} seconds` : analysisProgress?.stage === "finalizing" ? "finishing report save" : "calculating from live checks"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="cv-bom-progress-meter-row">
+                <div
+                  className="cv-bom-progress-meter"
+                  role="progressbar"
+                  aria-label="BOM analysis progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progressPercent}
+                >
+                  <span style={{ width: `${progressPercent}%` }} />
+                </div>
+                <strong>{progressPercent}%</strong>
+              </div>
+              <p className="cv-bom-progress-counter">
+                <strong>{progressPercent}%</strong> · {progressProcessed.toLocaleString()} of {progressTotal.toLocaleString()} parts checked
+              </p>
+
+              <ol className="cv-bom-progress-stages" aria-label="Analysis stages">
+                <li className={analysisProgress?.stage === "normalizing" ? "is-active" : "is-complete"}>
+                  <span className="cv-bom-progress-stage-mark" aria-hidden="true">{analysisProgress?.stage === "normalizing" ? "⟳" : "✓"}</span>
+                  <span><strong>Stage 1: Normalizing MPNs & manufacturer aliases</strong><small>Preparing component identities and duplicate lines.</small></span>
+                </li>
+                <li className={analysisProgress?.stage === "suppliers" ? "is-active" : ["finalizing", "complete"].includes(analysisProgress?.stage || "") ? "is-complete" : ""}>
+                  <span className="cv-bom-progress-stage-mark" aria-hidden="true">{analysisProgress?.stage === "suppliers" ? "⟳" : ["finalizing", "complete"].includes(analysisProgress?.stage || "") ? "✓" : "2"}</span>
+                  <span><strong>Stage 2: Querying authorized suppliers (DigiKey, Mouser, Newark)</strong><small>{progressProcessed.toLocaleString()} of {progressTotal.toLocaleString()} components checked</small></span>
+                </li>
+                <li className={analysisProgress?.stage === "finalizing" ? "is-active" : analysisProgress?.stage === "complete" ? "is-complete" : ""}>
+                  <span className="cv-bom-progress-stage-mark" aria-hidden="true">{analysisProgress?.stage === "finalizing" ? "⟳" : analysisProgress?.stage === "complete" ? "✓" : "3"}</span>
+                  <span><strong>Stage 3: Calculating risk scores, compliance & alternates</strong><small>Finalizing risk scoring, report checks, and saved analysis.</small></span>
+                </li>
+              </ol>
+
+              <p className="cv-bom-progress-ticker" role="status" aria-live="polite">
+                <span className="cv-bom-progress-ticker-dot" aria-hidden="true" />
+                {analysisProgress?.status_message || "Preparing the first component checks…"}
+              </p>
+              <button type="button" className="cv-bom-background-link" onClick={onContinueInBackground}>
+                Continue in Background <span aria-hidden="true">→</span>
+              </button>
+            </section>
+          ) : (
+            <>
+              <div className="cv-bom-preflight-summary" aria-label="BOM preflight summary">
+                <div><span>Detected rows</span><strong>{validation ? detectedRows.toLocaleString() : "—"}</strong></div>
+                <div><span>Valid lines</span><strong>{validation ? validLineCount.toLocaleString() : "—"}</strong></div>
+                <div><span>Blank rows</span><strong>{validation ? (validation.blank_rows_skipped || 0).toLocaleString() : "—"}</strong></div>
+                <div><span>Needs review</span><strong>{validation ? needsReviewCount.toLocaleString() : "—"}</strong></div>
+                <div><span>Total BOM Qty</span><strong>{validation?.total_quantity != null ? validation.total_quantity.toLocaleString() : "—"}</strong></div>
+              </div>
+
+              <div className="cv-bom-preflight-content">
+                <section className="cv-bom-preflight-step" aria-labelledby="cv-bom-mapping-heading">
+                  <div className="cv-bom-preflight-step-heading">
+                    <span className="cv-bom-step-number">1</span>
+                    <div><h3 id="cv-bom-mapping-heading">Column role mapping</h3><p>Confirm which source columns identify each component field.</p></div>
+                  </div>
+                  {hasValidationColumns ? (
+                    <div className="cv-bom-role-map-wrap">
+                      <table className="cv-bom-role-map">
+                        <thead><tr><th>Field</th><th>Column from file</th><th>Match status</th></tr></thead>
+                        <tbody>
+                          {[
+                            { id: "mpn", label: "MPN" },
+                            { id: "manufacturer", label: "Manufacturer" },
+                            { id: "quantity", label: "Quantity" },
+                            { id: "description", label: "Description" },
+                          ].map((role) => {
+                            const effectiveMapping = intake.columnMapping ?? validation?.applied_mapping ?? {};
+                            const mappedColumn = validation?.columns?.find((column) => effectiveMapping[String(column.index)] === role.id);
+                            const statusLabel = !mappedColumn
+                              ? "Needs mapping"
+                              : intake.columnMapping
+                                ? "Manually mapped"
+                                : validation?.mapping_source === "user"
+                                  ? "Confirmed"
+                                  : "Auto-matched";
+                            const statusClass = !mappedColumn ? "is-review" : intake.columnMapping || validation?.mapping_source === "user" ? "is-manual" : "is-matched";
+                            return (
+                              <tr key={role.id}>
+                                <th scope="row">{role.label}</th>
+                                <td>
+                                  <select
+                                    aria-label={`Source column for ${role.label}`}
+                                    value={mappedColumn ? String(mappedColumn.index) : ""}
+                                    disabled={validating || analyzing}
+                                    onChange={(event) => onColumnRoleChange(role.id, event.target.value)}
+                                  >
+                                    <option value="">Select a column</option>
+                                    {validation?.columns?.map((column) => (
+                                      <option key={column.index} value={String(column.index)}>{column.source}</option>
+                                    ))}
+                                  </select>
+                                </td>
+                                <td><span className={`cv-bom-match-pill ${statusClass}`}>{statusLabel}</span></td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : validating ? (
+                    <p className="cv-bom-preflight-loading" role="status">Checking column headers and source rows…</p>
+                  ) : (
+                    <p className="cv-bom-preflight-loading">No column mapping is available yet. Replace the file or retry validation.</p>
+                  )}
+                </section>
+
+                <section className="cv-bom-preflight-step" aria-labelledby="cv-bom-preview-heading">
+                  <div className="cv-bom-preflight-step-heading cv-bom-preview-heading-row">
+                    <span className="cv-bom-step-number">2</span>
+                    <div><h3 id="cv-bom-preview-heading">Preview parsed lines</h3><p>Check quantities and part identities before the analysis starts.</p></div>
+                    <label className="cv-bom-group-toggle">
+                      <input
+                        type="checkbox"
+                        checked={groupPreviewDuplicates}
+                        onChange={(event) => setGroupPreviewDuplicates(event.target.checked)}
+                        disabled={!validation?.rows?.length}
+                      />
+                      <span>Group duplicate parts in preview</span>
+                    </label>
+                  </div>
+                  <p className="cv-bom-preview-note">Grouping summarizes repeated MPN + Parent MPN lines in this preview. The saved analysis retains the original source lines.</p>
+                  {validating ? <p className="cv-bom-preflight-loading" role="status">Updating the preview with your latest choices…</p> : null}
+                  {validation?.rows?.length ? (
+                    <>
+                      <div className="cv-bom-preview-count">
+                        Showing {validation.rows_shown ?? validation.rows.length} of {validation.rows_total ?? validation.rows.length} source lines · {previewLines.length} preview rows
+                        {validation.rows_truncated ? " · flagged rows are included first" : ""}
+                      </div>
+                      <div className="cv-bom-preview-scroll">
+                        <table className="cv-bom-preview-table">
+                          <thead><tr><th>Source line</th><th>Status</th><th>MPN</th><th>Manufacturer</th><th>Qty</th><th>Description</th></tr></thead>
+                          <tbody>
+                            {previewLines.map((line) => {
+                              const normalized = line.row.normalized || {};
+                              const mpn = String(normalized.mpn ?? line.row.raw.mpn ?? "—");
+                              const manufacturer = String(normalized.manufacturer ?? line.row.raw.manufacturer ?? "—");
+                              const description = String(normalized.description ?? line.row.raw.description ?? "—");
+                              const statusLabel = line.status === "error" ? "Fix needed" : line.status === "warning" || line.status === "excluded" ? "Review" : "Ready";
+                              return (
+                                <tr key={line.rowNumbers.join("-")} className={`is-${line.status}`}>
+                                  <td>{line.rowNumbers.join(", ")}</td>
+                                  <td><span className={`cv-bom-preview-status is-${line.status}`}>{statusLabel}</span></td>
+                                  <td className="cv-bom-preview-mpn">{mpn}</td>
+                                  <td>{manufacturer}</td>
+                                  <td>{typeof line.quantity === "number" ? line.quantity.toLocaleString() : line.quantity}</td>
+                                  <td className="cv-bom-preview-description" title={description}>{description}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  ) : validating ? null : <p className="cv-bom-preflight-loading">No source lines are ready to preview.</p>}
+                  {validation?.errors?.length ? (
+                    <div className="cv-error cv-bom-modal-validation-errors" role="alert">
+                      <strong>Fix before analysis</strong>
+                      <ul>{validation.errors.map((message) => <li key={message}>{message}</li>)}</ul>
+                    </div>
+                  ) : null}
+                  {validation?.warnings?.length ? (
+                    <details className="cv-bom-modal-validation-warnings">
+                      <summary>Validation notes ({validation.warnings.length})</summary>
+                      <ul>{validation.warnings.map((message) => <li key={message}>{message}</li>)}</ul>
+                    </details>
+                  ) : null}
+                  {validationError && !validation?.errors?.length ? <p className="cv-error" role="alert">{validationError}</p> : null}
+                  {intakeDirty ? (
+                    <div className="cv-bom-preflight-dirty" role="status">
+                      <span>Column roles or line corrections changed. Re-check to apply them before analysis.</span>
+                      <button type="button" className="cv-button small" disabled={validating || analyzing} onClick={onRecheck}>
+                        Re-check with my changes
+                      </button>
+                    </div>
+                  ) : null}
+                  {validation?.rows?.length ? (
+                    <details className="cv-bom-line-details">
+                      <summary>Review or correct individual source lines ({validation.rows_total ?? validation.rows.length})</summary>
+                      <BomIntakeReview
+                        validation={validation}
+                        options={intake}
+                        onChange={setIntake}
+                        onApply={onRecheck}
+                        dirty={intakeDirty}
+                        busy={validating || analyzing}
+                        showHeader={false}
+                        showStats={false}
+                        showMapping={false}
+                        showOptions={true}
+                        showIssues={false}
+                        showRows={true}
+                        showNotes={true}
+                        showApply={false}
+                      />
+                    </details>
+                  ) : null}
+                </section>
+
+                {analyzeError ? (
+                  <div className="cv-error cv-bom-modal-analyze-error" role="alert">
+                    <strong>Analysis could not be completed</strong>
+                    <p>{analyzeError}</p>
+                    <p className="cv-small-note">Your selected file and project details are still available. Resolve the issue, then retry.</p>
+                    {oneTimeReportRequired || reachedMonthlyLimit ? (
+                      <div className="cv-bom-analysis-limit-actions">
+                        {canBuyAnalysisPack ? (
+                          <div>
+                            <button className="cv-button small" type="button" disabled={analysisPackBusy} onClick={() => void onBuyAnalysisPack("limit")}>
+                              {analysisPackBusy ? "Opening checkout…" : analysisPackLabel}
+                            </button>
+                            <p className="cv-small-note">Add analysis capacity to your subscription, then retry this BOM.</p>
+                          </div>
+                        ) : reachedMonthlyLimit ? <p><Link href="/settings?tab=billing">Review plan and usage options</Link></p> : null}
+                        {analysisPackError ? <p role="alert">{analysisPackError}</p> : null}
+                        {oneTimeReportRequired ? (
+                          <div>
+                            <Link className="cv-button small" href="/single-bom-report" target="_blank" rel="noreferrer">Open one-time report purchase</Link>
+                            <p className="cv-small-note">Keep this BOM open. Return here after checkout, then retry the analysis.</p>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              <footer className="cv-bom-modal-footer">
+                <p>
+                  {validating
+                    ? "Preflight is updating. Analysis will unlock when checks finish."
+                    : intakeDirty
+                      ? "Re-check your changes before running the analysis."
+                      : validation?.can_analyze
+                        ? `${validation.unique_part_count.toLocaleString()} unique components are ready to analyze.`
+                        : validationError || "Resolve required column or line issues before analysis."}
+                </p>
+                <button
+                  type="button"
+                  className="cv-button primary cv-bom-run-analysis"
+                  onClick={onAnalyze}
+                  disabled={!canAnalyze}
+                >
+                  {analyzeError ? "Retry BOM Analysis →" : "Run BOM Analysis →"}
+                </button>
+              </footer>
+            </>
+          )}
+        </div>
+      </dialog>
       </div>
     </Shell>
   );

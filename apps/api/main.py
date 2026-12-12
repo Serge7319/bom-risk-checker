@@ -90,6 +90,7 @@ from apps.api import marketing_analytics  # noqa: E402
 from apps.api import account_admin_service  # noqa: E402
 from apps.api.marketing_attribution import sanitize_marketing_attribution  # noqa: E402
 from apps.api import plan_limits  # noqa: E402
+from apps.api import bom_analysis_jobs  # noqa: E402
 from apps.api import invitation_email  # noqa: E402
 from apps.api import supplier_lookup  # noqa: E402
 from apps.api import one_time_report_service  # noqa: E402
@@ -730,8 +731,77 @@ async def boms_analyze(request: Request) -> JSONResponse:
     ctx, denied = await _auth_context_async(request)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
-    form = await request.form()
-    return await _analyze_bom_form(request, ctx, form, allow_one_time_purchase=True)
+
+    raw_job_id = str(request.headers.get("x-cadivor-analysis-job-id") or "").strip()
+    job_id = raw_job_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", raw_job_id) else ""
+    workspace_id = str(ctx["workspace_id"])
+    progress_callback: Callable[..., None] | None = None
+    if job_id:
+        bom_analysis_jobs.create_job(job_id, workspace_id)
+
+        def progress_callback(**event: Any) -> None:
+            bom_analysis_jobs.update_job(
+                job_id,
+                workspace_id,
+                stage=str(event.get("stage") or "normalizing"),
+                processed=int(event.get("processed") or 0),
+                total=int(event.get("total") or 0),
+                status_message=str(event.get("status_message") or "BOM analysis is running."),
+            )
+
+    try:
+        form = await request.form()
+    except Exception:
+        if job_id:
+            bom_analysis_jobs.fail_job(
+                job_id, workspace_id, status_message="The uploaded form could not be read."
+            )
+        return _json({"detail": "Expected a multipart/form-data upload."}, 400)
+
+    try:
+        result = await _analyze_bom_form(
+            request,
+            ctx,
+            form,
+            allow_one_time_purchase=True,
+            progress_callback=progress_callback,
+        )
+    except Exception as exc:  # noqa: BLE001
+        if job_id:
+            bom_analysis_jobs.fail_job(
+                job_id, workspace_id, status_message=str(exc) or "BOM analysis could not be completed."
+            )
+        raise
+    if job_id:
+        try:
+            payload = json.loads(result.body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = {}
+        analysis_id = str(payload.get("analysis_id") or "").strip()
+        if analysis_id and (result.status_code == 200 or payload.get("persisted") is True):
+            bom_analysis_jobs.complete_job(
+                job_id,
+                workspace_id,
+                report_url="/reports/" + analysis_id,
+                total=int(payload.get("total_parts") or payload.get("total") or 0),
+            )
+        else:
+            detail = str(payload.get("detail") or "BOM analysis could not be completed.")
+            bom_analysis_jobs.fail_job(job_id, workspace_id, status_message=detail)
+    return result
+
+
+async def boms_analyze_job(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    job_id = str(request.path_params.get("job_id") or "").strip()
+    if not job_id or len(job_id) > 128:
+        return _json({"detail": "Analysis job not found."}, 404)
+    job = bom_analysis_jobs.get_job(job_id, str(ctx["workspace_id"]))
+    if not job:
+        return _json({"detail": "Analysis job not found."}, 404)
+    return _json(job, headers={"Cache-Control": "no-store"})
 
 
 async def developer_api_analyze_post(request: Request) -> JSONResponse:
@@ -795,6 +865,7 @@ async def _analyze_bom_form(
     form: Any,
     *,
     allow_one_time_purchase: bool,
+    progress_callback: Callable[..., None] | None = None,
 ) -> JSONResponse:
     upload = form.get("file")
     if upload is None:
@@ -964,6 +1035,13 @@ async def _analyze_bom_form(
                         400,
                     )
     unique_part_count = int(preview.get("unique_part_count") or 0)
+    if progress_callback:
+        progress_callback(
+            stage="normalizing",
+            processed=0,
+            total=unique_part_count,
+            status_message=f"Normalizing part numbers and manufacturer aliases for {unique_part_count} components.",
+        )
 
     analysis_id = str(uuid.uuid4())
     reserved_order_id = ""
@@ -1038,7 +1116,8 @@ async def _analyze_bom_form(
 
     access_token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
     try:
-        report = analyze_upload(
+        report = await run_in_threadpool(
+            analyze_upload,
             filename=filename,
             payload=payload,
             workspace_id=ctx["workspace_id"],
@@ -1049,6 +1128,7 @@ async def _analyze_bom_form(
             derived_from_analysis_id=derived_from_analysis_id,
             applied_decision_ids=applied_decision_ids,
             used_decision_ids=used_decision_ids,
+            progress_callback=progress_callback,
             **intake_options,
         )
     except PersistenceNotConfiguredError as exc:
@@ -6836,6 +6916,7 @@ app = Starlette(
         ),
         Route("/settings/security", security_status_get, methods=["GET"]),
         Route("/boms/validate", boms_validate, methods=["POST"]),
+        Route("/boms/jobs/{job_id}", boms_analyze_job, methods=["GET"]),
         Route("/boms/analyze", boms_analyze, methods=["POST"]),
         Route("/reports", reports_list, methods=["GET"]),
         Route("/report-presets", report_presets_get, methods=["GET"]),

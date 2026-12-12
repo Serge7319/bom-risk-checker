@@ -64,9 +64,32 @@ type Props = {
   dirty: boolean;
   /** A check or an analysis is in flight. */
   busy: boolean;
+  showHeader?: boolean;
+  showStats?: boolean;
+  showMapping?: boolean;
+  showOptions?: boolean;
+  showIssues?: boolean;
+  showRows?: boolean;
+  showNotes?: boolean;
+  showApply?: boolean;
 };
 
-export function BomIntakeReview({ validation, options, onChange, onApply, dirty, busy }: Props) {
+export function BomIntakeReview({
+  validation,
+  options,
+  onChange,
+  onApply,
+  dirty,
+  busy,
+  showHeader = true,
+  showStats = true,
+  showMapping = true,
+  showOptions = true,
+  showIssues = true,
+  showRows = true,
+  showNotes = true,
+  showApply = true,
+}: Props) {
   const fields = useMemo(() => validation.fields || [], [validation.fields]);
   const columns = validation.columns || [];
   const rows = validation.rows || [];
@@ -126,19 +149,22 @@ export function BomIntakeReview({ validation, options, onChange, onApply, dirty,
 
   return (
     <div className="cv-intake" data-testid="bom-intake-review">
-      <div className="cv-intake-heading">
-        <h4>Review before analysis</h4>
-        <p className="cv-small-note">
-          {validation.format ? `${validation.format.toUpperCase()} file` : "File"}
-          {validation.sheet ? ` · sheet “${validation.sheet}”` : ""}
-          {validation.header_row ? ` · header on row ${validation.header_row}` : ""}
-          {validation.supplier_profile && validation.supplier_profile.id !== "generic"
-            ? ` · column names look like: ${validation.supplier_profile.label} (guessed from column names only)`
-            : ""}
-          . Nothing is analyzed until you choose Analyze.
-        </p>
-      </div>
+      {showHeader ? (
+        <div className="cv-intake-heading">
+          <h4>Review before analysis</h4>
+          <p className="cv-small-note">
+            {validation.format ? `${validation.format.toUpperCase()} file` : "File"}
+            {validation.sheet ? ` · sheet “${validation.sheet}”` : ""}
+            {validation.header_row ? ` · header on row ${validation.header_row}` : ""}
+            {validation.supplier_profile && validation.supplier_profile.id !== "generic"
+              ? ` · column names look like: ${validation.supplier_profile.label} (guessed from column names only)`
+              : ""}
+            . Nothing is analyzed until you choose Analyze.
+          </p>
+        </div>
+      ) : null}
 
+      {showStats ? (
       <dl className="cv-bom-validation-stats">
         <div>
           <dt>Rows needing a fix</dt>
@@ -157,8 +183,9 @@ export function BomIntakeReview({ validation, options, onChange, onApply, dirty,
           <dd>{validation.corrections_applied ?? 0}</dd>
         </div>
       </dl>
+      ) : null}
 
-      {columns.length ? (
+      {showMapping && columns.length ? (
         <section aria-labelledby="intake-mapping-title" className="cv-intake-section">
           <h5 id="intake-mapping-title">1. Check column roles</h5>
           <p className="cv-small-note">
@@ -230,6 +257,7 @@ export function BomIntakeReview({ validation, options, onChange, onApply, dirty,
         </section>
       ) : null}
 
+      {showOptions ? (
       <section aria-labelledby="intake-options-title" className="cv-intake-section">
         <h5 id="intake-options-title">2. Sourcing options</h5>
         <label className="cv-intake-check">
@@ -276,8 +304,9 @@ export function BomIntakeReview({ validation, options, onChange, onApply, dirty,
           </label>
         ) : null}
       </section>
+      ) : null}
 
-      {validation.errors.length ? (
+      {showIssues && validation.errors.length ? (
         <div className="cv-error" role="alert">
           <strong>Fix before analysis</strong>
           <ul>
@@ -287,7 +316,7 @@ export function BomIntakeReview({ validation, options, onChange, onApply, dirty,
           </ul>
         </div>
       ) : null}
-      {validation.warnings.length ? (
+      {showIssues && validation.warnings.length ? (
         <div className="cv-bom-validation-warnings" role="status">
           <strong>Review these</strong>
           <ul>
@@ -298,10 +327,10 @@ export function BomIntakeReview({ validation, options, onChange, onApply, dirty,
         </div>
       ) : null}
 
-      {rows.length ? (
+      {showRows && rows.length ? (
         <section aria-labelledby="intake-rows-title" className="cv-intake-section">
           <div className="cv-intake-rows-head">
-            <h5 id="intake-rows-title">3. Review rows</h5>
+            <h5 id="intake-rows-title">Review and correct source lines</h5>
             <div role="group" aria-label="Which rows to show" className="cv-intake-filter">
               <button
                 type="button"
@@ -426,7 +455,7 @@ export function BomIntakeReview({ validation, options, onChange, onApply, dirty,
         </section>
       ) : null}
 
-      {notes.length ? (
+      {showNotes && notes.length ? (
         <details className="cv-intake-notes">
           <summary>File notes ({notes.length})</summary>
           <ul>
@@ -437,7 +466,7 @@ export function BomIntakeReview({ validation, options, onChange, onApply, dirty,
         </details>
       ) : null}
 
-      {dirty ? (
+      {showApply && dirty ? (
         <div className="cv-intake-apply" role="status">
           <p>
             You changed the mapping, options, or {pendingCorrections ? `${pendingCorrections} value(s)` : "values"}.

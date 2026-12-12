@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import pandas as pd
 
@@ -629,21 +629,42 @@ def _part_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def analyze_rows(frame: pd.DataFrame) -> list[dict[str, Any]]:
+def analyze_rows(
+    frame: pd.DataFrame,
+    *,
+    progress_callback: Callable[..., None] | None = None,
+) -> list[dict[str, Any]]:
     """Run the preserved exact-part supplier and risk workflow for each BOM row."""
     records = [row.to_dict() for _, row in frame.iterrows()]
     if len(records) <= 1:
-        return [_part_analysis(record) for record in records]
+        results = [_part_analysis(record) for record in records]
+        if progress_callback:
+            progress_callback(
+                stage="suppliers",
+                processed=len(results),
+                total=len(records),
+                status_message=f"Checked {len(results)}/{len(records)} components · supplier evidence checks complete.",
+            )
+        return results
     results: list[dict[str, Any] | None] = [None] * len(records)
     workers = min(5, len(records))
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {executor.submit(_part_analysis, row): index for index, row in enumerate(records)}
+        processed = 0
         for future in as_completed(futures):
             index = futures[future]
             try:
                 results[index] = future.result()
             except Exception:
                 results[index] = _part_analysis_failure(records[index])
+            processed += 1
+            if progress_callback:
+                progress_callback(
+                    stage="suppliers",
+                    processed=processed,
+                    total=len(records),
+                    status_message=f"Checked {processed}/{len(records)} components · collecting supplier evidence.",
+                )
     return [row for row in results if row is not None]
 
 

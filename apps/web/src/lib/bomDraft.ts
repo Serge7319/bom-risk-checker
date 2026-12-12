@@ -12,6 +12,8 @@ import {
 import {
   clearFinishedAnalyzeJob as clearFinishedAnalyzeJobBase,
   getActiveAnalyzeJob as getActiveAnalyzeJobBase,
+  markAnalyzeJobBackground as markAnalyzeJobBackgroundBase,
+  markAnalyzeJobNotificationShown as markAnalyzeJobNotificationShownBase,
   identityKey as jobIdentityKey,
   parseAnalyzeSummary,
   resetAnalyzeJobsForTests as resetAnalyzeJobsForTestsBase,
@@ -52,6 +54,12 @@ export function subscribeAnalyzeJob(
   session?: SessionIdentity,
 ) {
   return subscribeAnalyzeJobBase(listener, session);
+}
+export function markAnalyzeJobBackground(session?: SessionIdentity): void {
+  markAnalyzeJobBackgroundBase(session);
+}
+export function markAnalyzeJobNotificationShown(session?: SessionIdentity): void {
+  markAnalyzeJobNotificationShownBase(session);
 }
 export function clearFinishedAnalyzeJob(session?: SessionIdentity): void {
   clearFinishedAnalyzeJobBase(session);
@@ -365,7 +373,7 @@ export function startAnalyzeJob(
     token,
     meta,
     session,
-    async (f, t, m) => analyzeBom(f as File, t, m),
+    async (f, t, m, onProgress, jobId) => analyzeBom(f as File, t, m, jobId, onProgress),
     (err) => ({
       message: err instanceof Error ? err.message : "Analyze failed",
       oneTimeReportRequired:

@@ -1,6 +1,6 @@
 /** In-memory analyze jobs scoped by authenticated user + workspace. */
 
-import type { AnalyzeSummary, BomIntakeOptions } from "./api";
+import type { AnalyzeSummary, BomAnalyzeProgress, BomIntakeOptions } from "./api";
 
 export type AnalyzeJobStatus = "idle" | "running" | "succeeded" | "failed";
 
@@ -21,6 +21,9 @@ export type AnalyzeJob = {
   result?: AnalyzeJobResult;
   error?: string;
   oneTimeReportRequired?: boolean;
+  progress?: BomAnalyzeProgress;
+  background?: boolean;
+  notificationShown?: boolean;
 };
 
 export type JobSessionIdentity = {
@@ -41,6 +44,8 @@ export type AnalyzeRunner = (
     sourceAnalysisId?: string;
     intake?: BomIntakeOptions;
   },
+  onProgress: (progress: BomAnalyzeProgress) => void,
+  jobId: string,
 ) => Promise<AnalyzeJobResult>;
 
 const activeJobsByOwner = new Map<string, AnalyzeJob>();
@@ -65,6 +70,13 @@ function ownerListeners(ownerKey: string): Set<JobListener> {
 function emitJob(ownerKey: string) {
   const job = activeJobsByOwner.get(ownerKey) || null;
   for (const listener of ownerListeners(ownerKey)) listener(job);
+}
+
+function createJobId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return "job-" + crypto.randomUUID();
+  }
+  return "job-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
 }
 
 /** Runtime guard so incomplete API payloads cannot be treated as AnalyzeSummary. */
@@ -133,8 +145,9 @@ export function startAnalyzeJobWithRunner(
   const existing = activeJobsByOwner.get(ownerKey);
   if (existing?.status === "running") return existing;
 
+  const jobId = createJobId();
   const job: AnalyzeJob = {
-    id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    id: jobId,
     ownerKey,
     workspaceId: session?.workspace_id,
     status: "running",
@@ -143,41 +156,77 @@ export function startAnalyzeJobWithRunner(
     projectName: meta.projectName || "",
     bomName: meta.bomName || "",
     revision: meta.revision || "A",
+    progress: {
+      job_id: jobId,
+      status: "running",
+      stage: "normalizing",
+      processed: 0,
+      total: 0,
+      percent: 0,
+      status_message: "Preparing the BOM for analysis.",
+      eta_seconds: null,
+    },
   };
   activeJobsByOwner.set(ownerKey, job);
   emitJob(ownerKey);
 
-  void runner(file, token, meta)
+  const updateProgress = (progress: BomAnalyzeProgress) => {
+    const current = activeJobsByOwner.get(ownerKey);
+    if (!current || current.id !== job.id || current.status !== "running") return;
+    const previousPercent = current.progress?.percent || 0;
+    const nextProgress = {
+      ...progress,
+      job_id: job.id,
+      percent: Math.max(previousPercent, Math.min(99, progress.percent)),
+    };
+    activeJobsByOwner.set(ownerKey, { ...current, progress: nextProgress });
+    emitJob(ownerKey);
+  };
+
+  void runner(file, token, meta, updateProgress, job.id)
     .then((result) => {
       const current = activeJobsByOwner.get(ownerKey);
       if (!current || current.id !== job.id || current.ownerKey !== ownerKey) return;
       const summary = parseAnalyzeSummary(result);
       if (!summary) {
         activeJobsByOwner.set(ownerKey, {
-          ...job,
+          ...current,
           status: "failed",
           finishedAt: new Date().toISOString(),
           error: "Analyze returned an incomplete summary.",
+          progress: { ...(current.progress as BomAnalyzeProgress), status: "failed" },
         });
         emitJob(ownerKey);
         return;
       }
       if (summary.persisted === false) {
         activeJobsByOwner.set(ownerKey, {
-          ...job,
+          ...current,
           status: "failed",
           finishedAt: new Date().toISOString(),
           error:
             "Analysis completed but was not saved to your workspace. Retry the analysis.",
+          progress: { ...(current.progress as BomAnalyzeProgress), status: "failed" },
         });
         emitJob(ownerKey);
         return;
       }
       activeJobsByOwner.set(ownerKey, {
-        ...job,
+        ...current,
         status: "succeeded",
         finishedAt: new Date().toISOString(),
         result: summary,
+        progress: {
+          job_id: job.id,
+          status: "succeeded",
+          stage: "complete",
+          processed: summary.total_parts,
+          total: summary.total_parts,
+          percent: 100,
+          status_message: "Analysis complete. Opening your saved report.",
+          eta_seconds: 0,
+          report_url: `/reports/${encodeURIComponent(summary.analysis_id)}`,
+        },
       });
       emitJob(ownerKey);
     })
@@ -186,16 +235,33 @@ export function startAnalyzeJobWithRunner(
       if (!current || current.id !== job.id || current.ownerKey !== ownerKey) return;
       const mapped = onErrorPayload?.(err);
       activeJobsByOwner.set(ownerKey, {
-        ...job,
+        ...current,
         status: "failed",
         finishedAt: new Date().toISOString(),
         error: mapped?.message || (err instanceof Error ? err.message : "Analyze failed"),
         oneTimeReportRequired: Boolean(mapped?.oneTimeReportRequired),
+        progress: { ...(current.progress as BomAnalyzeProgress), status: "failed" },
       });
       emitJob(ownerKey);
     });
 
   return job;
+}
+
+export function markAnalyzeJobBackground(session?: JobSessionIdentity): void {
+  const ownerKey = identityKey(session);
+  const job = activeJobsByOwner.get(ownerKey);
+  if (!job || job.status !== "running") return;
+  activeJobsByOwner.set(ownerKey, { ...job, background: true });
+  emitJob(ownerKey);
+}
+
+export function markAnalyzeJobNotificationShown(session?: JobSessionIdentity): void {
+  const ownerKey = identityKey(session);
+  const job = activeJobsByOwner.get(ownerKey);
+  if (!job || job.status !== "succeeded" || job.notificationShown) return;
+  activeJobsByOwner.set(ownerKey, { ...job, notificationShown: true });
+  emitJob(ownerKey);
 }
 
 export function clearFinishedAnalyzeJob(session?: JobSessionIdentity): void {
