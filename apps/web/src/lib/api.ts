@@ -1247,6 +1247,7 @@ export async function recordDecision(
     verified_primary_evidence?: boolean;
     decision_candidate_scope?: "primary" | "all_selected";
     verification_evidence?: string;
+    qualification_workflow?: "component-qualification-v1";
     comparison_snapshot?: Record<string, unknown> | null;
   },
   datasheets?: { a?: File | null; b?: File | null },
