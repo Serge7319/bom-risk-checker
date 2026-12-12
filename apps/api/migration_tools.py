@@ -7,6 +7,7 @@ synthetic-preview when present.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pandas as pd
@@ -942,6 +943,7 @@ def compare_parts_payload(
             },
             "evidence_sources": evidence_sources,
             "datasheet_identity": comparison.get("datasheet_identity") or {},
+        "supplier_evidence": engine_result.get("supplier_evidence") or {},
             "review_warnings": comparison.get("review_warnings") or [],
             "comparison": {
                 k: comparison.get(k)
@@ -963,6 +965,191 @@ def compare_parts_payload(
             },
         }
     )
+
+
+def bom_component_compare_payload(
+    *,
+    workspace_id: str,
+    analysis_id: str | None,
+    part_a: str,
+    manufacturer_a: str,
+    candidates: list[dict[str, str]],
+    user_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare up to three candidate MPNs with one original using the shared family-aware engine."""
+    original = str(part_a or "").strip()
+    normalized_candidates = [
+        {
+            "mpn": str(item.get("mpn") or "").strip(),
+            "manufacturer": str(item.get("manufacturer") or "").strip(),
+            "description": str(item.get("description") or "").strip()[:500],
+            "category": str(item.get("category") or "").strip()[:120],
+        }
+        for item in candidates
+        if isinstance(item, dict) and str(item.get("mpn") or "").strip()
+    ]
+    results: list[dict[str, Any]] = []
+    excluded: list[dict[str, str]] = []
+    with ThreadPoolExecutor(
+        max_workers=max(1, min(3, len(normalized_candidates))),
+        thread_name_prefix="bom-alternate-compare",
+    ) as executor:
+        futures = [
+            executor.submit(
+                compare_parts_payload,
+                workspace_id=workspace_id,
+                part_a=original,
+                part_b=item["mpn"],
+                analysis_id=analysis_id,
+                manufacturer_a=manufacturer_a,
+                manufacturer_b=item["manufacturer"],
+                use_latest_if_missing=False,
+            )
+            for item in normalized_candidates
+        ]
+        for item, future in zip(normalized_candidates, futures):
+            try:
+                comparison = future.result()
+            except Exception as exc:  # noqa: BLE001
+                excluded.append({
+                    "mpn": item["mpn"],
+                    "reason": str(exc)[:240] or "Live comparison could not be completed.",
+                })
+                continue
+            if not isinstance(comparison, dict) or not comparison.get("ok"):
+                excluded.append({
+                    "mpn": item["mpn"],
+                    "reason": str((comparison or {}).get("detail") or "Live comparison could not be completed.")[:240],
+                })
+                continue
+            if comparison.get("family_mismatch"):
+                excluded.append({
+                    "mpn": item["mpn"],
+                    "reason": (
+                        "Detected component family does not match the original; it was removed from the comparison."
+                    ),
+                })
+                continue
+            cards = comparison.get("part_cards") if isinstance(comparison.get("part_cards"), dict) else {}
+            candidate_card = cards.get("b") if isinstance(cards.get("b"), dict) else {}
+            item["manufacturer"] = (
+                str(comparison.get("manufacturer_b") or candidate_card.get("manufacturer") or item["manufacturer"]).strip()
+            )
+            results.append({"candidate": item, "comparison": comparison})
+
+    synthesis = ""
+    synthesis_source = "rule-based fallback"
+    synthesis_notice = ""
+    ai_usage = None
+    context = {
+        "original": {
+            "mpn": original,
+            "manufacturer": manufacturer_a,
+            "family": (results[0]["comparison"].get("family_display_name") or results[0]["comparison"].get("family"))
+            if results else "General electronic component",
+        },
+        "candidate_comparisons": [
+            {
+                "mpn": item["candidate"]["mpn"],
+                "manufacturer": item["candidate"]["manufacturer"],
+                "family": item["comparison"].get("family_display_name") or item["comparison"].get("family"),
+                "finding": item["comparison"].get("finding"),
+                "family_mismatch": item["comparison"].get("family_mismatch"),
+                "rows": [
+                    {
+                        "attribute": row.get("Attribute"),
+                        "original": row.get("Part A"),
+                        "candidate": row.get("Part B"),
+                        "assessment": row.get("Assessment"),
+                    }
+                    for row in (item["comparison"].get("rows") or [])
+                    if isinstance(row, dict)
+                ][:48],
+                "supplier_evidence": item["comparison"].get("supplier_evidence"),
+                "source_a": item["comparison"].get("source_a"),
+                "source_b": item["comparison"].get("source_b"),
+            }
+            for item in results
+        ],
+        "grounding_rule": "Use only these exact-MPN comparison rows and verified supplier evidence. Unknown values stay unknown.",
+    }
+    fallback_findings = "; ".join(
+        f"{item['candidate']['mpn']}: {item['comparison'].get('finding') or 'needs engineering review'}"
+        for item in results
+    ) or "No candidate passed category and identity checks"
+    synthesis = (
+        f"Category-aware live comparison for {original} returned {fallback_findings}. "
+        "No alternate is certified as drop-in by this summary; verify all parameter, package, lifecycle, compliance, and system differences against exact manufacturer evidence."
+    )
+    try:
+        from src.services.engineering_ai import EngineeringAI
+        assistant = EngineeringAI()
+        reservation = None
+        plan_limits_module = None
+        if assistant.configured:
+            from apps.api import plan_limits as plan_limits_module
+            reservation = plan_limits_module.reserve_ai_credit(user_context, action="question")
+            if not reservation.get("reserved"):
+                synthesis_notice = "AI synthesis could not run because an Ask Cadivor credit was unavailable; the comparison table remains available."
+            else:
+                ai_usage = reservation.get("usage")
+        if not assistant.configured or (reservation and reservation.get("reserved")):
+            question = (
+                "Write exactly two concise sentences of engineering assessment for this original and its selected alternates. "
+                "Use only the supplied comparison data. State whether evidence indicates a packaging variant, parametric change, or unresolved fit; "
+                "never claim pin-to-pin or form-fit-function unless the evidence explicitly proves it. Name material spec differences and state when PCB, firmware, or assembly verification is needed."
+            )
+            response = assistant.ask(question=question, context=context, history=[])
+            if str(response.answer or "").strip():
+                synthesis = str(response.answer).strip()[:1200]
+                synthesis_source = str(response.provider or "AI").strip()
+            if reservation and reservation.get("reserved"):
+                if response.provider == "openai":
+                    ai_usage = reservation.get("usage")
+                    if str(reservation.get("source") or "") == "topup":
+                        plan_limits_module.finish_ai_credit(
+                            user_context,
+                            reservation_id=str(reservation.get("reservation_id") or ""),
+                            source="topup",
+                            commit=True,
+                        )
+                elif not (reservation.get("usage") or {}).get("is_admin") and plan_limits_module is not None:
+                    plan_limits_module.release_ai_credit(
+                        user_context,
+                        usage_month=str((reservation.get("usage") or {}).get("month") or ""),
+                        cost=int(reservation.get("cost") or 1),
+                        source=str(reservation.get("source") or "monthly"),
+                        reservation_id=str(reservation.get("reservation_id") or ""),
+                    )
+    except Exception as exc:  # noqa: BLE001
+        if "reservation" in locals() and reservation and reservation.get("reserved") and plan_limits_module is not None:
+            try:
+                plan_limits_module.release_ai_credit(
+                    user_context,
+                    usage_month=str((reservation.get("usage") or {}).get("month") or ""),
+                    cost=int(reservation.get("cost") or 1),
+                    source=str(reservation.get("source") or "monthly"),
+                    reservation_id=str(reservation.get("reservation_id") or ""),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        synthesis_notice = str(exc)[:200] or "AI synthesis is unavailable; the comparison table remains available."
+
+    for item in results:
+        item["comparison"]["engineering_synthesis"] = synthesis
+        item["comparison"]["synthesis_source"] = synthesis_source
+    return _json_safe({
+        "ok": True,
+        "analysis_id": analysis_id,
+        "part_a": original,
+        "manufacturer_a": manufacturer_a,
+        "candidates": results,
+        "excluded_candidates": excluded,
+        "engineering_synthesis": synthesis,
+        "synthesis_source": synthesis_source,
+        "synthesis_notice": synthesis_notice,
+        "ai_usage": ai_usage,
+    })
 
 
 def _comparison_source_label(
