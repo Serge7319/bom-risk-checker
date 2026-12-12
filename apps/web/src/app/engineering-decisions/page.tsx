@@ -347,6 +347,13 @@ function EngineeringDecisionsPageInner() {
                       </td>
                       <td>
                         <div>{cleanUserText(record.rationale)}</div>
+                        {record.verification_evidence ? (
+                          <div className="cv-small-note">
+                            Verification evidence: {/^(https):\\/\\//i.test(record.verification_evidence)
+                              ? <a href={record.verification_evidence} target="_blank" rel="noreferrer">Open evidence link</a>
+                              : cleanUserText(record.verification_evidence)}
+                          </div>
+                        ) : null}
                         {record.validation_checks?.length ? (
                           <div className="cv-small-note">
                             Checks completed: {record.validation_checks.map((item) => item.replaceAll("_", " ")).join(" · ")}
