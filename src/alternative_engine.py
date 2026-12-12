@@ -1696,6 +1696,8 @@ def suggest_alternatives_v2(
     *,
     original_manufacturer: str = "",
     include_family_search: bool = True,
+    original_data: Mapping[str, Any] | None = None,
+    supplier_retry_limit: int | None = None,
 ) -> list:
     """
     Suggest candidate alternatives using supplier-derived metadata.
@@ -1707,23 +1709,50 @@ def suggest_alternatives_v2(
     """
     global _LAST_ALTERNATIVE_DISCOVERY
 
-    identity = call_supplier_with_retry(
-        resolve_engineering_part_identity,
-        original_part_number,
+    preloaded_original = dict(original_data) if isinstance(original_data, Mapping) else None
+    preloaded_mpn = str(
+        (preloaded_original or {}).get("manufacturer_part_number")
+        or (preloaded_original or {}).get("mpn")
+        or ""
+    ).strip()
+    try:
+        from src.normalizer import normalize_part_number
+
+        preloaded_is_exact = bool(
+            preloaded_original
+            and preloaded_original.get("supplier_data_verified")
+            and normalize_part_number(preloaded_mpn)
+            == normalize_part_number(original_part_number)
+        )
+    except Exception:
+        preloaded_is_exact = False
+
+    identity = (
+        preloaded_original
+        if preloaded_is_exact
+        else call_supplier_with_retry(
+            resolve_engineering_part_identity,
+            original_part_number,
+            retry_limit=supplier_retry_limit,
+        )
     )
     canonical_part_number = str(
         identity.get("manufacturer_part_number") or original_part_number
     ).strip()
 
     try:
-        original_data = _enrich_part_data_from_suppliers(
-            get_best_part_data(
-                original_part_number,
-                manufacturer=str(original_manufacturer or "").strip(),
+        if preloaded_original is not None:
+            resolved_original_data = _enrich_part_data_from_suppliers(preloaded_original)
+        else:
+            lookup_kwargs: dict[str, Any] = {}
+            if str(original_manufacturer or "").strip():
+                lookup_kwargs["manufacturer"] = str(original_manufacturer or "").strip()
+            if supplier_retry_limit is not None:
+                lookup_kwargs["supplier_retry_limit"] = supplier_retry_limit
+            resolved_original_data = _enrich_part_data_from_suppliers(
+                get_best_part_data(original_part_number, **lookup_kwargs)
             )
-            if str(original_manufacturer or "").strip()
-            else get_best_part_data(original_part_number)
-        )
+        original_data = resolved_original_data
     except Exception:
         original_data = {
             "manufacturer_part_number": canonical_part_number,
@@ -1734,14 +1763,15 @@ def suggest_alternatives_v2(
         discovery = discover_alternative_candidates(
             canonical_part_number,
             original_data=original_data,
+            supplier_retry_limit=supplier_retry_limit,
         )
     else:
         discovery = discover_alternative_candidates(
             canonical_part_number,
             include_family_search=False,
             original_data=original_data,
+            supplier_retry_limit=supplier_retry_limit,
         )
-    _LAST_ALTERNATIVE_DISCOVERY = discovery
     supplier_results = list(discovery.get("candidates") or [])
 
     original_feature_text = " ".join(
