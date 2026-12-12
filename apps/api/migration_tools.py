@@ -1578,8 +1578,38 @@ def ask_cadivor_payload(
     question: str,
     history: list[dict[str, str]] | None = None,
     user_context: dict[str, Any] | None = None,
+    mode: str = "bom",
 ) -> dict[str, Any]:
-    """Grounded Ask Cadivor against a saved analysis (local fallback without OpenAI)."""
+    """Answer BOM questions from a saved analysis or route product questions."""
+    clean_q = str(question or "").strip()
+    if not clean_q:
+        return {
+            "ok": False,
+            "status": STATUS_FAILED,
+            "detail": "Enter an engineering question.",
+        }
+
+    from apps.api.cadivor_product_guide import (
+        build_product_guide_answer,
+        is_navigation_question,
+    )
+
+    selected_mode = str(mode or "bom").strip().lower()
+    use_product_guide = selected_mode == "guide" or (
+        selected_mode == "auto" and is_navigation_question(clean_q)
+    )
+    if use_product_guide:
+        report = (
+            _require_analysis(analysis_id, workspace_id=workspace_id)
+            if analysis_id
+            else None
+        )
+        return build_product_guide_answer(
+            question=clean_q,
+            history=history,
+            report=report,
+        )
+
     from src.services.engineering_ai import EngineeringAI, EngineeringAIError
 
     report = _require_analysis(analysis_id, workspace_id=workspace_id)
@@ -1589,14 +1619,6 @@ def ask_cadivor_payload(
             "status": STATUS_FAILED,
             "detail": "Saved analysis required. Open a report, then ask a question.",
         }
-    clean_q = str(question or "").strip()
-    if not clean_q:
-        return {
-            "ok": False,
-            "status": STATUS_FAILED,
-            "detail": "Enter an engineering question.",
-        }
-
     components: list[dict[str, Any]] = []
     for part in report.get("parts") or []:
         if not isinstance(part, dict):
