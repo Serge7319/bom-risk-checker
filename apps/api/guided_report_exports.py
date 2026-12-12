@@ -141,7 +141,7 @@ def _default_report_title(report: dict[str, Any], template: str) -> str:
             for char in unicodedata.normalize("NFKD", value).casefold()
             if not unicodedata.combining(char)
         )
-        return " ".join(re.sub(r"[\\W_]+", " ", normalized).split())
+        return " ".join(re.sub(r"[\W_]+", " ", normalized).split())
 
     project_key = title_key(project)
     bom_key = title_key(bom)
