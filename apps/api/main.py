@@ -1974,12 +1974,12 @@ async def bom_parts_compare_post(request: Request) -> JSONResponse:
             continue
         seen.add(key)
         board_or_kit = bool(re.search(
-            r"(?:^|[-_./\\s])(?:EV|EVB|EVK|EVAL|EVALUATION|KIT)(?:[-_./\\s]|$)",
+            r"(?:^|[-_./\s])(?:EV|EVB|EVK|EVAL|EVALUATION|KIT)(?:[-_./\s]|$)",
             mpn,
             flags=re.IGNORECASE,
         ))
         non_component_description = bool(re.search(
-            r"evaluation (?:board|kit|module)|development (?:board|kit|platform)|demo board|\\bassembly\\b|\\bmodule\\b",
+            r"evaluation (?:board|kit|module)|development (?:board|kit|platform)|demo board|\bassembly\b|\bmodule\b",
             description,
             flags=re.IGNORECASE,
         ))
@@ -2486,7 +2486,7 @@ async def decision_records_post(request: Request) -> JSONResponse:
                 "decision", "reviewer", "rationale",
                 "validation_checks", "follow_up_action", "follow_up_owner",
                 "follow_up_due_date", "residual_risk", "comparison_snapshot",
-                "decision_candidate_scope", "verification_evidence",
+                "decision_candidate_scope", "verification_evidence", "qualification_workflow",
             )}
             raw_checks = body.get("validation_checks")
             body["validation_checks"] = json.loads(raw_checks) if raw_checks else []
@@ -2542,7 +2542,7 @@ async def decision_records_post(request: Request) -> JSONResponse:
     decision = str(body.get("decision") or "").strip()
     reviewer = str(body.get("reviewer") or "").strip()
     rationale = str(body.get("rationale") or "").strip()
-    verification_evidence = re.sub(r"[\\x00-\\x08\\x0b-\\x1f\\x7f]", "", str(body.get("verification_evidence") or "")).strip()
+    verification_evidence = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(body.get("verification_evidence") or "")).strip()
     validation_checks = body.get("validation_checks") or []
     if not isinstance(validation_checks, list) or any(
         not isinstance(item, str) or item not in _DECISION_VALIDATION_CHECKS
@@ -2596,10 +2596,14 @@ async def decision_records_post(request: Request) -> JSONResponse:
         "manufacturer_datasheet_reviewed",
         "package_pinout_verified",
         "electrical_limits_verified",
-        "system_firmware_assembly_verified",
     }
-    if decision == "approve_alternate" and not verification_evidence:
-        return _json({"detail": "Add a verification evidence reference before approving an alternate."}, 400)
+    qualification_workflow = str(body.get("qualification_workflow") or "").strip()
+    if qualification_workflow not in {"", "component-qualification-v1"}:
+        return _json({"detail": "Unsupported engineering qualification workflow."}, 400)
+    if decision == "approve_alternate" and qualification_workflow == "component-qualification-v1":
+        required_approval_checks.add("system_firmware_assembly_verified")
+        if not verification_evidence:
+            return _json({"detail": "Add a verification evidence reference before approving an alternate."}, 400)
     if decision == "approve_alternate" and not required_approval_checks.issubset(set(validation_checks)):
         return _json(
             {
@@ -2669,13 +2673,13 @@ async def decision_records_post(request: Request) -> JSONResponse:
                     "decision_label": _DECISION_LABELS[decision],
                     "reviewer": reviewer,
                     "rationale": rationale,
-                    "validation_checks": validation_checks,
-                "verification_evidence": verification_evidence,
-                "engineering_verification": {
-                    "checks": validation_checks,
-                    "evidence": verification_evidence,
-                    "recorded_at": datetime.now(timezone.utc).isoformat(),
-                },
+                        "validation_checks": validation_checks,
+                    "verification_evidence": verification_evidence,
+                    "engineering_verification": {
+                        "checks": validation_checks,
+                        "evidence": verification_evidence,
+                        "recorded_at": datetime.now(timezone.utc).isoformat(),
+                    },
                     "follow_up_action": follow_up_action,
                     "follow_up_owner": follow_up_owner,
                     "follow_up_due_date": follow_up_due_date or None,
@@ -2850,6 +2854,12 @@ async def decision_records_post(request: Request) -> JSONResponse:
                 "reviewer": reviewer,
                 "rationale": rationale,
                 "validation_checks": validation_checks,
+                "verification_evidence": verification_evidence,
+                "engineering_verification": {
+                    "checks": validation_checks,
+                    "evidence": verification_evidence,
+                    "recorded_at": datetime.now(timezone.utc).isoformat(),
+                },
                 "follow_up_action": follow_up_action,
                 "follow_up_owner": follow_up_owner,
                 "follow_up_due_date": follow_up_due_date or None,
