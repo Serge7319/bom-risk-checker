@@ -103,7 +103,7 @@ export const PAGE_META: Record<string, PageMeta> = {
     title: "Ask Cadivor",
     eyebrow: "Engineering Q&A",
     description:
-      "Ask questions about a saved BOM and review answers alongside the report rows available as context.",
+      "Ask questions about a saved BOM or get step-by-step directions to the right Cadivor workspace.",
   },
   bom: {
     icon: "bom",

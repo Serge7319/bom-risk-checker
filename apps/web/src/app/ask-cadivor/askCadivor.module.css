@@ -4,6 +4,34 @@
   margin: 0 auto;
 }
 
+.modeSwitch {
+  display: inline-flex;
+  gap: 4px;
+  margin: 0 0 14px;
+  padding: 4px;
+  border: 1px solid #e1e8f2;
+  border-radius: 11px;
+  background: #f1f5fb;
+}
+
+.modeSwitch button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  color: #61738b;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.modeSwitch button[aria-pressed="true"] {
+  color: #1f4f9c;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(23, 45, 78, .12);
+}
+
 .contextBar {
   display: flex;
   align-items: center;
@@ -495,6 +523,33 @@
   white-space: pre-wrap;
 }
 
+.actionLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.actionLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid #d4e1f4;
+  border-radius: 8px;
+  color: #245db5;
+  background: #fff;
+  font-size: 10px;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.actionLink:hover {
+  border-color: #9db9e4;
+  background: #f4f8ff;
+}
+
 .userBubble {
   border-color: #dbe7fb;
   border-radius: 13px 4px 13px 13px;
@@ -946,6 +1001,57 @@
   line-height: 1.4;
 }
 
+.guideLinks {
+  display: grid;
+}
+
+.guideLink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 0;
+  border-top: 1px solid #edf1f6;
+  color: #2c5fa8;
+  text-decoration: none;
+}
+
+.guideLink > span:first-child {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.guideLink strong {
+  color: #28486e;
+  font-size: 11px;
+}
+
+.guideLink small {
+  color: #71829a;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.guideLink > span:last-child {
+  flex: none;
+  font-size: 16px;
+}
+
+.guideLink:hover strong {
+  color: #245fc2;
+}
+
+.guideNote {
+  margin: 10px 0 0;
+  padding: 9px 10px;
+  border-radius: 8px;
+  color: #61738b;
+  background: #f4f7fb;
+  font-size: 9px;
+  line-height: 1.45;
+}
+
 .footerNote {
   margin: 10px 2px 0;
   color: #8996a8;
@@ -990,6 +1096,16 @@
 }
 
 @media (max-width: 640px) {
+  .modeSwitch {
+    display: flex;
+  }
+
+  .modeSwitch button {
+    flex: 1;
+    padding: 0 7px;
+    font-size: 10px;
+  }
+
   .contextBar {
     display: grid;
     gap: 12px;
