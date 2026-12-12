@@ -864,7 +864,7 @@ function AskCadivorPageInner() {
                 <Icon name="shield" />
                 <span>
                   {askMode === "guide"
-                    ? "Product guidance explains where to go and what each workspace does. These answers do not use Ask Cadivor credits."
+                    ? "Product guidance explains workflow steps, inputs, results, and limits across Cadivor workspaces. These answers do not use Ask Cadivor credits."
                     : "Answers use the selected saved report. Supplier data is not refreshed by this chat."}
                 </span>
               </div>
@@ -1074,7 +1074,7 @@ function AskCadivorPageInner() {
                     <h2>{askMode === "guide" ? "Where would you like to go in Cadivor?" : "What would you like to understand about this BOM?"}</h2>
                     <p>
                       {askMode === "guide"
-                        ? "Ask how to start a workflow or which workspace to use. I’ll point you to the right page and outline the next steps."
+                        ? "Ask for step-by-step instructions for any Cadivor workspace, including inputs to provide, results to review, and important limitations."
                         : "Ask about risk, lifecycle, supplier coverage, or missing evidence. Cadivor will use the selected saved report."}
                     </p>
                   </div>
@@ -1107,8 +1107,9 @@ function AskCadivorPageInner() {
                     {[
                       ...(askMode === "guide"
                         ? [
-                            "Explain step by step how Cost Optimization works.",
-                            "What does Cost Optimization calculate?",
+                            "Explain step by step how Supply Risk Scenario works.",
+                            "How does Cost Optimization estimate net savings?",
+                            "How do I compare a part with alternatives?",
                             "How do I find a replacement and create a new revision?",
                             "Where can I set up monitoring?",
                           ]
@@ -1140,7 +1141,7 @@ function AskCadivorPageInner() {
                     value={question}
                     onChange={(event) => setQuestion(event.target.value)}
                     onKeyDown={onQuestionKeyDown}
-                    placeholder={askMode === "guide" ? "Ask where to go or how to use a Cadivor workflow…" : "Ask a question about the selected BOM…"}
+                    placeholder={askMode === "guide" ? "Ask for steps, inputs, results, or limits for any Cadivor workflow…" : "Ask a question about the selected BOM…"}
                     aria-label={askMode === "guide" ? "Ask about Cadivor workspaces and workflows" : "Ask a question about the selected BOM"}
                     maxLength={2000}
                     rows={2}
