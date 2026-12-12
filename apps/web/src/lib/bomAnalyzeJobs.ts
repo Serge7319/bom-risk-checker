@@ -177,6 +177,7 @@ export function startAnalyzeJobWithRunner(
     const nextProgress = {
       ...progress,
       job_id: job.id,
+      processed: Math.max(current.progress?.processed || 0, progress.processed),
       percent: Math.max(previousPercent, Math.min(99, progress.percent)),
     };
     activeJobsByOwner.set(ownerKey, { ...current, progress: nextProgress });
