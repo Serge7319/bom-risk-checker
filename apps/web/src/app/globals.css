@@ -5538,6 +5538,15 @@ button {
 .cv-report-builder-progress button.active { background: #eef4ff; color: #155eef; }
 .cv-report-builder-progress button.active span,
 .cv-report-builder-progress button.complete span { background: #2563eb; color: #fff; }
+.cv-report-title-field {
+  display: grid;
+  gap: 7px;
+  margin: -8px 0 20px;
+  color: #334a68;
+  font-size: 12px;
+  font-weight: 760;
+}
+.cv-report-title-field .cv-input { width: 100%; }
 .cv-report-builder-step h3 { margin: 0 0 5px; color: #162c4d; font-size: 18px; letter-spacing: -.02em; }
 .cv-report-builder-step > .cv-small-note { margin: 0 0 16px; color: #667994; font-size: 12px; line-height: 1.5; }
 .cv-report-template-grid,
