@@ -375,6 +375,7 @@ export function ComponentQualificationWorkflow({
         rationale: rationale.trim(),
         validation_checks: checks,
         verification_evidence: evidence.trim(),
+        qualification_workflow: "component-qualification-v1",
         residual_risk: "unknown",
         decision_candidate_scope: "primary",
         comparison_snapshot: comparisonSnapshot,
