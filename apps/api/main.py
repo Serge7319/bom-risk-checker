@@ -3305,6 +3305,7 @@ async def ask_cadivor_post(request: Request) -> JSONResponse:
             question=str(body.get("question") or ""),
             history=clean_history,
             user_context=ctx,
+            mode=str(body.get("mode") or "bom"),
         )
     except WorkspaceAccessError:
         return _json({"detail": "Report not found"}, 404)
