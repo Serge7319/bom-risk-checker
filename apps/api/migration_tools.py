@@ -1037,6 +1037,20 @@ def bom_component_compare_payload(
             )
             results.append({"candidate": item, "comparison": comparison})
 
+    if not results:
+        return _json_safe({
+            "ok": True,
+            "analysis_id": analysis_id,
+            "part_a": original,
+            "manufacturer_a": manufacturer_a,
+            "candidates": [],
+            "excluded_candidates": excluded,
+            "engineering_synthesis": "",
+            "synthesis_source": "",
+            "synthesis_notice": "",
+            "ai_usage": None,
+        })
+
     synthesis = ""
     synthesis_source = "rule-based fallback"
     synthesis_notice = ""
