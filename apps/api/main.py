@@ -2866,7 +2866,7 @@ async def decision_records_post(request: Request) -> JSONResponse:
                 "verified_primary_evidence": verified_primary,
                 "qualification_status": "not-qualified-by-cadivor",
                 "qualification_note": (
-                    "This record captures engineer-submitted verification and the signed comparison. "
+                    "This record captures your decision, engineer-submitted verification, and the signed comparison. "
                     "The source revision remains unchanged; create a new BOM revision to apply the selected alternate."
                 ),
                 "comparison_snapshot": snapshot,
