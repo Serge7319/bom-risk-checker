@@ -1952,9 +1952,8 @@ async def bom_parts_compare_post(request: Request) -> JSONResponse:
         return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
 
     original_category = normalized_category(
-        saved_part.get("component_category") or saved_part.get("category")
-        or saved_part.get("family") or saved_part.get("family_id")
-        or saved_part.get("primary_category")
+        saved_part.get("family_id") or saved_part.get("component_family_id")
+        or saved_part.get("category_id")
     )
     candidates: list[dict[str, str]] = []
     excluded: list[dict[str, str]] = []
@@ -7193,6 +7192,7 @@ app = Starlette(
         Route("/tools/monitoring", monitoring_get, methods=["GET"]),
         Route("/tools/compare-parts", compare_parts_post, methods=["POST"]),
         Route("/bom/parts/compare", bom_parts_compare_post, methods=["POST"]),
+        Route("/api/bom/parts/compare", bom_parts_compare_post, methods=["POST"]),
         Route("/decision-records", decision_records_get, methods=["GET"]),
         Route("/decision-records/export/{template}", decision_records_export_get, methods=["GET"]),
         Route("/decision-records", decision_records_post, methods=["POST"]),
