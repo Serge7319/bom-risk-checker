@@ -1101,6 +1101,8 @@ export type DecisionRecord = {
   reviewer: string;
   rationale: string;
   validation_checks?: string[];
+  verification_evidence?: string;
+  engineering_verification?: { checks?: string[]; evidence?: string; recorded_at?: string };
   follow_up_action?: string;
   follow_up_owner?: string;
   follow_up_due_date?: string | null;
