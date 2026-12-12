@@ -556,7 +556,8 @@ export function ReportBentoDashboard(props: Props) {
                   onDecisionRecorded={onDecisionRecorded}
                   onOpenRevision={(decisionId) => { closeAll(); onOpenRevision(decisionId); }}
                 />
-                <details className="cv-qualification-other-disposition"><summary>Record a non-alternate disposition</summary>\n                <form onSubmit={saveEngineeringDecision}>
+                <details className="cv-qualification-other-disposition"><summary>Record a non-alternate disposition</summary>
+                <form onSubmit={saveEngineeringDecision}>
                   
                   <label className="cv-field"><span>Decision type</span><select value={decisionKind} onChange={(event) => { setDecisionKind(event.target.value); if (event.target.value !== "approve_alternate") setRationale(`Decision for ${partMpn(activePart)}: document the evidence reviewed, residual risk, and follow-up required. The saved analysis remains unchanged.`); }}><option value="accept_residual_risk">Accept risk / last-time buy</option><option value="hold_for_review">Hold release for redesign / review</option><option value="retain_current_part">Override / retain current part</option></select></label>
                   {decisionKind === "approve_alternate" ? <div className="cv-bento-checks"><strong>Required qualification checks</strong>{VALIDATION_CHECKS.slice(0, 3).map(([value, label]) => <label key={value}><input type="checkbox" checked={validationChecks.includes(value)} onChange={(event) => setValidationChecks((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))} />{label}</label>)}</div> : null}
