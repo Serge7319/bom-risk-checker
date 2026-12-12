@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
@@ -185,6 +185,7 @@ def analyze_dataframe(
     *,
     analysis_mode: str | None = None,
     analysis_id: str | None = None,
+    progress_callback: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
     from apps.api.legacy_supplier_workflow import production_analysis_enabled
 
@@ -197,13 +198,13 @@ def analyze_dataframe(
     if use_legacy_engine:
         from apps.api.legacy_supplier_workflow import analyze_rows
 
-        rows = analyze_rows(df)
+        rows = analyze_rows(df, progress_callback=progress_callback)
         for index, (_, row) in enumerate(df.iterrows()):
             if index < len(rows):
                 rows[index].update(attach_hierarchy_fields(row.to_dict()))
         report_mode = "legacy-supplier-engine"
     else:
-        for _, row in df.iterrows():
+        for row_index, (_, row) in enumerate(df.iterrows(), start=1):
             source = row.to_dict()
             # Prefer the BOM spelling for display; keep normalized form for lookup keys.
             display_mpn = str(row.get("mpn") or row.get("mpn_normalized") or "").strip()
@@ -249,8 +250,22 @@ def analyze_dataframe(
                     **hierarchy_fields,
                 }
             )
+            if progress_callback:
+                progress_callback(
+                    stage="suppliers",
+                    processed=row_index,
+                    total=len(df),
+                    status_message=f"Checked {row_index}/{len(df)} components · building evidence records.",
+                )
         report_mode = "synthetic-preview"
 
+    if progress_callback:
+        progress_callback(
+            stage="finalizing",
+            processed=len(df),
+            total=len(df),
+            status_message="Calculating risk scores, compliance status, alternates, and BOM health.",
+        )
     hierarchy: dict[str, Any] | None = None
     if has_hierarchy(rows):
         hierarchy = rollup_assemblies(rows)
@@ -301,7 +316,15 @@ def analyze_upload(
     default_supplier: str = "",
     exclude_invalid_rows: bool = False,
     row_corrections: dict[str, dict[str, str]] | None = None,
+    progress_callback: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
+    if progress_callback:
+        progress_callback(
+            stage="normalizing",
+            processed=0,
+            total=0,
+            status_message="Normalizing part numbers and manufacturer aliases.",
+        )
     intake = parse_bom_intake(
         filename,
         payload,
@@ -313,10 +336,35 @@ def analyze_upload(
     )
     _require_analyzable(intake)
     df = intake.dataframe()
-    report = analyze_dataframe(df, analysis_mode=analysis_mode, analysis_id=analysis_id)
+    if progress_callback:
+        progress_callback(
+            stage="normalizing",
+            processed=0,
+            total=len(df),
+            status_message=f"Normalized part numbers and manufacturer aliases for {len(df)} components.",
+        )
+        progress_callback(
+            stage="suppliers",
+            processed=0,
+            total=len(df),
+            status_message=f"Querying supplier evidence for {len(df)} components.",
+        )
+    report = analyze_dataframe(
+        df,
+        analysis_mode=analysis_mode,
+        analysis_id=analysis_id,
+        progress_callback=progress_callback,
+    )
     _attach_intake(report, intake)
     report["filename"] = filename or "bom.csv"
     report["workspace_id"] = workspace_id
+    if progress_callback:
+        progress_callback(
+            stage="finalizing",
+            processed=len(df),
+            total=len(df),
+            status_message="Verifying report data before it is saved.",
+        )
     if derived_from_analysis_id:
         report["derived_from_analysis_id"] = str(derived_from_analysis_id)
     if applied_decision_ids:
