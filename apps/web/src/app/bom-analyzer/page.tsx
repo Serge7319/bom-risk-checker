@@ -656,9 +656,6 @@ export default function BomAnalyzerPage() {
       if (job?.status === "running") {
         setAnalyzing(true);
         setIsPreflightOpen(true);
-        setBackgroundNote(
-          "Analysis is running. You can keep this window open or continue elsewhere.",
-        );
       } else if (job?.status === "succeeded" && job.result) {
         handleAnalyzeSuccess(job);
       } else if (job?.status === "failed") {
