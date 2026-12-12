@@ -5,7 +5,6 @@ import {
   ApiError,
   DEFAULT_BOM_INTAKE_OPTIONS,
   type AnalyzeSummary,
-  type BomAnalyzeProgress,
   type BomIntakeOptions,
   type BomValidationPreview,
   type Session,
