@@ -19,7 +19,7 @@ import {
   type Report,
 } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
-import { PAGE_META } from "@/lib/routes";
+import { PAGE_META, safeInternalReturnTo } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 import styles from "./askCadivor.module.css";
 
@@ -30,6 +30,8 @@ type AskMessage = {
   createdAt: string;
   grounded?: boolean;
   gap?: string;
+  source?: string;
+  actions?: Array<{ label: string; href: string }>;
 };
 
 type AskConversation = {
@@ -48,6 +50,25 @@ type ThreadSnapshot = {
 };
 
 type EvidenceTab = "evidence" | "bom";
+type AskMode = "bom" | "guide";
+
+const GUIDE_THREAD_KEY = "__cadivor_product_guide__";
+const GUIDE_LINKS = [
+  { href: "/bom-analyzer", title: "BOM Analyzer", detail: "Upload a BOM or create a new revision." },
+  { href: "/reports", title: "Reports", detail: "Open saved analyses and generate reports." },
+  { href: "/find-replacement", title: "Find a replacement", detail: "Review component candidates and supplier evidence." },
+  { href: "/compare-parts", title: "Compare Parts", detail: "Compare component candidates side by side." },
+  { href: "/engineering-decisions", title: "Engineering Decisions", detail: "Record rationale and review decision history." },
+  { href: "/monitoring", title: "Monitoring", detail: "Manage opt-in checks and alerts." },
+  { href: "/procurement", title: "Procurement Advisor", detail: "Review supplier coverage, stock, and pricing." },
+  { href: "/datasheet-qa", title: "Datasheet Q&A", detail: "Ask questions against a component datasheet." },
+  { href: "/design-impact", title: "Component Impact", detail: "Find saved designs that use a component." },
+  { href: "/cost-optimization", title: "Cost Optimization", detail: "Review available cost opportunities." },
+  { href: "/supply-risk", title: "Supply Risk Scenario", detail: "Explore supply and lead-time scenarios." },
+  { href: "/portfolio-intelligence", title: "Portfolio Intelligence", detail: "Review signals across saved BOMs." },
+  { href: "/apis", title: "APIs", detail: "Find integration setup information." },
+  { href: "/settings", title: "Settings", detail: "Manage account and workspace preferences." },
+];
 
 function reportId(report: Record<string, unknown>): string {
   return String(report.analysis_id || report.id || "").trim();
@@ -176,6 +197,15 @@ function readStoredThreads(key: string): AskConversation[] {
             createdAt: message.createdAt,
             grounded: message.grounded,
             gap: userFacingAskGap(message.gap),
+            source: typeof message.source === "string" ? message.source : undefined,
+            actions: Array.isArray(message.actions)
+              ? message.actions.flatMap((action: unknown) => {
+                  const item = objectValue(action);
+                  const label = cleanUserText(item.label).trim();
+                  const href = safeInternalReturnTo(cleanUserText(item.href));
+                  return label && href ? [{ label, href }] : [];
+                })
+              : undefined,
           })),
       }))
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
@@ -208,6 +238,8 @@ function AskCadivorPageInner() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const requestedAnalysisId = (searchParams.get("analysis_id") || "").trim();
+  const requestedMode = searchParams.get("mode") || "";
+  const [askMode, setAskMode] = useState<AskMode>(requestedMode === "guide" ? "guide" : "bom");
   const [reports, setReports] = useState<Array<Record<string, unknown>>>([]);
   const [defaultAnalysisId, setDefaultAnalysisId] = useState("");
   const [reportsBusy, setReportsBusy] = useState(true);
@@ -243,6 +275,7 @@ function AskCadivorPageInner() {
   const formRef = useRef<HTMLFormElement | null>(null);
 
   const selectedAnalysisId = requestedAnalysisId || defaultAnalysisId;
+  const conversationKey = askMode === "guide" ? GUIDE_THREAD_KEY : selectedAnalysisId;
   const storageIdentity = session
     ? String(session.user_id || session.email || "").trim().toLowerCase()
     : "";
@@ -340,6 +373,16 @@ function AskCadivorPageInner() {
   }, [accessToken, session?.user_id]);
 
   useEffect(() => {
+    if (requestedMode === "guide") {
+      setAskMode("guide");
+    } else if (requestedMode === "bom" || requestedAnalysisId) {
+      setAskMode("bom");
+    } else if (!reportsBusy && reports.length === 0) {
+      setAskMode("guide");
+    }
+  }, [requestedAnalysisId, requestedMode, reports.length, reportsBusy]);
+
+  useEffect(() => {
     if (!storageKey) {
       setThreadSnapshot({ key: "", loaded: false, threads: [] });
       return;
@@ -375,7 +418,7 @@ function AskCadivorPageInner() {
   }, [storageKey, threadSnapshot]);
 
   useEffect(() => {
-    if (!accessToken || !selectedAnalysisId) {
+    if (!accessToken || !selectedAnalysisId || askMode === "guide") {
       setReport(null);
       setReportBusy(false);
       setReportError("");
@@ -404,37 +447,37 @@ function AskCadivorPageInner() {
     return () => {
       current = false;
     };
-  }, [accessToken, selectedAnalysisId]);
+  }, [accessToken, askMode, selectedAnalysisId]);
 
   const accountThreads =
     threadSnapshot.key === storageKey ? threadSnapshot.threads : [];
   const recentConversations = useMemo(
     () =>
       accountThreads
-        .filter((thread) => thread.analysisId === selectedAnalysisId)
+        .filter((thread) => thread.analysisId === conversationKey)
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
-    [accountThreads, selectedAnalysisId],
+    [accountThreads, conversationKey],
   );
   useEffect(() => {
-    if (!selectedAnalysisId || !threadSnapshot.loaded || threadSnapshot.key !== storageKey) {
+    if (!conversationKey || !threadSnapshot.loaded || threadSnapshot.key !== storageKey) {
       return;
     }
-    if (activeConversation.analysisId === selectedAnalysisId) return;
+    if (activeConversation.analysisId === conversationKey) return;
     setActiveConversation({
-      analysisId: selectedAnalysisId,
+      analysisId: conversationKey,
       threadId: recentConversations[0]?.id || null,
     });
   }, [
     activeConversation.analysisId,
+    conversationKey,
     recentConversations,
-    selectedAnalysisId,
     storageKey,
     threadSnapshot.key,
     threadSnapshot.loaded,
   ]);
 
   const activeThreadId =
-    activeConversation.analysisId === selectedAnalysisId
+    activeConversation.analysisId === conversationKey
       ? activeConversation.threadId
       : recentConversations[0]?.id || null;
   const activeThread = activeThreadId
@@ -498,12 +541,28 @@ function AskCadivorPageInner() {
 
   function onReportChange(analysisId: string) {
     if (!analysisId) return;
+    setAskMode("bom");
     setError("");
     setQuestion("");
     setEvidenceTab("evidence");
     router.replace("/ask-cadivor?analysis_id=" + encodeURIComponent(analysisId), {
       scroll: false,
     });
+  }
+
+  function onAskModeChange(mode: AskMode) {
+    setAskMode(mode);
+    setError("");
+    setQuestion("");
+    setActiveConversation({ analysisId: "", threadId: null });
+    router.replace(
+      mode === "guide"
+        ? "/ask-cadivor?mode=guide"
+        : selectedAnalysisId
+          ? "/ask-cadivor?analysis_id=" + encodeURIComponent(selectedAnalysisId)
+          : "/ask-cadivor?mode=bom",
+      { scroll: false },
+    );
   }
 
   function updateConversation(next: AskConversation) {
@@ -521,7 +580,12 @@ function AskCadivorPageInner() {
 
   async function sendQuestion(value: string) {
     const cleanQuestion = value.trim();
-    if (!cleanQuestion || busy || !session || !report || !selectedAnalysisId) return;
+    if (
+      !cleanQuestion ||
+      busy ||
+      !session ||
+      (askMode === "bom" && (!report || !selectedAnalysisId))
+    ) return;
 
     setBusy(true);
     setError("");
@@ -532,7 +596,8 @@ function AskCadivorPageInner() {
       .map((message) => ({ role: message.role, content: message.content }));
     try {
       const data = await askCadivor(session.access_token, {
-        analysis_id: selectedAnalysisId,
+        analysis_id: askMode === "guide" ? undefined : selectedAnalysisId,
+        mode: askMode === "guide" ? "guide" : "auto",
         question: cleanQuestion,
         history,
       });
@@ -557,17 +622,26 @@ function AskCadivorPageInner() {
         createdAt: now,
         grounded: data.grounded === true,
         gap: userFacingAskGap(data.gap),
+        source: typeof data.source === "string" ? data.source : undefined,
+        actions: Array.isArray(data.actions)
+          ? data.actions.flatMap((action: unknown) => {
+              const item = objectValue(action);
+              const label = cleanUserText(item.label).trim();
+              const href = safeInternalReturnTo(cleanUserText(item.href));
+              return label && href ? [{ label, href }] : [];
+            })
+          : undefined,
       };
       const nextThread: AskConversation = {
         id: threadId,
-        analysisId: selectedAnalysisId,
+        analysisId: conversationKey,
         title: activeThread?.title || conversationTitle(cleanQuestion),
         createdAt: activeThread?.createdAt || now,
         updatedAt: now,
         messages: [...priorMessages, userMessage, assistantMessage].slice(-24),
       };
       updateConversation(nextThread);
-      setActiveConversation({ analysisId: selectedAnalysisId, threadId });
+      setActiveConversation({ analysisId: conversationKey, threadId });
       setQuestion("");
     } catch (err) {
       setError(
@@ -577,7 +651,7 @@ function AskCadivorPageInner() {
     } finally {
       setPendingQuestion("");
       setBusy(false);
-      void refreshCreditMeter();
+      if (askMode === "bom") void refreshCreditMeter();
     }
   }
 
@@ -645,10 +719,27 @@ function AskCadivorPageInner() {
         }
       />
 
-      {reportsBusy ? <LoadingCard label="Loading saved BOMs…" /> : null}
-      {reportsError ? <div className="cv-error" role="alert">{reportsError}</div> : null}
+      <nav className={styles.modeSwitch} aria-label="Ask Cadivor mode">
+        <button
+          type="button"
+          aria-pressed={askMode === "bom"}
+          onClick={() => onAskModeChange("bom")}
+        >
+          Saved BOM Q&amp;A
+        </button>
+        <button
+          type="button"
+          aria-pressed={askMode === "guide"}
+          onClick={() => onAskModeChange("guide")}
+        >
+          Cadivor product guide
+        </button>
+      </nav>
 
-      {!reportsBusy && reports.length > 0 ? (
+      {askMode === "bom" && reportsBusy ? <LoadingCard label="Loading saved BOMs…" /> : null}
+      {askMode === "bom" && reportsError ? <div className="cv-error" role="alert">{reportsError}</div> : null}
+
+      {askMode === "bom" && !reportsBusy && reports.length > 0 ? (
         <section className={styles.contextBar} aria-label="Selected BOM context">
           <div className={styles.contextCopy}>
             <span className={styles.contextIcon} aria-hidden="true">
@@ -703,17 +794,17 @@ function AskCadivorPageInner() {
         </section>
       ) : null}
 
-      {!reportsBusy && !reportsError && !reports.length ? (
+      {askMode === "bom" && !reportsBusy && !reportsError && !reports.length ? (
         <EmptyState
           icon="report"
           title="No saved BOM reports yet"
-          body="Save a BOM analysis first. Ask Cadivor will use the selected report as its source of context."
+          body="Upload and save a BOM analysis to ask questions grounded in its evidence. You can use Cadivor product guide above without a saved BOM."
           action={<PrimaryLink href="/bom-analyzer">Open BOM Analyzer</PrimaryLink>}
         />
       ) : null}
 
-      {reportBusy ? <LoadingCard label="Opening the selected saved report…" /> : null}
-      {reportError ? (
+      {askMode === "bom" && reportBusy ? <LoadingCard label="Opening the selected saved report…" /> : null}
+      {askMode === "bom" && reportError ? (
         <section className="cv-card pad" role="alert">
           <EmptyState
             icon="report"
@@ -728,7 +819,7 @@ function AskCadivorPageInner() {
         </section>
       ) : null}
 
-      {report && !reportBusy ? (
+      {askMode === "guide" || (report && !reportBusy) ? (
         <>
           <div className={styles.workspaceGrid}>
             <section className={styles.chatCard} aria-label="Ask Cadivor conversation">
@@ -739,7 +830,11 @@ function AskCadivorPageInner() {
                   </span>
                   <div className={styles.chatTitleCopy}>
                     <strong>{activeThread?.title || "New conversation"}</strong>
-                    <span>{reportNameLabel} · saved analysis context</span>
+                    <span>
+                      {askMode === "guide"
+                        ? "Cadivor product guidance · no saved BOM needed"
+                        : reportNameLabel + " · saved analysis context"}
+                    </span>
                   </div>
                 </div>
                 <div className={styles.chatHeaderActions}>
@@ -752,7 +847,7 @@ function AskCadivorPageInner() {
                     type="button"
                     onClick={() => {
                       setActiveConversation({
-                        analysisId: selectedAnalysisId,
+                        analysisId: conversationKey,
                         threadId: null,
                       });
                       setError("");
@@ -768,10 +863,13 @@ function AskCadivorPageInner() {
               <div className={styles.scopeNote}>
                 <Icon name="shield" />
                 <span>
-                  Answers use the selected saved report. Supplier data is not refreshed by this chat.
+                  {askMode === "guide"
+                    ? "Product guidance explains where to go and what each workspace does. These answers do not use Ask Cadivor credits."
+                    : "Answers use the selected saved report. Supplier data is not refreshed by this chat."}
                 </span>
               </div>
 
+              {askMode === "bom" ? (
               <section className={styles.creditMeter} aria-label="Ask Cadivor credit usage">
                 <div className={styles.creditMeterHeader}>
                   <div className={styles.creditMeterTitle}>
@@ -898,6 +996,7 @@ function AskCadivorPageInner() {
                   </div>
                 ) : null}
               </section>
+              ) : null}
 
               <div
                 className={styles.messages}
@@ -921,9 +1020,11 @@ function AskCadivorPageInner() {
                         <div className={styles.messageMeta}>
                           {message.role === "user" ? "You" : "Cadivor"}
                           <span>
-                            {message.role === "assistant" && message.grounded
-                              ? " · Grounded in saved report"
-                              : ""}
+                            {message.role === "assistant" && message.source === "cadivor_guide"
+                              ? " · Cadivor product guide"
+                              : message.role === "assistant" && message.grounded
+                                ? " · Grounded in saved report"
+                                : ""}
                             {" · "}
                             {dateLabel(message.createdAt)}
                           </span>
@@ -945,6 +1046,18 @@ function AskCadivorPageInner() {
                             <EvidenceNotice gap={message.gap} />
                           ) : null}
                         </div>
+                        {message.role === "assistant" && message.actions?.length ? (
+                          <div className={styles.actionLinks} aria-label="Suggested Cadivor pages">
+                            {message.actions.map((action) => {
+                              const href = safeInternalReturnTo(action.href);
+                              return href ? (
+                                <Link className={styles.actionLink} href={href} key={action.href}>
+                                  {action.label}<span aria-hidden="true">→</span>
+                                </Link>
+                              ) : null;
+                            })}
+                          </div>
+                        ) : null}
                       </div>
                       {message.role === "user" ? (
                         <span className={styles.userAvatar} aria-hidden="true">
@@ -958,9 +1071,11 @@ function AskCadivorPageInner() {
                     <span className={styles.welcomeIcon} aria-hidden="true">
                       <Icon name="spark" />
                     </span>
-                    <h2>What would you like to understand about this BOM?</h2>
+                    <h2>{askMode === "guide" ? "Where would you like to go in Cadivor?" : "What would you like to understand about this BOM?"}</h2>
                     <p>
-                      Ask about risk, lifecycle, supplier coverage, or missing evidence. Cadivor will use the selected saved report.
+                      {askMode === "guide"
+                        ? "Ask how to start a workflow or which workspace to use. I’ll point you to the right page and outline the next steps."
+                        : "Ask about risk, lifecycle, supplier coverage, or missing evidence. Cadivor will use the selected saved report."}
                     </p>
                   </div>
                 )}
@@ -980,7 +1095,7 @@ function AskCadivorPageInner() {
                 {busy ? (
                   <div className={styles.reviewing} role="status">
                     <span className={styles.reviewingDot} />
-                    Cadivor is reviewing the selected report…
+                    {askMode === "guide" ? "Cadivor is finding the right workspace…" : "Cadivor is reviewing the selected report…"}
                   </div>
                 ) : null}
               </div>
@@ -990,10 +1105,19 @@ function AskCadivorPageInner() {
                   <span>Try asking</span>
                   <div>
                     {[
-                      "What are the highest-risk parts in this BOM?",
-                      "What evidence gaps should I review before release?",
-                      "Which parts have lifecycle concerns?",
-                      "Which components have limited supplier coverage?",
+                      ...(askMode === "guide"
+                        ? [
+                            "Where do I start a new BOM analysis?",
+                            "How do I find a replacement and create a new revision?",
+                            "Where can I set up monitoring?",
+                            "Where do I record an engineering decision?",
+                          ]
+                        : [
+                            "What are the highest-risk parts in this BOM?",
+                            "What evidence gaps should I review before release?",
+                            "Which parts have lifecycle concerns?",
+                            "Which components have limited supplier coverage?",
+                          ]),
                     ].map((suggestion) => (
                       <button
                         className={styles.suggestion}
@@ -1016,8 +1140,8 @@ function AskCadivorPageInner() {
                     value={question}
                     onChange={(event) => setQuestion(event.target.value)}
                     onKeyDown={onQuestionKeyDown}
-                    placeholder="Ask a question about the selected BOM…"
-                    aria-label="Ask a question about the selected BOM"
+                    placeholder={askMode === "guide" ? "Ask where to go or how to use a Cadivor workflow…" : "Ask a question about the selected BOM…"}
+                    aria-label={askMode === "guide" ? "Ask about Cadivor workspaces and workflows" : "Ask a question about the selected BOM"}
                     maxLength={2000}
                     rows={2}
                     disabled={busy}
@@ -1032,12 +1156,31 @@ function AskCadivorPageInner() {
                 </div>
                 <div className={styles.composerFoot}>
                   <span>Enter to send · Shift+Enter for a new line</span>
-                  <span>Answers are based on saved analysis evidence</span>
+                  <span>{askMode === "guide" ? "Product guidance · no saved BOM or credits required" : "Answers are based on saved analysis evidence"}</span>
                 </div>
               </form>
             </section>
 
-            <aside className={styles.rightRail} aria-label="Selected report details">
+            <aside className={styles.rightRail} aria-label={askMode === "guide" ? "Cadivor workspaces" : "Selected report details"}>
+              {askMode === "guide" ? (
+                <section className={styles.sideCard}>
+                  <h2>Cadivor workspaces</h2>
+                  <p className={styles.sideSubtitle}>Go directly to the area that matches your task.</p>
+                  <div className={styles.guideLinks}>
+                    {GUIDE_LINKS.map((item) => (
+                      <Link className={styles.guideLink} href={item.href} key={item.href}>
+                        <span>
+                          <strong>{item.title}</strong>
+                          <small>{item.detail}</small>
+                        </span>
+                        <span aria-hidden="true">→</span>
+                      </Link>
+                    ))}
+                  </div>
+                  <p className={styles.guideNote}>Product guidance is curated from Cadivor’s available workspaces. BOM-specific findings still require a saved report.</p>
+                </section>
+              ) : report ? (
+              <>
               <section className={styles.sideCard}>
                 <h2>Selected report</h2>
                 <p className={styles.sideSubtitle}>The saved analysis used as context for this conversation.</p>
@@ -1192,7 +1335,7 @@ function AskCadivorPageInner() {
                     type="button"
                     onClick={() =>
                       setActiveConversation({
-                        analysisId: selectedAnalysisId,
+                        analysisId: conversationKey,
                         threadId: null,
                       })
                     }
@@ -1216,7 +1359,7 @@ function AskCadivorPageInner() {
                           disabled={busy}
                           onClick={() =>
                             setActiveConversation({
-                              analysisId: selectedAnalysisId,
+                              analysisId: conversationKey,
                               threadId: thread.id,
                             })
                           }
@@ -1231,10 +1374,14 @@ function AskCadivorPageInner() {
                 )}
                 <p className={styles.storageNote}>Conversation history is saved in this browser for this account.</p>
               </section>
+              </>
+              ) : null}
             </aside>
           </div>
           <p className={styles.footerNote}>
-            Answers stay tied to this report revision. Re-run the BOM analysis when you need a newer supplier snapshot.
+            {askMode === "guide"
+              ? "For questions about your parts or supplier evidence, switch to Saved BOM Q&A and select a saved report."
+              : "Answers stay tied to this report revision. Re-run the BOM analysis when you need a newer supplier snapshot."}
           </p>
         </>
       ) : null}
