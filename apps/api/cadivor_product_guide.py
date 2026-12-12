@@ -43,8 +43,6 @@ def is_navigation_question(
     clean_question = str(question or "").strip()
     if _DIRECT_NAVIGATION_CUES.search(clean_question):
         return True
-    if not (_WORKFLOW_CUES.search(clean_question) or _DETAIL_REQUEST_CUES.search(clean_question)):
-        return False
     topic = _choose_topic(clean_question)
     history_topic = _history_topic(history)
     topic_from_history = topic == "overview" and history_topic != "overview"
