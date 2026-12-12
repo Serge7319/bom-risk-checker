@@ -1108,7 +1108,7 @@ function AskCadivorPageInner() {
                       ...(askMode === "guide"
                         ? [
                             "Explain step by step how Cost Optimization works.",
-                            "How does Cost Optimization estimate net savings?",
+                            "What does Cost Optimization calculate?",
                             "How do I find a replacement and create a new revision?",
                             "Where can I set up monitoring?",
                           ]
