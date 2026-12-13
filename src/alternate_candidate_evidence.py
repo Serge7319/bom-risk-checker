@@ -102,7 +102,7 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
         comparison_rows = _first(candidate, "comparison_rows", "Comparison Rows", "comparison_table")
         comparison_rows = [dict(item) for item in comparison_rows if isinstance(item, dict)] \
             if isinstance(comparison_rows, list) else []
-        raw_supplier_offers = _first(candidate, "supplier_offers", "Supplier Offers", default=[])
+        raw_supplier_offers = _first(candidate, "supplier_offers", "Supplier Offers") or []
         if isinstance(raw_supplier_offers, str):
             try:
                 raw_supplier_offers = json.loads(raw_supplier_offers)
