@@ -12,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import time
 from typing import Any, Mapping
@@ -73,12 +74,51 @@ def _canonical_json(value: Any) -> bytes:
     )
 
 
+def _canonical_snapshot_value(value: Any) -> Any:
+    """Normalize snapshot values across Python and browser JSON round-trips.
+
+    JSON numbers are IEEE-754 values in JavaScript. For example, Python emits
+    ``1.0`` while ``JSON.stringify`` sends that same value as ``1``. Encoding
+    all numbers as their binary64 hexadecimal representation makes the digest
+    stable before and after that round-trip, including exponent formatting and
+    large integers that JavaScript rounds to its numeric precision.
+    """
+    if value is None:
+        return ["null"]
+    if isinstance(value, bool):
+        return ["boolean", value]
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):
+            return ["number", str(value)]
+        if math.isnan(number):
+            return ["number", "nan"]
+        if math.isinf(number):
+            return ["number", "positive-infinity" if number > 0 else "negative-infinity"]
+        # JSON.stringify(-0) is "0"; collapse both spellings to the same value.
+        if number == 0:
+            number = 0.0
+        return ["number", number.hex()]
+    if isinstance(value, Mapping):
+        entries = sorted(
+            ((str(key), _canonical_snapshot_value(item)) for key, item in value.items()),
+            key=lambda item: item[0],
+        )
+        return ["object", entries]
+    if isinstance(value, (list, tuple)):
+        return ["array", [_canonical_snapshot_value(item) for item in value]]
+    if isinstance(value, str):
+        return ["string", value]
+    return ["string", str(value)]
+
+
 def snapshot_content_digest(snapshot: Mapping[str, Any] | None) -> str:
     payload = {
         key: (snapshot or {}).get(key)
         for key in SNAPSHOT_CONTENT_KEYS
     }
-    return hashlib.sha256(_canonical_json(payload)).hexdigest()
+    return hashlib.sha256(_canonical_json(_canonical_snapshot_value(payload))).hexdigest()
 
 
 def _normalize_part(value: object) -> str:

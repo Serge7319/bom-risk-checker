@@ -4937,8 +4937,30 @@ button {
 .cv-revision-approved-banner span { color: #5f806f; font-size: 10px; line-height: 1.4; }
 .cv-revision-row-replaced td { background: #f0faf4; }
 .cv-revision-row-replaced input { border-color: #b4dfc9 !important; background: #f7fcf9 !important; }
-.cv-revision-row-actions { min-width: 190px; }
-.cv-revision-row-actions .cv-button { margin: 0 4px 4px 0; }
+.cv-bom-editor-modal { width: min(92vw, 1280px); max-width: 1280px; max-height: min(92vh, 960px); }
+.cv-bom-editor-form { min-width: 0; }
+.cv-bom-revision-table-wrap { max-height: min(48vh, 560px); overflow: auto; }
+.cv-bom-revision-table { width: 100%; min-width: 1100px; table-layout: fixed; }
+.cv-bom-col-mpn { width: 16%; }
+.cv-bom-col-manufacturer { width: 16%; }
+.cv-bom-col-description { width: 22%; }
+.cv-bom-col-parent { width: 12%; }
+.cv-bom-col-line-type { width: 10%; }
+.cv-bom-col-quantity { width: 7%; }
+.cv-bom-col-actions { width: 17%; }
+.cv-bom-revision-table th,.cv-bom-revision-table td { padding: 6px 7px; vertical-align: middle; }
+.cv-bom-revision-table th:nth-child(1),.cv-bom-revision-table td:nth-child(1) { min-width: 160px; }
+.cv-bom-revision-table th:nth-child(2),.cv-bom-revision-table td:nth-child(2) { min-width: 150px; }
+.cv-bom-revision-table th:nth-child(6),.cv-bom-revision-table td:nth-child(6) { min-width: 80px; text-align: center; }
+.cv-bom-revision-table td input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 34px; padding: 6px 7px; font-size: 10px; }
+.cv-bom-revision-table td:nth-child(6) input { width: 80px; max-width: 100%; text-align: center; }
+.cv-bom-revision-table th:last-child,.cv-bom-revision-table td:last-child { min-width: 210px; }
+.cv-bom-revision-table thead th { position: sticky; top: 0; z-index: 3; background: #f3f6fa; box-shadow: 0 1px 0 #dce5ef; }
+.cv-revision-row-actions { min-width: 210px; }
+.cv-revision-row-actions-inner { display: flex; align-items: center; justify-content: flex-start; flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
+.cv-revision-row-actions .cv-button { flex: 0 0 auto; min-height: 30px; margin: 0; padding: 5px 7px; font-size: 9px; white-space: nowrap; }
+.cv-revision-modal-footer { position: sticky; bottom: 0; z-index: 6; display: flex; justify-content: flex-end; gap: 8px; margin: 18px -24px 0; padding: 12px 24px; border-top: 1px solid #e2e9f1; background: rgba(255,255,255,.98); box-shadow: 0 -6px 18px rgba(24,47,79,.08); }
+.cv-revision-modal-footer .cv-button { min-height: 38px; white-space: nowrap; }
 .cv-revision-replaced-badge { display: inline-block; margin: 0 5px 4px 0; padding: 5px 7px; border: 1px solid #a5d9be; border-radius: 7px; background: #e6f7ed; color: #176448; font-size: 9px; font-weight: 780; white-space: nowrap; }
 .cv-revision-qualification-backdrop { z-index: 1500; }
 .cv-revision-qualification-modal { width: min(1080px, 100%); max-height: min(92vh, 950px); }
@@ -4950,8 +4972,15 @@ button {
 .cv-report-revision-grid > div strong { color: #203a5d; }
 @media (max-width: 680px) {
   .cv-revision-approved-banner,.cv-report-revision-selector { align-items: stretch; flex-direction: column; }
+  .cv-revision-modal-footer { margin: 18px -18px 0; padding: 10px 18px; }
   .cv-bento-revision-history button { flex-direction: column; gap: 4px; }
   .cv-decision-toast { right: 12px; bottom: 12px; max-width: calc(100vw - 24px); }
+}
+
+@media (max-width: 1100px) {
+  .cv-bom-revision-table th:last-child { position: sticky; right: 0; z-index: 5; background: #f3f6fa; box-shadow: -5px 0 10px rgba(24,47,79,.08); }
+  .cv-bom-revision-table td:last-child { position: sticky; right: 0; z-index: 2; background: #fff; box-shadow: -5px 0 10px rgba(24,47,79,.06); }
+  .cv-bom-revision-table tr.cv-revision-row-replaced td:last-child { background: #f0faf4; }
 }
 
 .cv-bento-risk-overlay { z-index: 1300; align-items: center; justify-content: center; padding: 22px; }

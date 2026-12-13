@@ -873,7 +873,7 @@ function ReportPageInner() {
             if (event.target === event.currentTarget && !revisionBusy) setBomEditorOpen(false);
           }}
         >
-          <section className="cv-modal-card" role="dialog" aria-modal="true" aria-labelledby="bom-editor-title" style={{ width: "min(1100px, 100%)" }}>
+          <section className="cv-modal-card cv-bom-editor-modal" role="dialog" aria-modal="true" aria-labelledby="bom-editor-title">
             <div className="cv-modal-heading">
               <div>
                 <div className="cv-eyebrow">BOM revision editor</div>
@@ -882,7 +882,7 @@ function ReportPageInner() {
               </div>
               <span className="cv-badge blue">New revision</span>
             </div>
-            <form onSubmit={saveBomRevision}>
+            <form className="cv-bom-editor-form" onSubmit={saveBomRevision}>
               <div className="cv-form-grid cv-form-grid-two">
                 <div className="cv-field">
                   <span>Project</span>
@@ -984,9 +984,18 @@ function ReportPageInner() {
                   <div className="cv-qualification-milestones"><span className={revisionProgress.stage === "normalizing" ? "active" : "complete"}>1. Normalize part identities</span><span className={revisionProgress.stage === "suppliers" ? "active" : ["finalizing", "complete"].includes(revisionProgress.stage) ? "complete" : ""}>2. Verify supplier evidence</span><span className={["finalizing", "complete"].includes(revisionProgress.stage) ? "active" : ""}>3. Recalculate risk and health</span></div>
                 </div>
               ) : null}
-              <div className="cv-table-wrap" style={{ maxHeight: "48vh", overflow: "auto" }}>
-                <table className="cv-table">
-                  <thead><tr><th>MPN</th><th>Manufacturer</th><th>Description</th><th>Parent MPN</th><th>Line type</th><th>Quantity</th><th>Action</th></tr></thead>
+              <div className="cv-table-wrap cv-bom-revision-table-wrap">
+                <table className="cv-table cv-bom-revision-table">
+                  <colgroup>
+                    <col className="cv-bom-col-mpn" />
+                    <col className="cv-bom-col-manufacturer" />
+                    <col className="cv-bom-col-description" />
+                    <col className="cv-bom-col-parent" />
+                    <col className="cv-bom-col-line-type" />
+                    <col className="cv-bom-col-quantity" />
+                    <col className="cv-bom-col-actions" />
+                  </colgroup>
+                  <thead><tr><th>MPN</th><th>Manufacturer</th><th>Description</th><th>Parent MPN</th><th>Line type</th><th>Quantity</th><th>Actions</th></tr></thead>
                   <tbody>
                     {bomEditorRows.map((row, index) => {
                       const approvalForSource = approvedCurrentAlternates.find((decision) => decision.part_a.trim().toLowerCase() === row.mpn.trim().toLowerCase());
@@ -1005,8 +1014,10 @@ function ReportPageInner() {
                         <td><input aria-label={`Line type row ${index + 1}`} value={row.lineType} onChange={(event) => setBomEditorRows((current) => current.map((item, i) => i === index ? { ...item, lineType: event.target.value } : item))} /></td>
                         <td><input aria-label={`Quantity row ${index + 1}`} type="number" min="0" step="1" value={row.quantity} onChange={(event) => setBomEditorRows((current) => current.map((item, i) => i === index ? { ...item, quantity: event.target.value } : item))} /></td>
                         <td className="cv-revision-row-actions">
-                          {wasReplacedViaEdr ? <span className="cv-revision-replaced-badge">Replaced via EDR</span> : approvalForSource ? <button type="button" className="cv-button small secondary" onClick={() => applyDecisionCandidate(approvalForSource, selectedAlternateMpn)} disabled={revisionBusy || replacementAlreadyInDraft}>{replacementAlreadyInDraft ? "Already in this BOM" : `Swap to ${selectedAlternateMpn}`}</button> : <button type="button" className="cv-button small secondary" onClick={() => openRowComparison(row)} disabled={revisionBusy}>Compare Alternates (1–3)</button>}
-                          <button type="button" className="cv-button small" onClick={() => setBomEditorRows((current) => current.filter((_, i) => i !== index))} disabled={revisionBusy}>Remove</button>
+                          <div className="cv-revision-row-actions-inner">
+                            {wasReplacedViaEdr ? <span className="cv-revision-replaced-badge">Replaced via EDR</span> : approvalForSource ? <button type="button" className="cv-button small secondary" onClick={() => applyDecisionCandidate(approvalForSource, selectedAlternateMpn)} disabled={revisionBusy || replacementAlreadyInDraft}>{replacementAlreadyInDraft ? "Already in this BOM" : `Swap to ${selectedAlternateMpn}`}</button> : <button type="button" className="cv-button small secondary" onClick={() => openRowComparison(row)} disabled={revisionBusy}>Compare (1–3)</button>}
+                            <button type="button" className="cv-button small" onClick={() => setBomEditorRows((current) => current.filter((_, i) => i !== index))} disabled={revisionBusy}>Remove</button>
+                          </div>
                         </td>
                       </tr>
                     );})}
@@ -1019,7 +1030,7 @@ function ReportPageInner() {
               </div>
               {revisionNotice ? <div className="cv-success-note" role="status" style={{ marginTop: 12 }}>{revisionNotice}</div> : null}
               {revisionError ? <div className="cv-error" role="alert" style={{ marginTop: 12 }}>{revisionError}</div> : null}
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
+              <div className="cv-revision-modal-footer">
                 <button type="button" className="cv-button secondary" disabled={revisionBusy} onClick={() => setBomEditorOpen(false)}>Cancel</button>
                 <button type="submit" className="cv-button primary" disabled={revisionBusy || !bomEditorRows.some((row) => row.mpn.trim())}>
                   {revisionBusy ? "Validating and analyzing…" : "Create new revision and report"}
