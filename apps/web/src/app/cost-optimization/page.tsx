@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { createPortal } from "react-dom";
 import { EmptyState } from "@/components/EmptyState";
 import { Shell } from "@/components/Shell";
 import { LoadingCard } from "@/components/GapBanner";
@@ -473,7 +474,14 @@ function CostOptimizationInner() {
     .filter((row) => optimizeFor !== "drop-in" || (
       String(row["Recommended Part Number"] || row["Part Number"] || "").trim().toLowerCase()
         === String(row["Part Number"] || "").trim().toLowerCase()
-      || (row["Lever"] === "Approved EDR alternate" && row["Guardrail Level"] === "Clear")
+      || (row["Lever"] === "Approved EDR alternate"
+        && row["Drop-In Qualified"] === true
+        && row["Lifecycle Guardrail"] === "Active"
+        && row["Compliance Guardrail"] === "RoHS / REACH verified")
+      || (row["Lever"] === "Verified drop-in alternate"
+        && row["Drop-In Qualified"] === true
+        && row["Lifecycle Guardrail"] === "Active"
+        && row["Compliance Guardrail"] === "RoHS / REACH verified")
     ))
     .sort((a, b) => {
       const netSavings = (row: CostRow) => {
@@ -495,6 +503,7 @@ function CostOptimizationInner() {
     const original = normalizedMpn(row["Part Number"]);
     const recommended = normalizedMpn(row["Recommended Part Number"] || row["Part Number"]);
     return String(row.Lever || "").toLowerCase().includes("approved edr alternate")
+      || (String(row.Lever || "").toLowerCase().includes("verified drop-in alternate") && row["Drop-In Qualified"] === true)
       || String(row.Lever || "").toLowerCase().includes("packaging variant")
       || (original !== recommended && row["Guardrail Level"] === "Clear");
   });
@@ -552,7 +561,11 @@ function CostOptimizationInner() {
   const drawerOriginalMpn = drawerSelection
     ? String(drawerSelection.row["Part Number"] || "")
     : "";
-  const drawerSourceRow = optimizationRows.find(
+  const drawerOriginalManufacturer = String(drawerSelection?.row.Manufacturer || "");
+  const drawerSourceRow = optimizationRows.find((row) => (
+    normalizedMpn(row["Part Number"]) === normalizedMpn(drawerOriginalMpn)
+    && normalizedMpn(row.Manufacturer) === normalizedMpn(drawerOriginalManufacturer)
+  )) || optimizationRows.find(
     (row) => normalizedMpn(row["Part Number"]) === normalizedMpn(drawerOriginalMpn),
   );
   const drawerOffers = Array.isArray(drawerSourceRow?.["All Verified Offers"])
@@ -561,6 +574,7 @@ function CostOptimizationInner() {
   const drawerAlternateRows = drawerSelection
     ? opportunities.filter((row) => (
       normalizedMpn(row["Part Number"]) === normalizedMpn(drawerOriginalMpn)
+      && normalizedMpn(row.Manufacturer) === normalizedMpn(drawerOriginalManufacturer)
       && normalizedMpn(row["Recommended Part Number"]) !== normalizedMpn(drawerOriginalMpn)
     ))
       .filter((row, index, rows) => rows.findIndex((candidate) => (
@@ -579,14 +593,22 @@ function CostOptimizationInner() {
     drawerSelection?.row["Required Order Quantity"]
       || Number(drawerSourceRow?.["Quantity per Build"] || 0) * Number(opt.build_quantity || qty),
   ));
-  const priceCurveQuantities = [...new Set([1, 10, 100, 500, 1000, drawerRequiredQuantity].filter((value) => value > 0))].sort((a, b) => a - b);
+  const priceCurveQuantities = [...new Set([1, 10, 25, 100, 250, 500, 1000, drawerRequiredQuantity].filter((value) => value > 0))].sort((a, b) => a - b);
   const drawerDistributors = ["DigiKey", "Mouser", "Newark"];
 
+  function distributorKey(value: unknown) {
+    const key = normalizedMpn(value);
+    if (key.includes("digikey")) return "digikey";
+    if (key.includes("mouser")) return "mouser";
+    if (key.includes("newark") || key.includes("element14") || key.includes("farnell")) return "newark";
+    return key;
+  }
+
   function drawerOfferAtQuantity(distributor: string, quantity: number) {
-    const key = normalizedMpn(distributor);
+    const key = distributorKey(distributor);
     const candidates: Array<{ offer: CostRow; purchaseQuantity: number }> = [];
     for (const offer of drawerOffers) {
-      const source = normalizedMpn(offer.distributor);
+      const source = distributorKey(offer.distributor);
       if (source !== key) continue;
       const minimum = Math.max(quantity, Number(offer.minimum_order_quantity || 0));
       const pack = Math.max(1, Number(offer.pack_quantity || 1));
@@ -608,15 +630,36 @@ function CostOptimizationInner() {
     return { ...selected.offer, curve_purchase_quantity: selected.purchaseQuantity };
   }
 
+  function drawerOpportunityForOffer(distributor: string, quantity: number) {
+    const offer = drawerOfferAtQuantity(distributor, quantity);
+    if (!offer || offer.multiple_currencies || offer.unit_price === null || offer.unit_price === undefined) return null;
+    const price = Number(offer.unit_price);
+    const purchaseQuantity = Number(offer.curve_purchase_quantity || quantity);
+    if (!Number.isFinite(price) || !Number.isFinite(purchaseQuantity)) return null;
+    return opportunities.find((row) => {
+      const lever = String(row.Lever || "").toLowerCase();
+      return normalizedMpn(row["Part Number"]) === normalizedMpn(drawerOriginalMpn)
+        && normalizedMpn(row.Manufacturer) === normalizedMpn(drawerOriginalManufacturer)
+        && normalizedMpn(row["Recommended Part Number"] || row["Part Number"]) === normalizedMpn(drawerOriginalMpn)
+        && distributorKey(row.Supplier) === distributorKey(distributor)
+        && Math.abs(Number(row["Estimated Target Price"] || 0) - price) < 0.0000001
+        && Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0) === purchaseQuantity
+        && (lever.includes("price-break") || lever.includes("arbitrage"));
+    }) || null;
+  }
+
   function toggleOpportunity(row: CostRow, checked: boolean) {
     const id = String(row["Opportunity ID"] || "");
     const originalMpn = normalizedMpn(row["Part Number"]);
+    const originalManufacturer = normalizedMpn(row.Manufacturer);
     if (!id) return;
     setSelectedOpportunityIds((current) => {
       if (!checked) return current.filter((value) => value !== id);
       const withoutConflict = current.filter((value) => {
         const selected = opportunities.find((item) => String(item["Opportunity ID"] || "") === value);
-        return !selected || normalizedMpn(selected["Part Number"]) !== originalMpn;
+        return !selected
+          || normalizedMpn(selected["Part Number"]) !== originalMpn
+          || normalizedMpn(selected.Manufacturer) !== originalManufacturer;
       });
       return [...withoutConflict, id];
     });
@@ -800,7 +843,7 @@ function CostOptimizationInner() {
             <span>{partial ? `Pricing covers ${pricedCount} of ${componentCount} BOM lines.` : `${pricedCount} of ${componentCount} BOM lines have saved prices.`}</span>
             {userEnteredPriceCount > 0 ? <span>{userEnteredPriceCount} user-entered price{userEnteredPriceCount === 1 ? "" : "s"} need source confirmation.</span> : null}
             <span className="cv-cost-context-distributors">{distributors.length ? `${distributors.join(" · ")} evidence` : "No distributor offers in this snapshot"}</span>
-            {partial ? <PrimaryLink href={procurementFor("")}>Add or refresh quotes</PrimaryLink> : null}
+            <PrimaryLink href={procurementFor("")}>Add or refresh quotes</PrimaryLink>
           </div>
         ) : null}
         {data && !calculationMatchesInputs ? <div className="cv-cost-inline-note" role="status">Inputs changed. Recalculate to update the saved-evidence simulation.</div> : null}
@@ -906,7 +949,7 @@ function CostOptimizationInner() {
                     <td>{Number(row["Quantity per Build"] || 0).toLocaleString()}</td><td>{formatMoney(row["Unit Price"], row.Currency, 4)}</td>
                     <td>{cleanUserText(String(row["Price Source"] || "Not recorded"))} · {sourceDate}</td>
                     <td><strong>{formatMoney(row["Extended Cost at Build Quantity"], row.Currency)}</strong></td>
-                    <td><button type="button" className="cv-button small secondary" onClick={(event) => { event.stopPropagation(); openCostDrawer("driver", row); }}>Inspect &amp; Compare</button></td>
+                    <td><button type="button" className="cv-button small secondary" aria-haspopup="dialog" aria-controls="cost-comparison-drawer" aria-expanded={drawerSelection?.kind === "driver" && normalizedMpn(drawerSelection.row["Part Number"]) === normalizedMpn(mpn)} onClick={(event) => { event.stopPropagation(); openCostDrawer("driver", row); }}>Inspect &amp; Compare</button></td>
                   </tr>;
                 })}</tbody>
               </table></div> : <EmptyState icon="cost" title="No priced cost drivers" body="Saved price evidence is needed to rank cost drivers." />
@@ -947,7 +990,7 @@ function CostOptimizationInner() {
                 })}</tbody>
               </table></div>
             ) : (
-              <EmptyState icon="cost" title={opportunities.length ? "No options in this view" : "No verified savings opportunity"} body={opportunities.length ? "Change Optimization Mode or choose another opportunity tab to inspect the saved scenarios." : pricedCount ? "No lower authorized-source price or net-positive price break is verified in this saved snapshot. Cadivor does not infer savings from an unverified alternate." : "Add supplier pricing to the saved BOM before estimating savings."} action={<PrimaryLink href={activeAnalysisId ? procurementFor("") : "/procurement"}>Add or refresh quotes</PrimaryLink>} />
+              <EmptyState icon="cost" title={opportunities.length ? "No options in this view" : "No verified savings opportunity"} body={opportunities.length ? "Change Optimization Mode or choose another opportunity tab to inspect the saved scenarios." : pricedCount ? "This saved snapshot has no lower exact-MPN source, approved alternate, or qualifying price-break scenario at the selected build quantity. Cadivor does not infer a qualified substitute or price." : "Add supplier pricing to the saved BOM before estimating savings."} action={<PrimaryLink href={activeAnalysisId ? procurementFor("") : "/procurement"}>Add or refresh quotes</PrimaryLink>} />
             )}
             <div className="cv-cost-workbench-footnote">Saved supplier prices are point-in-time evidence, not live quotes. Confirm identity, availability, freight, tax, MOQ, and qualification costs before purchasing.</div>
           </section>
@@ -961,14 +1004,14 @@ function CostOptimizationInner() {
             </article>)}</div>
           </details> : null}
 
-          {drawerSelection ? (
+          {drawerSelection && typeof document !== "undefined" ? createPortal((
             <div
               className="cv-bento-overlay cv-cost-drawer-overlay"
               onMouseDown={(event) => {
                 if (event.target === event.currentTarget) setDrawerSelection(null);
               }}
             >
-              <aside className="cv-bento-drawer cv-cost-drawer" role="dialog" aria-modal="true" aria-labelledby="cost-drawer-title" onMouseDown={(event) => event.stopPropagation()}>
+              <aside id="cost-comparison-drawer" className="cv-bento-drawer cv-cost-drawer" role="dialog" aria-modal="true" aria-labelledby="cost-drawer-title" onMouseDown={(event) => event.stopPropagation()}>
                 <header className="cv-bento-drawer-head">
                   <div>
                     <span className="cv-eyebrow">Cost &amp; sourcing evidence</span>
@@ -991,8 +1034,14 @@ function CostOptimizationInner() {
                             <th scope="row">{quantity.toLocaleString()} pcs{quantity === drawerRequiredQuantity ? " · BOM order" : ""}</th>
                             {drawerDistributors.map((name) => {
                               const offer = drawerOfferAtQuantity(name, quantity);
+                              const savingsOption = drawerOpportunityForOffer(name, quantity);
                               return <td key={name}>
-                                {offer ? offer.multiple_currencies ? <span className="cv-cost-not-recorded">Multiple currencies</span> : <><strong>{formatMoney(offer.unit_price, offer.currency, 4)}</strong><small>{offer.price_break_quantity ? `Saved tier from ${Number(offer.price_break_quantity).toLocaleString()}` : "Saved price; tier not recorded"}{Number(offer.curve_purchase_quantity) > quantity ? ` · MOQ / pack orders ${Number(offer.curve_purchase_quantity).toLocaleString()}` : ""}</small></> : <span className="cv-cost-not-recorded">Not recorded</span>}
+                                {offer ? offer.multiple_currencies ? <span className="cv-cost-not-recorded">Multiple currencies</span> : <>
+                                  <strong>{formatMoney(offer.unit_price, offer.currency, 4)}</strong>
+                                  <small>{offer.price_break_quantity ? `Saved tier from ${Number(offer.price_break_quantity).toLocaleString()}` : "Saved price; tier not recorded"}{Number(offer.curve_purchase_quantity) > quantity ? ` · MOQ / pack orders ${Number(offer.curve_purchase_quantity).toLocaleString()}` : ""}</small>
+                                  <small>Extended: {formatMoney(Number(offer.unit_price) * Number(offer.curve_purchase_quantity || quantity), offer.currency)}</small>
+                                  {savingsOption ? <button type="button" className="cv-button small secondary" aria-label={`Select ${name} quote for ${drawerOriginalMpn} savings plan`} disabled={!calculationMatchesInputs} onClick={() => { toggleOpportunity(savingsOption, true); setActiveTab("all"); setDrawerSelection(null); }}>Select for Savings Plan</button> : null}
+                                </> : <span className="cv-cost-not-recorded">Not recorded</span>}
                               </td>;
                             })}
                           </tr>
@@ -1004,7 +1053,7 @@ function CostOptimizationInner() {
 
                   <section className="cv-cost-drawer-section">
                     <div className="cv-cost-drawer-section-heading">
-                      <div><h3>Approved alternate comparison</h3><p>Only alternates with a saved approved decision and supplier evidence appear here.</p></div>
+                      <div><h3>Approved &amp; verified alternate comparison</h3><p>Shows approved EDR alternates and explicitly verified drop-ins with exact-MPN supplier pricing.</p></div>
                     </div>
                     {drawerAlternateRows.length ? (
                       <div className="cv-cost-table-wrap cv-cost-alternate-wrap">
@@ -1020,12 +1069,12 @@ function CostOptimizationInner() {
                               <td>{row["Target Stock"] === null || row["Target Stock"] === undefined ? "Not recorded" : Number(row["Target Stock"]).toLocaleString()}</td>
                               <td>{row["Target Lead Time Weeks"] === null || row["Target Lead Time Weeks"] === undefined ? "Not recorded" : `${formatNumber(row["Target Lead Time Weeks"])} weeks`}</td>
                               <td><strong className={unitDelta <= 0 ? "cv-cost-positive" : "cv-cost-caution"}>{unitDelta <= 0 ? "−" : "+"}{formatMoney(Math.abs(unitDelta), row.Currency, 4)}</strong><small>{formatMoney(row["Estimated Run Savings"], row.Currency)} estimated per build</small></td>
-                              <td><button type="button" className={`cv-button small ${isSelected ? "secondary" : "primary"}`} aria-pressed={isSelected} disabled={!calculationMatchesInputs} onClick={() => { toggleOpportunity(row, true); setActiveTab("all"); setDrawerSelection(null); }}>{isSelected ? "Selected" : "Select This Option"}</button></td>
+                              <td><button type="button" className={`cv-button small ${isSelected ? "secondary" : "primary"}`} aria-pressed={isSelected} disabled={!calculationMatchesInputs} onClick={() => { toggleOpportunity(row, true); setActiveTab("all"); setDrawerSelection(null); }}>{isSelected ? "Selected" : "Select for Savings Plan"}</button></td>
                             </tr>;
                           })}</tbody>
                         </table>
                       </div>
-                    ) : <div className="cv-cost-drawer-empty">No approved alternate with a saved price snapshot is available for this part. Compare candidate specifications before qualifying a replacement.</div>}
+                    ) : <div className="cv-cost-drawer-empty">No approved EDR alternate or explicitly verified drop-in with an applicable saved supplier price is available for this part. Unqualified search leads are not presented as drop-ins.</div>}
                     {drawerComparisonRows.length ? (
                       <div className="cv-cost-spec-comparison">
                         <h4>Saved engineering comparison evidence</h4>
@@ -1055,7 +1104,7 @@ function CostOptimizationInner() {
                 </div>
               </aside>
             </div>
-          ) : null}
+          ), document.body) : null}
 
           {planModalOpen ? (
             <div

@@ -243,6 +243,39 @@ def _compliance_guardrail(part: Dict[str, Any], mpn: str) -> str:
     return "RoHS / REACH verified"
 
 
+def _current_supplier_snapshot(value: Any) -> bool:
+    """Return true only for a timezone-aware supplier record no older than one day."""
+    from datetime import datetime, timezone
+
+    try:
+        retrieved = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return False
+    if retrieved.tzinfo is None:
+        return False
+    age = (datetime.now(timezone.utc) - retrieved.astimezone(timezone.utc)).total_seconds()
+    return 0 <= age <= 24 * 60 * 60
+
+
+def _verified_drop_in_candidate(candidate: Dict[str, Any], mpn: str) -> bool:
+    """Require explicit fit approval plus fresh, exact-source lifecycle evidence."""
+    lifecycle = _lifecycle_guardrail(
+        candidate.get("lifecycle_status") or candidate.get("lifecycle") or candidate.get("Lifecycle")
+    )
+    identity_verified = (
+        candidate.get("source_identity_verified") is True
+        or candidate.get("supplier_data_verified") is True
+    )
+    return bool(
+        candidate.get("drop_in_verified") is True
+        and identity_verified
+        and lifecycle == "Active"
+        and candidate.get("lifecycle_conflict") is not True
+        and _current_supplier_snapshot(candidate.get("retrieved_at"))
+        and _compliance_guardrail(candidate, mpn) == "RoHS / REACH verified"
+    )
+
+
 def _stock_guardrail(stock: Any, quantity: int) -> str:
     amount = _optional_number(stock)
     if amount is None:
@@ -317,6 +350,7 @@ def build_cost_optimization(
 
     from src.saved_bom_cost import normalize_saved_offers, select_supplier_offer
     from src.normalizer import normalize_part_number
+    from src.alternate_candidate_evidence import normalize_candidate_evidence
 
     quote_lookup: Dict[tuple[str, str, str], List[Dict[str, Any]]] = defaultdict(list)
     for quote in user_entered_quotes or []:
@@ -531,6 +565,15 @@ def build_cost_optimization(
             _first(row, "category_raw", "category", "part_category", "component_category", "device_type"),
             "",
         )
+        package = _text(_first(
+            row,
+            "package", "package_type", "package type", "package_case",
+            "case_package", "case", "supplier_device_package", "footprint",
+        ))
+        alternate_candidates = normalize_candidate_evidence(
+            _first(row, "alternate_candidates", "Alternate Candidates", default=[]),
+            original_mpn=part_number,
+        )
         image_context = {"description": description, "category": category, "manufacturer": manufacturer}
         for key in (
             "package", "package_type", "package type", "package_case",
@@ -557,6 +600,9 @@ def build_cost_optimization(
             "Image URL": image_url,
             "Image Context": image_context,
             "Manufacturer": manufacturer,
+            "Package": package,
+            "primary_category": category,
+            "alternate_candidates": alternate_candidates,
             "Supplier": verified_supplier or "Not verified",
             "Price Source": verified_supplier or "",
             "Price Retrieved At": (
@@ -792,6 +838,7 @@ def build_cost_optimization(
         current_purchase_qty = int(_optional_number(source_offer.get("purchase_quantity")) or required_qty)
         baseline_total = baseline_price * current_purchase_qty
         seen = set()
+        seen_alternate_mpns: set[str] = set()
 
         def opportunity_metrics(
             offer: Dict[str, Any],
@@ -802,7 +849,9 @@ def build_cost_optimization(
         ) -> Dict[str, Any]:
             evidence = target_evidence if isinstance(target_evidence, dict) else reference
             mpn = target_mpn or str(reference["Part Number"])
-            lifecycle = _lifecycle_guardrail(evidence.get("lifecycle_status") or evidence.get("Lifecycle"))
+            lifecycle = _lifecycle_guardrail(
+                evidence.get("lifecycle_status") or evidence.get("lifecycle") or evidence.get("Lifecycle")
+            )
             lifecycle_verified = (
                 evidence.get("Supplier Data Verified") is True
                 or evidence.get("supplier_data_verified") is True
@@ -982,9 +1031,20 @@ def build_cost_optimization(
 
             for (purchase_qty, tier_price, _), offer in manual_tiers.items():
                 savings = baseline_total - tier_price * purchase_qty
-                if savings <= 0:
+                unit_discount = (baseline_price - tier_price) / baseline_price if baseline_price else 0
+                near_tier = abs(purchase_qty - required_qty) <= max(1, math.ceil(required_qty * 0.25))
+                if savings <= 0 and not (near_tier and unit_discount >= 0.10):
                     continue
                 label, context = opportunity_risk(offer, purchase_qty)
+                reason = (
+                    f"The uploaded quote lists {current_currency} {tier_price:,.4g} per unit at "
+                    f"{purchase_qty:,} units. Estimated net invoice savings are {current_currency} {savings:,.2f}; "
+                    "the price and order terms are user-entered and have not been independently verified."
+                    if savings > 0 else
+                    f"The uploaded quote lists a {unit_discount:.1%} lower unit price at {purchase_qty:,} units, "
+                    f"but buying that tier is estimated to cost {current_currency} {abs(savings):,.2f} more than "
+                    "the build-quantity invoice. The price and order terms are user-entered and unverified."
+                )
                 opportunities.append({
                     **opportunity_metrics(offer, purchase_qty),
                     "Part Number": reference["Part Number"],
@@ -1015,44 +1075,72 @@ def build_cost_optimization(
                     "Target Price Retrieved At": offer.get("retrieved_at"),
                     "Target Price Evidence": "User-entered price · not independently verified",
                     "Price Source URL": offer.get("product_url"),
-                    "Extra Quantity": purchase_qty - required_qty,
+                    "Extra Quantity": max(0, purchase_qty - required_qty),
                     "Recommended Purchase Quantity": purchase_qty,
                     "Risk Score": risk_score,
                     "Risk Label": label,
                     "Risk Context": context,
-                    "Reason": (
-                        f"The imported sheet records {current_currency} {tier_price:,.4g} per unit "
-                        f"from {current_source} at a minimum quantity of {purchase_qty:,}. "
-                        "This estimated net saving is based on user-entered data and has not been verified."
-                    ),
+                    "Reason": reason,
                 })
 
         for offer in current_offers:
-            if str(offer.get("distributor") or "").casefold() != current_source.casefold():
+            supplier = str(offer.get("distributor") or "").strip()
+            if not supplier or str(offer.get("currency") or "").upper() != current_currency:
                 continue
-            if str(offer.get("currency") or "").upper() != current_currency:
+            threshold = _optional_number(offer.get("price_break_quantity"))
+            tier_price = _optional_number(offer.get("unit_price"))
+            if threshold is None or tier_price is None or threshold <= 0 or tier_price <= 0:
                 continue
-            threshold = offer.get("price_break_quantity")
-            if threshold is None:
+            threshold_quantity = int(math.ceil(threshold))
+            purchase_qty = effective_purchase_quantity(offer, max(required_qty, threshold_quantity))
+            if purchase_qty > 10_000_000:
                 continue
-            try:
-                purchase_qty = int(float(threshold))
-                tier_price = float(offer.get("unit_price") or 0)
-            except (TypeError, ValueError):
+            verified_tier = select_supplier_offer(
+                [offer],
+                mpn=reference["Part Number"],
+                supplier=supplier,
+                unit_price=tier_price,
+                currency=current_currency,
+                quantity=purchase_qty,
+            )
+            if (
+                not verified_tier
+                or verified_tier.get("quantity_break_applies") is not True
+                or int(float(verified_tier.get("price_break_quantity") or 0)) != threshold_quantity
+                or not math.isclose(float(verified_tier.get("unit_price") or 0), tier_price, rel_tol=1e-8, abs_tol=1e-8)
+            ):
                 continue
-            if purchase_qty <= current_purchase_qty or tier_price <= 0:
+            tier_price = float(verified_tier["unit_price"])
+            optimized_total = tier_price * purchase_qty
+            savings = baseline_total - optimized_total
+            unit_discount = (baseline_price - tier_price) / baseline_price if baseline_price else 0
+            near_tier = abs(threshold_quantity - required_qty) <= max(1, math.ceil(required_qty * 0.25))
+            # A materially lower unit price can still be useful near a tier
+            # threshold even when spare inventory raises this invoice. Keep
+            # that tradeoff visible as a negative net saving (added cost).
+            if savings <= 0 and not (near_tier and unit_discount >= 0.10):
                 continue
-            purchase_qty = effective_purchase_quantity(offer, max(required_qty, purchase_qty))
-            savings = baseline_total - tier_price * purchase_qty
-            if savings <= 0:
-                continue
-            break_risk_label, break_risk_context = opportunity_risk(offer, purchase_qty)
-            key = ("break", current_source.casefold(), purchase_qty, tier_price)
+            break_risk_label, break_risk_context = opportunity_risk(verified_tier, purchase_qty)
+            key = ("break", supplier.casefold(), threshold_quantity, purchase_qty, tier_price)
             if key in seen:
                 continue
             seen.add(key)
+            if savings > 0:
+                reason = (
+                    f"Ordering {purchase_qty:,} units from {supplier} reaches the saved exact-MPN "
+                    f"price break at {current_currency} {tier_price:,.4g}; after "
+                    f"{purchase_qty - required_qty:,} extra units, estimated net invoice savings are "
+                    f"{current_currency} {savings:,.2f}. Confirm the break and stock with the supplier."
+                )
+            else:
+                reason = (
+                    f"Ordering {purchase_qty:,} units from {supplier} reaches a {unit_discount:.1%} "
+                    f"lower unit price near the {threshold_quantity:,}-unit tier, but the estimated "
+                    f"invoice is {current_currency} {abs(savings):,.2f} higher than buying the exact "
+                    f"build quantity. The scenario leaves {purchase_qty - required_qty:,} extra units."
+                )
             opportunities.append({
-                **opportunity_metrics(offer, purchase_qty),
+                **opportunity_metrics(verified_tier, purchase_qty),
                 "Part Number": reference["Part Number"],
                 "Recommended Part Number": reference["Part Number"],
                 "Analysis ID": reference["Analysis ID"],
@@ -1064,7 +1152,7 @@ def build_cost_optimization(
                 "Manufacturer": reference["Manufacturer"],
                 "Category": "Price break",
                 "Lever": "Price-break sweet spot",
-                "Supplier": current_source,
+                "Supplier": supplier,
                 "Current Supplier": current_source,
                 "Projects": 1,
                 "Units per Build": sum(int(row["Quantity per Build"]) for row in rows),
@@ -1073,25 +1161,20 @@ def build_cost_optimization(
                 "Estimated Target Price": tier_price,
                 "Estimated Run Savings": savings,
                 "Current Build Cost": baseline_total,
-                "Optimized Build Cost": tier_price * purchase_qty,
+                "Optimized Build Cost": optimized_total,
                 "Savings Rate": savings / baseline_total if baseline_total else 0,
                 "Currency": current_currency,
                 "Current Price Retrieved At": source_offer.get("retrieved_at"),
                 "Current Price Evidence": "User-entered price · not independently verified" if manual_current else "Supplier Snapshot",
-                "Target Price Retrieved At": offer.get("retrieved_at"),
+                "Target Price Retrieved At": verified_tier.get("retrieved_at"),
                 "Target Price Evidence": "Supplier Snapshot",
-                "Price Source URL": offer.get("product_url"),
-                "Extra Quantity": purchase_qty - required_qty,
+                "Price Source URL": verified_tier.get("product_url"),
+                "Extra Quantity": max(0, purchase_qty - required_qty),
                 "Recommended Purchase Quantity": purchase_qty,
                 "Risk Score": risk_score,
                 "Risk Label": break_risk_label,
                 "Risk Context": break_risk_context,
-                "Reason": (
-                    f"Ordering {purchase_qty:,} units from {current_source} reaches a saved exact-MPN "
-                    f"price break of {current_currency} {tier_price:,.4g}; after the extra "
-                    f"{purchase_qty - required_qty:,} units, estimated net savings are "
-                    f"{current_currency} {savings:,.2f}. Confirm the break and inventory with the supplier."
-                ),
+                "Reason": reason,
             })
 
         # A previously approved engineering alternate is eligible for a cost
@@ -1103,7 +1186,8 @@ def build_cost_optimization(
             if (
                 str(decision.get("decision") or "").casefold() != "approve_alternate"
                 or str(decision.get("analysis_id") or "") != str(reference["Analysis ID"] or "")
-                or str(decision.get("part_a") or "").strip().casefold() != str(reference["Part Number"] or "").strip().casefold()
+                or normalize_part_number(str(decision.get("part_a") or ""))
+                != normalize_part_number(str(reference["Part Number"] or ""))
             ):
                 continue
             snapshot = decision.get("comparison_snapshot")
@@ -1122,15 +1206,20 @@ def build_cost_optimization(
             candidate_snapshots = candidate_snapshots if isinstance(candidate_snapshots, list) else [snapshot]
             for candidate_mpn_value in candidate_mpns:
                 candidate_mpn = _text(candidate_mpn_value)
-                if not candidate_mpn or candidate_mpn.casefold() == str(reference["Part Number"]).casefold():
+                if not candidate_mpn:
+                    continue
+                candidate_key = normalize_part_number(candidate_mpn)
+                if candidate_key == normalize_part_number(str(reference["Part Number"])):
+                    continue
+                if candidate_key in seen_alternate_mpns:
                     continue
                 candidate_snapshot = next(
                     (
                         item for item in candidate_snapshots
                         if isinstance(item, dict)
-                        and str(item.get("part_b") or item.get("mpn") or "").strip().casefold() == candidate_mpn.casefold()
+                        and normalize_part_number(str(item.get("part_b") or item.get("mpn") or "")) == candidate_key
                     ),
-                    snapshot if str(snapshot.get("part_b") or "").strip().casefold() == candidate_mpn.casefold() else None,
+                    snapshot if normalize_part_number(str(snapshot.get("part_b") or "")) == candidate_key else None,
                 )
                 if not isinstance(candidate_snapshot, dict):
                     continue
@@ -1139,7 +1228,6 @@ def build_cost_optimization(
                 candidate_evidence = supplier_evidence.get("part_b")
                 if not isinstance(candidate_evidence, dict) or candidate_evidence.get("supplier_data_verified") is not True:
                     continue
-                from src.normalizer import normalize_part_number
                 if normalize_part_number(str(candidate_evidence.get("mpn") or candidate_evidence.get("manufacturer_part_number") or candidate_mpn)) != normalize_part_number(candidate_mpn):
                     continue
                 candidate_offers = normalize_saved_offers(candidate_evidence.get("supplier_offers"), mpn=candidate_mpn)
@@ -1163,15 +1251,35 @@ def build_cost_optimization(
                 candidate_price = float(candidate_quote["unit_price"])
                 candidate_purchase_qty = int(candidate_quote.get("purchase_quantity") or required_qty)
                 savings = baseline_total - candidate_price * candidate_purchase_qty
-                if savings <= 0:
-                    continue
                 candidate_metrics = opportunity_metrics(
                     candidate_quote,
                     candidate_purchase_qty,
                     target_evidence=candidate_evidence,
                     target_mpn=candidate_mpn,
                 )
+                replaces_lifecycle_risk = bool(
+                    lifecycle_risk
+                    and candidate_metrics["Lifecycle Guardrail"] == "Active"
+                    and candidate_metrics["Compliance Guardrail"] == "RoHS / REACH verified"
+                )
+                if savings <= 0 and not replaces_lifecycle_risk:
+                    continue
                 candidate_risk_label, _candidate_risk_context = opportunity_risk(candidate_quote, candidate_purchase_qty)
+                seen_alternate_mpns.add(candidate_key)
+                if savings > 0:
+                    edr_reason = (
+                        f"Engineering decision {decision.get('id') or ''} approved {candidate_mpn} for comparison with "
+                        f"{reference['Part Number']}. Its saved exact-MPN supplier snapshot estimates "
+                        f"{current_currency} {savings:,.2f} lower invoice cost after recorded order multiples. "
+                        "Refresh supplier and compliance evidence before purchase."
+                    )
+                else:
+                    edr_reason = (
+                        f"Engineering decision {decision.get('id') or ''} approved {candidate_mpn} for the obsolete or "
+                        f"end-of-life {reference['Part Number']}. The saved snapshot estimates a "
+                        f"{current_currency} {abs(savings):,.2f} higher invoice, while the alternate has Active lifecycle "
+                        "and verified RoHS / REACH evidence. Review this lifecycle-mitigation cost before applying it."
+                    )
                 opportunities.append({
                     **candidate_metrics,
                     "Part Number": reference["Part Number"],
@@ -1203,6 +1311,8 @@ def build_cost_optimization(
                     "Current Price Evidence": "User-entered price · not independently verified" if manual_current else "Saved supplier snapshot",
                     "Target Price Retrieved At": candidate_quote.get("retrieved_at"),
                     "Target Price Evidence": "Approved EDR comparison snapshot",
+                    "Drop-In Qualified": True,
+                    "Qualification Basis": "Approved Engineering Decision Record",
                     "Candidate Comparison Evidence": (
                         candidate_snapshot.get("comparison_table")
                         if isinstance(candidate_snapshot.get("comparison_table"), list)
@@ -1216,11 +1326,131 @@ def build_cost_optimization(
                     "Risk Label": "Needs verification" if candidate_metrics["Guardrail Level"] != "Clear" else candidate_risk_label,
                     "Risk Context": f"Approved alternate from EDR {decision.get('id') or ''}; verify live quote, compliance, and qualification evidence before release.",
                     "EDR Decision ID": str(decision.get("id") or decision.get("decision_id") or ""),
-                    "Reason": (
-                        f"Engineering decision {decision.get('id') or ''} approved {candidate_mpn} for comparison with "
-                        f"{reference['Part Number']}. Its saved exact-MPN supplier snapshot estimates "
-                        f"{current_currency} {savings:,.2f} lower invoice cost after recorded order multiples. Refresh supplier and compliance evidence before purchase."
-                    ),
+                    "Reason": edr_reason,
+                })
+
+        # Explicitly qualified drop-ins can contribute cost opportunities even
+        # when no prior EDR exists. Candidate search leads alone never qualify:
+        # require a verified exact-MPN supplier quote, an explicit fit flag,
+        # Active lifecycle evidence, and current RoHS / REACH declarations.
+        from src.alternative_classification import classify_candidate_family_bucket
+
+        original_family = {
+            "manufacturer_part_number": reference["Part Number"],
+            "primary_category": reference.get("primary_category") or reference.get("Component Category"),
+            "description": reference.get("Description"),
+            "package": reference.get("Package"),
+        }
+        for part_row in rows:
+            for candidate in part_row.get("alternate_candidates") or []:
+                if not isinstance(candidate, dict):
+                    continue
+                candidate_mpn = _text(candidate.get("mpn"))
+                candidate_key = normalize_part_number(candidate_mpn)
+                if not candidate_key or candidate_key in seen_alternate_mpns:
+                    continue
+                if not _verified_drop_in_candidate(candidate, candidate_mpn):
+                    continue
+                candidate_family = {
+                    "manufacturer_part_number": candidate_mpn,
+                    "primary_category": candidate.get("primary_category") or candidate.get("relationship"),
+                    "description": candidate.get("description"),
+                    "package": candidate.get("package"),
+                }
+                try:
+                    family_bucket = classify_candidate_family_bucket(original_family, candidate_family)
+                except Exception:
+                    family_bucket = "unclassified"
+                if family_bucket == "unfiltered":
+                    continue
+                candidate_offers = normalize_saved_offers(candidate.get("supplier_offers"), mpn=candidate_mpn)
+                candidate_quotes = []
+                for candidate_supplier in dict.fromkeys(
+                    str(item.get("distributor") or "") for item in candidate_offers
+                ):
+                    quote = select_cost_offer(
+                        candidate_offers,
+                        mpn=candidate_mpn,
+                        supplier=candidate_supplier,
+                        currency=current_currency,
+                        quantity=required_qty,
+                    )
+                    if quote:
+                        candidate_quotes.append(quote)
+                if not candidate_quotes:
+                    continue
+                candidate_quote = min(
+                    candidate_quotes,
+                    key=lambda item: float(item["unit_price"]) * int(item.get("purchase_quantity") or required_qty),
+                )
+                candidate_price = float(candidate_quote["unit_price"])
+                candidate_purchase_qty = int(candidate_quote.get("purchase_quantity") or required_qty)
+                savings = baseline_total - candidate_price * candidate_purchase_qty
+                candidate_metrics = opportunity_metrics(
+                    candidate_quote,
+                    candidate_purchase_qty,
+                    target_evidence=candidate,
+                    target_mpn=candidate_mpn,
+                )
+                replaces_lifecycle_risk = bool(
+                    lifecycle_risk
+                    and candidate_metrics["Lifecycle Guardrail"] == "Active"
+                    and candidate_metrics["Compliance Guardrail"] == "RoHS / REACH verified"
+                )
+                if savings <= 0 and not replaces_lifecycle_risk:
+                    continue
+                seen_alternate_mpns.add(candidate_key)
+                candidate_risk_label, candidate_risk_context = opportunity_risk(
+                    candidate_quote, candidate_purchase_qty
+                )
+                candidate_synthesis = (
+                    f"Verified drop-in {candidate_mpn} is priced at {current_currency} {candidate_price:,.4g} each "
+                    f"from {candidate_quote.get('distributor') or 'an authorized supplier'}; the modeled invoice "
+                    f"change is {current_currency} {abs(savings):,.2f} "
+                    f"{'lower' if savings >= 0 else 'higher'} than the original. Confirm the current quote and "
+                    "revalidate the saved fit and compliance evidence before release."
+                )
+                opportunities.append({
+                    **candidate_metrics,
+                    "Part Number": reference["Part Number"],
+                    "Recommended Part Number": candidate_mpn,
+                    "Recommended Manufacturer": _text(candidate.get("manufacturer"), "Unknown"),
+                    "Analysis ID": reference["Analysis ID"],
+                    "Project": reference["Project"],
+                    "Description": reference["Description"],
+                    "Component Category": reference["Component Category"],
+                    "Image URL": reference["Image URL"],
+                    "Image Context": reference["Image Context"],
+                    "Manufacturer": reference["Manufacturer"],
+                    "Category": "Verified drop-in alternate",
+                    "Lever": "Verified drop-in alternate",
+                    "Supplier": candidate_quote.get("distributor") or "Authorized supplier",
+                    "Current Supplier": current_source,
+                    "Projects": 1,
+                    "Units per Build": sum(int(row["Quantity per Build"]) for row in rows),
+                    "Required Order Quantity": required_qty,
+                    "Recommended Purchase Quantity": candidate_purchase_qty,
+                    "Current Unit Price": baseline_price,
+                    "Estimated Target Price": candidate_price,
+                    "Estimated Run Savings": savings,
+                    "Current Build Cost": baseline_total,
+                    "Optimized Build Cost": candidate_price * candidate_purchase_qty,
+                    "Savings Rate": savings / baseline_total if baseline_total else 0,
+                    "Currency": current_currency,
+                    "Current Price Retrieved At": source_offer.get("retrieved_at"),
+                    "Current Price Evidence": "User-entered price · not independently verified" if manual_current else "Saved supplier snapshot",
+                    "Target Price Retrieved At": candidate_quote.get("retrieved_at"),
+                    "Target Price Evidence": "Verified exact-MPN supplier snapshot",
+                    "Candidate Comparison Evidence": candidate.get("comparison_rows") or [],
+                    "Qualification Basis": "Explicitly verified category-compatible drop-in",
+                    "Drop-In Qualified": True,
+                    "Price Source URL": candidate_quote.get("product_url"),
+                    "Extra Quantity": max(0, candidate_purchase_qty - required_qty),
+                    "Risk Score": risk_score,
+                    "Risk Label": candidate_risk_label,
+                    "Risk Context": candidate_risk_context,
+                    "Engineering Synthesis": candidate_synthesis,
+                    "Reason": candidate_synthesis,
                 })
 
         # Portfolio-volume pooling compares the saved exact-MPN offers for the

@@ -1005,7 +1005,15 @@ def find_replacements(mpn: str, manufacturer: str = "") -> dict[str, Any]:
         candidate_mpn = str(candidate.get("Alternative Part") or candidate.get("manufacturer_part_number") or "").strip()
         classification = str(candidate.get("Classification") or candidate.get("Category") or "Unverified candidate")
         disposition = str(candidate.get("Candidate Disposition") or "Discovery lead only")
-        exact_source = bool(candidate.get("Source Identity Verified")) and not identity_review_only
+        identity_flag = (
+            candidate.get("Source Identity Verified")
+            if "Source Identity Verified" in candidate
+            else candidate.get("source_identity_verified", candidate.get("supplier_data_verified"))
+        )
+        exact_source = (
+            identity_flag is True
+            or str(identity_flag or "").strip().casefold() in {"1", "true", "yes", "verified"}
+        ) and not identity_review_only
         missing = [
             "datasheet-backed electrical, package, thermal, and qualification review",
         ]
@@ -1040,6 +1048,17 @@ def find_replacements(mpn: str, manufacturer: str = "") -> dict[str, Any]:
             classification = "Needs verification"
             fit = "not qualified — source manufacturer identity is unverified"
             missing.insert(0, "confirm the source manufacturer against an authorized source")
+        drop_in_flag = candidate.get(
+            "drop_in_verified",
+            candidate.get("Drop-In Verified", candidate.get("compatibility_verified")),
+        )
+        raw_drop_in_verified = (
+            drop_in_flag is True
+            or str(drop_in_flag or "").strip().casefold() in {"1", "true", "yes", "verified", "approved"}
+            or str(candidate.get("drop_in_status") or candidate.get("Drop-In Status") or "").strip().casefold()
+            in {"verified", "approved", "qualified", "drop-in verified"}
+        )
+        drop_in_verified = bool(raw_drop_in_verified and exact_source and not identity_review_only)
         stock_value = _number(candidate.get("Stock", candidate.get("stock_total")))
         price_value = _number(candidate.get("Unit Price", candidate.get("unit_price")))
         if price_value is not None and price_value <= 0:
@@ -1064,6 +1083,35 @@ def find_replacements(mpn: str, manufacturer: str = "") -> dict[str, Any]:
             ),
             "fit": fit,
             "classification": classification,
+            "primary_category": str(
+                candidate.get("primary_category")
+                or candidate.get("Primary Category")
+                or candidate.get("Category")
+                or ""
+            ),
+            "package": str(
+                candidate.get("package")
+                or candidate.get("Package")
+                or candidate.get("package_case")
+                or candidate.get("Footprint")
+                or ""
+            ),
+            "drop_in_verified": drop_in_verified,
+            "drop_in_status": str(
+                candidate.get("drop_in_status")
+                or candidate.get("Drop-In Status")
+                or ("Verified" if drop_in_verified else "")
+            ),
+            "compatibility_verdict": str(
+                candidate.get("compatibility_verdict")
+                or candidate.get("Compatibility Verdict")
+                or ""
+            ),
+            "comparison_rows": [
+                dict(item)
+                for item in candidate.get("comparison_rows", candidate.get("Comparison Rows", []))
+                if isinstance(item, dict)
+            ] if isinstance(candidate.get("comparison_rows", candidate.get("Comparison Rows", [])), list) else [],
             "missing_evidence": missing,
             "evidence_class": "live-authorized-supplier" if exact_source else "missing",
             "source": str(candidate.get("Evidence Source") or candidate.get("Supplier") or ""),

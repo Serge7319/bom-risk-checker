@@ -44,6 +44,12 @@ def _number(value: Any) -> int | float | None:
     return int(number) if number.is_integer() else number
 
 
+def _truthy(value: Any) -> bool:
+    return value is True or str(value or "").strip().casefold() in {
+        "1", "true", "yes", "verified", "approved",
+    }
+
+
 def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[dict[str, Any]]:
     """Keep a bounded allowlist of search evidence; never serialize API internals."""
     if isinstance(value, str):
@@ -84,6 +90,34 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
         reasons = _first(candidate, "Risk Reasons", "risk_reasons")
         if isinstance(reasons, (list, tuple, set)):
             reasons = "; ".join(str(item).strip() for item in reasons if str(item).strip())
+        source_identity_verified = _truthy(_first(
+            candidate,
+            "source_identity_verified", "Source Identity Verified",
+            "supplier_data_verified", "Supplier Data Verified",
+        ))
+        drop_in_status = str(_first(candidate, "drop_in_status", "Drop-In Status") or "").strip()
+        drop_in_verified = _truthy(_first(
+            candidate, "drop_in_verified", "Drop-In Verified", "compatibility_verified",
+        )) or _truthy(drop_in_status)
+        comparison_rows = _first(candidate, "comparison_rows", "Comparison Rows", "comparison_table")
+        comparison_rows = [dict(item) for item in comparison_rows if isinstance(item, dict)] \
+            if isinstance(comparison_rows, list) else []
+        raw_supplier_offers = _first(candidate, "supplier_offers", "Supplier Offers", default=[])
+        if isinstance(raw_supplier_offers, str):
+            try:
+                raw_supplier_offers = json.loads(raw_supplier_offers)
+            except (TypeError, ValueError):
+                raw_supplier_offers = []
+        supplier_offers = []
+        for raw_offer in raw_supplier_offers if isinstance(raw_supplier_offers, list) else []:
+            if not isinstance(raw_offer, dict):
+                continue
+            offer = dict(raw_offer)
+            # Only attach the candidate identity to source rows when the
+            # candidate record itself carries verified supplier identity.
+            if source_identity_verified and not _first(offer, "mpn", "part_number", "manufacturer_part_number"):
+                offer["mpn"] = mpn
+            supplier_offers.append(offer)
 
         output.append({
             "mpn": mpn,
@@ -92,8 +126,16 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
             "supplier": str(_first(candidate, "Supplier", "Evidence Source", "source") or "").strip(),
             "relationship": str(_first(candidate, "Classification", "Category", "classification") or "").strip(),
             "evidence_type": str(_first(candidate, "Evidence Type", "evidence_type") or "").strip(),
+            "evidence_class": str(_first(candidate, "evidence_class", "Evidence Class", "evidence_type", "Evidence Type") or "").strip(),
+            "source_identity_verified": source_identity_verified,
+            "supplier_data_verified": source_identity_verified,
             "discovery_scope": str(_first(candidate, "Discovery Scope", "discovery_scope") or "").strip(),
             "substitute_type": str(_first(candidate, "Substitute Type", "substitute_type") or "").strip(),
+            "fit": str(_first(candidate, "fit", "Fit", "Candidate Disposition") or "").strip(),
+            "drop_in_verified": drop_in_verified,
+            "drop_in_status": drop_in_status,
+            "compatibility_verdict": str(_first(candidate, "compatibility_verdict", "Compatibility Verdict") or "").strip(),
+            "comparison_rows": comparison_rows,
             "primary_category": str(_first(
                 candidate,
                 "Primary Category", "primary_category", "Category", "category", "product_category",
@@ -106,6 +148,9 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
             "pin_count": pin_count,
             "architecture": str(_first(candidate, "architecture", "Architecture", "device_family") or "").strip(),
             "lifecycle": str(_first(candidate, "Lifecycle", "lifecycle_status", "Lifecycle Status") or "Unknown").strip(),
+            "lifecycle_evidence": [dict(item) for item in candidate.get("lifecycle_evidence", candidate.get("Lifecycle Evidence", [])) if isinstance(item, dict)]
+            if isinstance(candidate.get("lifecycle_evidence", candidate.get("Lifecycle Evidence", [])), list) else [],
+            "lifecycle_conflict": _truthy(_first(candidate, "lifecycle_conflict", "Lifecycle Conflict")),
             "risk_level": str(_first(candidate, "Estimated Risk", "risk_level") or "Needs verification").strip(),
             "risk_score": risk_score,
             "recommendation_score": recommendation_score,
@@ -118,8 +163,7 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
             "retrieved_at": str(_first(candidate, "Retrieved At", "retrieved_at", "checked_at") or "").strip(),
             "field_sources": dict(_first(candidate, "field_sources") or {})
             if isinstance(_first(candidate, "field_sources"), dict) else {},
-            "supplier_offers": [dict(item) for item in candidate.get("supplier_offers", []) if isinstance(item, dict)]
-            if isinstance(candidate.get("supplier_offers"), list) else [],
+            "supplier_offers": supplier_offers,
             "compliance_evidence": dict(_first(candidate, "compliance_evidence") or {})
             if isinstance(_first(candidate, "compliance_evidence"), dict) else {},
             "product_url": _supplier_url(
@@ -127,6 +171,5 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
                 _first(candidate, "Supplier", "Evidence Source", "source"),
             ),
             "datasheet_url": _url(_first(candidate, "Datasheet URL", "datasheet_url", "datasheet")),
-            "retrieved_at": str(_first(candidate, "Retrieved At", "retrieved_at", "checked_at") or "").strip(),
         })
     return output
