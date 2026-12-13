@@ -567,10 +567,10 @@ function CostOptimizationInner() {
         normalizedMpn(candidate["Recommended Part Number"]) === normalizedMpn(row["Recommended Part Number"])
       )) === index)
     : [];
-  const drawerComparisonRows = drawerAlternateRows.flatMap((row) => (
+  const drawerComparisonRows: CostRow[] = drawerAlternateRows.flatMap((row): CostRow[] => (
     Array.isArray(row["Candidate Comparison Evidence"])
-      ? (row["Candidate Comparison Evidence"] as CostRow[]).map((spec) => ({
-        ...spec,
+      ? (row["Candidate Comparison Evidence"] as CostRow[]).map((spec): CostRow => ({
+        ...(spec as CostRow),
         candidateMpn: String(row["Recommended Part Number"] || "Candidate"),
       }))
       : []
