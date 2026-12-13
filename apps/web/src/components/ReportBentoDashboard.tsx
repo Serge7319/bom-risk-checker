@@ -1,16 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
   fetchMonitoring,
   recordDecision,
   type DecisionRecord,
   type Report,
+  type ReportRevisionSummary,
 } from "@/lib/api";
 import { getReportRiskCounts } from "@/components/ReportOverview";
 import { cleanUserText, evidenceSourceLabel } from "@/lib/display";
-import { ComponentQualificationWorkflow, type QualificationRevisionRequest } from "@/components/ComponentQualificationWorkflow";
+import { ComponentQualificationWorkflow } from "@/components/ComponentQualificationWorkflow";
 
 type Part = Record<string, unknown>;
 type DrawerKey = "summary" | "evidence" | "risk" | "lifecycle" | "sourcing" | "compliance" | "decisions" | "monitoring" | "revisions";
@@ -27,7 +28,8 @@ type Props = {
   onExport: () => void;
   onCompareRevisions: () => void;
   onOpenRevision: (decisionId?: string) => void;
-  onCreateRevisionFromDecision: (request: QualificationRevisionRequest) => Promise<void>;
+  onOpenReport: (analysisId: string) => void;
+  revisions: ReportRevisionSummary[];
   onDecisionRecorded: (record: DecisionRecord) => void;
 };
 
@@ -193,7 +195,7 @@ function Card({ title, eyebrow, onClick, children, className = "" }: {
 }
 
 export function ReportBentoDashboard(props: Props) {
-  const { report, decisions, decisionHistoryLoaded, decisionHistoryError, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onCreateRevisionFromDecision, onDecisionRecorded } = props;
+  const { report, decisions, decisionHistoryLoaded, decisionHistoryError, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onOpenReport, revisions, onDecisionRecorded } = props;
   const router = useRouter();
   const [drawer, setDrawer] = useState<DrawerKey | null>(null);
   const [activePart, setActivePart] = useState<Part | null>(null);
@@ -210,7 +212,6 @@ export function ReportBentoDashboard(props: Props) {
   const [decisionError, setDecisionError] = useState("");
   const [decisionSuccess, setDecisionSuccess] = useState("");
   const [savedDecision, setSavedDecision] = useState<DecisionRecord | null>(null);
-  const autoAdvanceTimer = useRef<number | null>(null);
 
   const parts = useMemo(() => list(report.parts), [report.parts]);
   const riskCounts = useMemo(() => getReportRiskCounts(report), [report]);
@@ -292,20 +293,23 @@ export function ReportBentoDashboard(props: Props) {
   const monitorRefresh = object(monitoringData?.refresh);
   const alerts = list(monitoringData?.alerts);
 
+  const nextUnresolvedPart = useCallback((currentPart: Part) => {
+    const queue = flaggedParts.filter((part) => riskRank(part) >= 2);
+    const currentIndex = queue.findIndex((part) => partKey(part) === partKey(currentPart));
+    const ordered = [...queue.slice(currentIndex + 1), ...queue.slice(0, Math.max(0, currentIndex))];
+    return ordered.find((part) => !latestDecisionFor(decisions, partMpn(part)));
+  }, [decisions, flaggedParts]);
+
+  function handleDecisionRecorded(record: DecisionRecord) {
+    onDecisionRecorded(record);
+  }
+
   const closeAll = useCallback(() => {
-    if (autoAdvanceTimer.current !== null) {
-      window.clearTimeout(autoAdvanceTimer.current);
-      autoAdvanceTimer.current = null;
-    }
     setDrawer(null);
     setActivePart(null);
     setDecisionError("");
     setDecisionSuccess("");
     setSearch("");
-  }, []);
-
-  useEffect(() => () => {
-    if (autoAdvanceTimer.current !== null) window.clearTimeout(autoAdvanceTimer.current);
   }, []);
 
   const openDrawer = useCallback((key: DrawerKey) => {
@@ -319,6 +323,13 @@ export function ReportBentoDashboard(props: Props) {
     setActivePart(part);
     setDrawer(null);
   }, [fullTableOpen, onFullTableClose]);
+
+  const advanceToNextUnresolvedPart = () => {
+    if (!activePart) return;
+    const next = nextUnresolvedPart(activePart);
+    if (next) openPart(next);
+    else closeAll();
+  };
 
   useEffect(() => {
     if (drawer !== "monitoring" || !accessToken) return;
@@ -404,20 +415,9 @@ export function ReportBentoDashboard(props: Props) {
         residual_risk: decisionKind === "accept_residual_risk" ? residualRisk : "unknown",
         verified_primary_evidence: false,
       });
-      onDecisionRecorded(result.record);
+      handleDecisionRecorded(result.record);
       setSavedDecision(result.record);
       setDecisionSuccess(`${result.record.decision_label} recorded on ${mpn}. The saved analysis remains unchanged.`);
-      const decisionQueue = flaggedParts.filter((part) => riskRank(part) >= 3);
-      const currentIndex = decisionQueue.findIndex((part) => partKey(part) === partKey(activePart));
-      const next = decisionQueue.slice(Math.max(0, currentIndex + 1)).find((part) =>
-        partKey(part) !== partKey(activePart) && !latestDecisionFor(decisions, partMpn(part)),
-      );
-      if (next) {
-        autoAdvanceTimer.current = window.setTimeout(() => {
-          autoAdvanceTimer.current = null;
-          openPart(next);
-        }, 650);
-      }
     } catch (error) {
       setDecisionError(error instanceof Error ? error.message : "The engineering decision could not be saved.");
     } finally {
@@ -428,6 +428,8 @@ export function ReportBentoDashboard(props: Props) {
   const riskLabel = cleanUserText(report.health_status || "Needs verification");
   const ringColor = healthScore === null ? "#b8c4d3" : healthScore >= 80 ? "#21966f" : healthScore >= 60 ? "#d28a18" : "#c94d52";
   const rowStatus = (text: string) => <span className={`cv-bento-badge ${riskTone(text)}`}>{text}</span>;
+  const chronologicalRevisions = [...revisions].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+  const latestRevision = chronologicalRevisions.at(-1);
   return (
     <>
       <section className="cv-bento-dashboard" aria-label="BOM executive dashboard">
@@ -463,8 +465,10 @@ export function ReportBentoDashboard(props: Props) {
             {riskParts.length ? riskParts.map((part) => {
               const risk = partRisk(part);
               const reason = cleanUserText((Array.isArray(part.risk_reasons) ? part.risk_reasons[0] : "") || String(part["Risk Reasons"] || "").split(/[;,.]/)[0] || "Evidence review");
+              const decision = latestDecisionFor(decisions, partMpn(part));
               return <span className="cv-bento-risk-row" key={partMpn(part)} onClick={(event) => { event.stopPropagation(); openPart(part); }} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); openPart(part); } }}>
                 <strong>{partMpn(part) || "Unidentified part"}</strong><span className={`cv-bento-score ${riskTone(risk)}`}>{scoreOf(part) ?? risk}</span><small>{reason.split(/\s+/).slice(0, 2).join(" ")}</small>
+                {decision?.decision === "approve_alternate" ? <em className="cv-bento-approved-alt">Approved Alt: {cleanUserText(decision.part_b)}</em> : null}
               </span>;
             }) : <span className="cv-bento-empty">No flagged parts in this saved report.</span>}
           </div>
@@ -500,10 +504,14 @@ export function ReportBentoDashboard(props: Props) {
           <span className="cv-bento-card-link">Review monitor signals →</span>
         </Card>
 
-        <Card title="Revision & exports" eyebrow="REPORT ACTIONS" onClick={() => openDrawer("revisions")}>
-          <div className="cv-bento-revision-summary"><span className="cv-bento-revision-badge">REV {cleanUserText(report.revision || "—")}</span><span>Saved BOM snapshot</span></div>
+        <Card title="Revisions & exports" eyebrow="REPORT ACTIONS" onClick={() => openDrawer("revisions")}>
+          <div className="cv-bento-revision-summary"><span className="cv-bento-revision-badge">Revision {cleanUserText(report.revision || "—")}{latestRevision?.id === reportId ? " · Latest" : ""}</span><span>Saved BOM snapshot</span></div>
+          <div className="cv-bento-revision-list" aria-label="Available BOM revisions">
+            {chronologicalRevisions.slice().reverse().slice(0, 3).map((revision) => <button type="button" key={revision.id} className={revision.id === reportId ? "active" : ""} onClick={(event) => { event.stopPropagation(); onOpenReport(revision.id); }}>Rev {cleanUserText(revision.revision || "—")}{revision.id === latestRevision?.id ? " · Latest" : ""}</button>)}
+            {!chronologicalRevisions.length ? <span>Loading revision history…</span> : null}
+          </div>
           <div className="cv-bento-card-actions" onClick={(event) => event.stopPropagation()}>
-            <button type="button" className="cv-button secondary" onClick={onCompareRevisions}>Compare revisions</button>
+            <button type="button" className="cv-button secondary" onClick={onCompareRevisions} disabled={chronologicalRevisions.length < 2}>Compare revisions</button>
             <button type="button" className="cv-button primary" onClick={onExport}>Export report</button>
           </div>
         </Card>
@@ -526,7 +534,7 @@ export function ReportBentoDashboard(props: Props) {
               {drawer === "compliance" ? <ComplianceDetail parts={filteredParts} onOpenPart={openPart} /> : null}
               {drawer === "decisions" ? <DecisionsDetail parts={filteredParts} decisions={decisions} loaded={decisionHistoryLoaded} error={decisionHistoryError} onOpenPart={openPart} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
               {drawer === "monitoring" ? <MonitoringDetail loading={monitoringLoading} error={monitoringError} metrics={monitorMetrics} alerts={alerts} freshness={monitorFreshness} refresh={monitorRefresh} openMonitoring={() => router.push(`/monitoring?analysis_id=${encodeURIComponent(reportId)}`)} /> : null}
-              {drawer === "revisions" ? <RevisionDetail report={report} onCompare={() => { closeAll(); onCompareRevisions(); }} onExport={() => { closeAll(); onExport(); }} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
+              {drawer === "revisions" ? <RevisionDetail report={report} revisions={chronologicalRevisions} latestRevisionId={latestRevision?.id || ""} onOpenReport={(id) => { closeAll(); onOpenReport(id); }} onCompare={() => { closeAll(); onCompareRevisions(); }} onExport={() => { closeAll(); onExport(); }} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
             </div>
           </aside>
         </div>
@@ -537,7 +545,7 @@ export function ReportBentoDashboard(props: Props) {
           <section className="cv-bento-risk-modal" role="dialog" aria-modal="true" aria-label={`Risk review for ${partMpn(activePart)}`}>
             <header className="cv-bento-risk-head">
               <div><span className="cv-bento-eyebrow">COMPONENT RISK & RESOLUTION</span><h2>{partMpn(activePart)}</h2><p>{partManufacturer(activePart) || "Manufacturer not reported"} · Ref {cleanUserText(activePart["Reference Designators"] || activePart["Reference Designator"] || activePart.reference_designators || "—")} · Qty {fmtNumber(fieldValue(activePart, "Effective Quantity", "effective_quantity", "Quantity", "quantity"))}</p></div>
-              <div className="cv-bento-risk-head-actions"><span className={`cv-bento-score large ${riskTone(partRisk(activePart))}`}>{scoreOf(activePart) ?? partRisk(activePart)}</span><button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, -1, openPart)} aria-label="Previous risk part">← Prev</button><button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, 1, openPart)} aria-label="Next risk part">Next →</button><button type="button" className="cv-bento-close" aria-label="Close risk review" onClick={closeAll}>×</button></div>
+              <div className="cv-bento-risk-head-actions">{latestDecisionFor(decisions, partMpn(activePart))?.decision === "approve_alternate" ? <span className="cv-bento-approved-pill" title={`Approved alternate ${latestDecisionFor(decisions, partMpn(activePart))?.part_b}`}>Mitigated · Approved Alt</span> : <span className={`cv-bento-score large ${riskTone(partRisk(activePart))}`}>{scoreOf(activePart) ?? partRisk(activePart)}</span>}<button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, -1, openPart)} aria-label="Previous risk part">← Prev</button><button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, 1, openPart)} aria-label="Next risk part">Next →</button><button type="button" className="cv-bento-close" aria-label="Close risk review" onClick={closeAll}>×</button></div>
             </header>
             <div className="cv-bento-risk-split">
               <section className="cv-bento-risk-left">
@@ -554,9 +562,11 @@ export function ReportBentoDashboard(props: Props) {
                   analysisId={reportId}
                   accessToken={accessToken}
                   reviewer={reviewer}
-                  onDecisionRecorded={onDecisionRecorded}
+                  onDecisionRecorded={handleDecisionRecorded}
                   onOpenRevision={(decisionId) => { closeAll(); onOpenRevision(decisionId); }}
-                  onCreateRevisionFromDecision={onCreateRevisionFromDecision}
+                  onNextUnresolvedPart={advanceToNextUnresolvedPart}
+                  hasNextUnresolvedPart={Boolean(nextUnresolvedPart(activePart))}
+                  onClose={closeAll}
                 />
                 <details className="cv-qualification-other-disposition"><summary>Record a non-alternate disposition</summary>
                 <form onSubmit={saveEngineeringDecision}>
@@ -642,7 +652,7 @@ function RiskDetail({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPar
 function PartTable({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPart: (part: Part) => void; decisions: DecisionRecord[] }) {
   return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th><th>Manufacturer</th><th>Risk</th><th>Score</th><th>Lifecycle</th><th>Decision</th></tr></thead><tbody>{parts.map((part, index) => {
     const risk = partRisk(part); const mpn = partMpn(part); const decision = latestDecisionFor(decisions, mpn);
-    return <tr key={`${mpn}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreOf(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}</td></tr>;
+    return <tr key={`${mpn}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreOf(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}{decision?.decision === "approve_alternate" ? <small className="cv-bento-approved-alt-inline">Approved Alt: {cleanUserText(decision.part_b)}</small> : null}</td></tr>;
   })}</tbody></table>{parts.length === 0 ? <p className="cv-bento-empty">No matching parts.</p> : null}</div>;
 }
 
@@ -698,8 +708,12 @@ function MonitoringDetail({ loading, error, metrics, alerts, freshness, refresh,
   </div>;
 }
 
-function RevisionDetail({ report, onCompare, onExport, onOpenRevision }: { report: Report; onCompare: () => void; onExport: () => void; onOpenRevision: (id?: string) => void }) {
-  return <div className="cv-bento-revision-detail"><div className="cv-bento-callout"><strong>Current saved revision · {cleanUserText(report.revision || "—")}</strong><p>The report view is an immutable analysis snapshot. Use a new revision to apply BOM edits and run fresh supplier checks.</p></div><div className="cv-bento-card-actions"><button className="cv-button secondary" type="button" onClick={onCompare}>Compare revisions</button><button className="cv-button primary" type="button" onClick={onExport}>Build stakeholder report</button><button className="cv-button secondary" type="button" onClick={() => onOpenRevision()}>Edit BOM / create revision</button></div></div>;
+function RevisionDetail({ report, revisions, latestRevisionId, onOpenReport, onCompare, onExport, onOpenRevision }: { report: Report; revisions: ReportRevisionSummary[]; latestRevisionId: string; onOpenReport: (id: string) => void; onCompare: () => void; onExport: () => void; onOpenRevision: (id?: string) => void }) {
+  return <div className="cv-bento-revision-detail">
+    <div className="cv-bento-callout"><strong>Active revision · {cleanUserText(report.revision || "—")}{latestRevisionId === String(report.analysis_id || report.id) ? " · Latest" : ""}</strong><p>The report view is an immutable analysis snapshot. Use a new revision to apply BOM edits and run fresh supplier checks.</p></div>
+    <section className="cv-bento-revision-history"><strong>Available revisions</strong>{revisions.slice().reverse().map((revision) => <button type="button" key={revision.id} className={revision.id === String(report.analysis_id || report.id) ? "active" : ""} onClick={() => onOpenReport(revision.id)}><span>Rev {cleanUserText(revision.revision || "—")}{revision.id === latestRevisionId ? " · Latest" : ""}</span><small>{revision.total_parts ?? "—"} parts · {displayDate(revision.created_at)}</small></button>)}{!revisions.length ? <p>No revision history is available yet.</p> : null}</section>
+    <div className="cv-bento-card-actions"><button className="cv-button secondary" type="button" onClick={onCompare} disabled={revisions.length < 2}>Compare revisions</button><button className="cv-button primary" type="button" onClick={onExport}>Build stakeholder report</button><button className="cv-button secondary" type="button" onClick={() => onOpenRevision()}>Edit BOM / create revision</button></div>
+  </div>;
 }
 
 function SupplierComparison({ part }: { part: Part }) {

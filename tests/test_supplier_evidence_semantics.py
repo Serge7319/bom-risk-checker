@@ -312,7 +312,7 @@ class ProcurementEvidenceSemanticsTests(unittest.TestCase):
         self.assertFalse(row["stock_verified"])
         self.assertTrue(row["lead_time_verified"])
 
-    def test_unverified_saved_score_and_supplier_name_do_not_become_current_priority(self):
+    def test_stale_score_and_supplier_label_do_not_override_lifecycle_safety_floor(self):
         row = _recommend({
             "mpn": "PART-STALE",
             "primary_supplier": "DigiKey",
@@ -324,8 +324,9 @@ class ProcurementEvidenceSemanticsTests(unittest.TestCase):
             "lead_time_weeks": 0,
             "lifecycle_status": "Obsolete",
         })
-        self.assertEqual(row["Priority Score"], 0)
-        self.assertIn("Not assessed", row["Priority Basis"])
+        self.assertEqual(row["Priority Score"], 60)
+        self.assertIn("safety floor", row["Priority Basis"])
+        self.assertIn("provenance needs verification", row["Priority Basis"])
         self.assertEqual(row["Recommendation"], "Check a configured source")
 
         editor = sourcing_editor_values({
