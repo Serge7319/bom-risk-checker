@@ -350,7 +350,8 @@ def test_supabase_login_membership_reload_logout_and_isolation(
     assert exported.headers["content-type"].startswith("text/csv")
     assert exported.content.startswith(b"\xef\xbb\xbf")
     assert exported.content.decode("utf-8-sig").startswith(
-        "MPN,BOM manufacturer,Supplier manufacturer,Manufacturer source,Qty,Lifecycle"
+        "Project,BOM,Revision,Analyzed At,MPN,Manufacturer,Description,Reference Designators,"
+        "BOM Manufacturer,Supplier Manufacturer,Manufacturer Source"
     )
 
     if nested.exists():
