@@ -864,10 +864,14 @@ function CostOptimizationInner() {
             <article className="cv-cost-kpi">
               <span className="cv-cost-kpi-label">Net Build Savings</span>
               <strong className={`cv-cost-kpi-value${selectedNetSavings !== null && selectedNetSavings < 0 ? " is-amber" : " is-green"}`}>
-                {selectedNetSavings === null ? "Mixed currencies" : selectedNetSavings >= 0
-                  ? `−${formatMoney(Math.abs(selectedNetSavings), selectedCurrencies[0])}`
-                  : `+${formatMoney(Math.abs(selectedNetSavings), selectedCurrencies[0])} cost`}
-                {selectedNetSavings !== null && baselineRunCost ? <small>({(selectedNetSavings / baselineRunCost * 100).toFixed(1)}%)</small> : null}
+                {selectedNetSavings === null ? "Mixed currencies" : selectedNetSavings > 0
+                  ? `Save ${formatMoney(selectedNetSavings, selectedCurrencies[0])}`
+                  : selectedNetSavings < 0
+                    ? `${formatMoney(Math.abs(selectedNetSavings), selectedCurrencies[0])} added cost`
+                    : selectedRows.length ? "Break-even" : "Select options"}
+                {selectedNetSavings !== null && selectedNetSavings !== 0 && baselineRunCost ? (
+                  <small>{Math.abs(selectedNetSavings / baselineRunCost * 100).toFixed(1)}% {selectedNetSavings > 0 ? "saved" : "added cost"}</small>
+                ) : null}
               </strong>
               <div className="cv-cost-kpi-detail">
                 Unit Cost: {projectedUnitCost === null ? "—" : formatMoney(projectedUnitCost, currency)} vs. {baselineUnitCost === null ? "—" : formatMoney(baselineUnitCost, currency)} baseline
@@ -905,8 +909,11 @@ function CostOptimizationInner() {
           <section className="cv-cost-workbench cv-card pad" aria-label="Interactive savings simulation">
             <div className="cv-cost-workbench-head">
               <div>
-                <h2>What-if savings sandbox</h2>
-                <p>Select saved-evidence options to update savings and lead time instantly. Nothing is ordered or applied to the BOM until you continue.</p>
+                <h2>What-if savings simulation</h2>
+                <p>
+                  Analyzes all {componentCount} components in this saved BOM. {pricedCount} have saved prices and {missingRows.length} need pricing; only evidence-backed options appear below.
+                  Select options to model savings and lead time. Nothing is ordered or applied to the BOM until you continue.
+                </p>
               </div>
               <div className="cv-cost-workbench-actions">
                 <span className="cv-data-note">{selectedRows.length} selected</span>
@@ -983,7 +990,7 @@ function CostOptimizationInner() {
                     <td><strong>{recommendedMpn}</strong><small>{cleanUserText(String(row["Current Supplier"] || "Current supplier"))} → {cleanUserText(String(row.Supplier || "Supplier not recorded"))}</small><small>Buy {Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0).toLocaleString()}{extraQty ? ` · ${extraQty.toLocaleString()} spare` : ""}{row["Target Pack Quantity"] ? ` · pack ${Number(row["Target Pack Quantity"]).toLocaleString()}` : ""}</small></td>
                     <td>{formatMoney(row["Current Build Cost"], row.Currency)} → {formatMoney(row["Optimized Build Cost"], row.Currency)}</td>
                     <td><input type="number" aria-label={`Add one-time costs for ${mpn}`} min="0" step="0.01" value={adjustmentByOpportunity[opportunityId] || ""} placeholder="$0.00" onClick={(event) => event.stopPropagation()} onChange={(event) => setAdjustmentByOpportunity((current) => ({ ...current, [opportunityId]: event.target.value }))} /></td>
-                    <td><strong className={netAfterAdjustment > 0 ? "cv-cost-positive" : "cv-cost-caution"}>{netAfterAdjustment >= 0 ? "−" : "+"}{formatMoney(Math.abs(netAfterAdjustment), row.Currency)}</strong><small>{(Number(row["Savings Rate"] || 0) * 100).toFixed(1)}% before fees</small></td>
+                    <td><strong className={netAfterAdjustment > 0 ? "cv-cost-positive" : "cv-cost-caution"}>{netAfterAdjustment > 0 ? `Save ${formatMoney(netAfterAdjustment, row.Currency)}` : netAfterAdjustment < 0 ? `${formatMoney(Math.abs(netAfterAdjustment), row.Currency)} added cost` : "Break-even"}</strong><small>{(Number(row["Savings Rate"] || 0) * 100).toFixed(1)}% before fees</small></td>
                     <td><span className={`cv-cost-pill ${row["Guardrail Level"] === "Clear" ? "green" : "amber"}`}>{cleanUserText(String(row["Guardrail Level"] || "Needs verification"))}</span><small title={cleanUserText(String(row["Guardrail Summary"] || row["Risk Context"] || ""))}>{cleanUserText(String(row["Compliance Guardrail"] || "Compliance needs verification"))}</small></td>
                     <td className="cv-cost-row-actions"><div className="cv-cost-row-actions-inner"><button type="button" className="cv-button small secondary" onClick={(event) => { event.stopPropagation(); openCostDrawer("opportunity", row); }}>Inspect &amp; Compare</button><button type="button" className="cv-button small secondary" disabled={!calculationMatchesInputs || alreadyRecorded} onClick={(event) => { event.stopPropagation(); setDecisionOpportunity(row); setDecisionError(""); setDecisionMessage(""); }}>{alreadyRecorded ? "Recorded" : "Record"}</button></div></td>
                   </tr>;

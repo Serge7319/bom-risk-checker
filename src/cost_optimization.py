@@ -1092,6 +1092,11 @@ def build_cost_optimization(
             if threshold is None or tier_price is None or threshold <= 0 or tier_price <= 0:
                 continue
             threshold_quantity = int(math.ceil(threshold))
+            # A tier at or below the BOM demand is already part of the
+            # distributor price at the required quantity. It is not a
+            # buy-up scenario; any source change belongs under arbitrage.
+            if threshold_quantity <= required_qty:
+                continue
             purchase_qty = effective_purchase_quantity(offer, max(required_qty, threshold_quantity))
             if purchase_qty > 10_000_000:
                 continue
@@ -1697,6 +1702,49 @@ def build_cost_optimization(
                                 "Confirm shared demand, inventory, freight, tax, and buyer authorization before ordering."
                             ),
                         })
+
+    # Collapse the same purchasing action when separate heuristics discover
+    # it (for example, an exact-quantity distributor switch can also match a
+    # recorded price-break row). A checkbox must represent one transaction.
+    def opportunity_action_key(opportunity: Dict[str, Any]) -> tuple[Any, ...]:
+        supplier_key = lambda value: "".join(
+            character for character in str(value or "").casefold() if character.isalnum()
+        )
+        return (
+            str(opportunity.get("Analysis ID") or ""),
+            normalize_part_number(str(opportunity.get("Part Number") or "")),
+            str(opportunity.get("Manufacturer") or "").strip().casefold(),
+            normalize_part_number(str(opportunity.get("Recommended Part Number") or opportunity.get("Part Number") or "")),
+            supplier_key(opportunity.get("Current Supplier")),
+            supplier_key(opportunity.get("Supplier")),
+            str(opportunity.get("Currency") or "").upper(),
+            int(opportunity.get("Required Order Quantity") or 0),
+            int(opportunity.get("Recommended Purchase Quantity") or opportunity.get("Required Order Quantity") or 0),
+            round(float(opportunity.get("Current Unit Price") or 0), 10),
+            round(float(opportunity.get("Estimated Target Price") or 0), 10),
+            str(opportunity.get("Portfolio BOM Count") or ""),
+            str(opportunity.get("Portfolio Pool Units") or ""),
+        )
+
+    def opportunity_action_priority(opportunity: Dict[str, Any]) -> int:
+        lever = str(opportunity.get("Lever") or "").casefold()
+        current_packaging = str(opportunity.get("Current Packaging") or "").strip().casefold()
+        target_packaging = str(opportunity.get("Target Packaging") or "").strip().casefold()
+        if current_packaging and target_packaging and current_packaging != target_packaging:
+            return 0
+        if "price-break" in lever and int(opportunity.get("Extra Quantity") or 0) > 0:
+            return 1
+        if "price-break" not in lever:
+            return 2
+        return 3
+
+    unique_opportunities: Dict[tuple[Any, ...], Dict[str, Any]] = {}
+    for opportunity in opportunities:
+        action_key = opportunity_action_key(opportunity)
+        existing = unique_opportunities.get(action_key)
+        if existing is None or opportunity_action_priority(opportunity) < opportunity_action_priority(existing):
+            unique_opportunities[action_key] = opportunity
+    opportunities = list(unique_opportunities.values())
 
     for opportunity in opportunities:
         opportunity.setdefault("Recommended Part Number", opportunity.get("Part Number"))
