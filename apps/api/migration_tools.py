@@ -2546,8 +2546,8 @@ def cost_optimization_payload(
         if str(row.get("id") or "").strip()
     }
     user_entered_quotes = []
+    store = get_store()
     if selected_analysis_ids:
-        store = get_store()
         for selected_id in selected_analysis_ids:
             user_entered_quotes.extend(
                 store.list_procurement_quotes(
@@ -2555,12 +2555,104 @@ def cost_optimization_payload(
                     analysis_id=selected_id,
                 )
             )
+    decision_records = []
+    if analysis_id:
+        decision_records = store.list_decision_records(
+            workspace_id=workspace_id,
+            analysis_id=str(analysis_id),
+        )
+
+    # Portfolio pooling is bounded to the most recent customer-visible
+    # analysis for each BOM, plus the explicitly selected analysis (which may
+    # be an older revision). The engine labels the entered build quantity as
+    # an assumption for each included BOM; it never treats those demands as a
+    # committed combined purchase.
+    try:
+        all_analyses, all_parts = analyses_and_parts(workspace_id=workspace_id)
+    except Exception:  # noqa: BLE001 - the selected BOM remains usable if portfolio reads fail
+        all_analyses, all_parts = [], []
+    all_analyses = customer_visible_analyses(
+        all_analyses, production=is_production_runtime()
+    )
+    latest_by_bom: dict[str, dict[str, Any]] = {}
+    for item in sorted(
+        all_analyses,
+        key=lambda row: str(row.get("created_at") or ""),
+        reverse=True,
+    ):
+        item_id = str(item.get("id") or item.get("analysis_id") or "").strip()
+        bom_key = str(item.get("bom_id") or item.get("id") or item.get("analysis_id") or "").strip()
+        if item_id and bom_key:
+            latest_by_bom.setdefault(bom_key, item)
+    portfolio_analyses = list(latest_by_bom.values())
+    if analysis_id:
+        selected_report = next(
+            (item for item in all_analyses if str(item.get("id") or item.get("analysis_id") or "") == str(analysis_id)),
+            analyses[0] if analyses else None,
+        )
+        if selected_report:
+            selected_bom_key = str(
+                selected_report.get("bom_id")
+                or selected_report.get("id")
+                or selected_report.get("analysis_id")
+                or ""
+            )
+            portfolio_analyses = [
+                item for item in portfolio_analyses
+                if str(item.get("bom_id") or item.get("id") or item.get("analysis_id") or "") != selected_bom_key
+            ] + [selected_report]
+    portfolio_ids = {
+        str(item.get("id") or item.get("analysis_id") or "").strip()
+        for item in portfolio_analyses
+        if str(item.get("id") or item.get("analysis_id") or "").strip()
+    }
+    portfolio_parts = [
+        item for item in all_parts
+        if isinstance(item, dict) and str(item.get("analysis_id") or "").strip() in portfolio_ids
+    ]
+    from src.normalizer import normalize_part_number
+
+    selected_part_identities = {
+        (
+            normalize_part_number(str(item.get("mpn") or item.get("MPN") or item.get("part_number") or "")),
+            str(item.get("manufacturer") or "").strip().casefold(),
+        )
+        for item in parts
+        if isinstance(item, dict)
+    }
+    portfolio_parts = [
+        item for item in portfolio_parts
+        if (
+            normalize_part_number(str(item.get("mpn") or item.get("MPN") or item.get("part_number") or "")),
+            str(item.get("manufacturer") or "").strip().casefold(),
+        ) in selected_part_identities
+    ]
+    portfolio_relevant_ids = {
+        str(item.get("analysis_id") or "").strip()
+        for item in portfolio_parts
+        if str(item.get("analysis_id") or "").strip()
+    }
+    portfolio_quotes = []
+    for portfolio_id in portfolio_relevant_ids:
+        try:
+            portfolio_quotes.extend(
+                store.list_procurement_quotes(
+                    workspace_id=workspace_id,
+                    analysis_id=portfolio_id,
+                )
+            )
+        except Exception:  # noqa: BLE001 - missing quote records do not block saved supplier evidence
+            continue
     optimization = build_cost_optimization(
         analyses,
         parts,
         build_quantity=max(1, int(build_quantity or 100)),
         target_unit_cost=target_unit_cost,
         user_entered_quotes=user_entered_quotes,
+        decision_records=decision_records,
+        portfolio_analyses=portfolio_analyses,
+        portfolio_parts=portfolio_parts,
+        portfolio_quotes=portfolio_quotes,
     )
     annotated = annotate_report_parts({"parts": list(parts or []), "mode": (analyses[0] or {}).get("mode")})
     summary = annotated.get("evidence_summary") or {}

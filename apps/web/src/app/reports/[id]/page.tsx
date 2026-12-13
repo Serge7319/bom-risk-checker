@@ -17,6 +17,7 @@ import {
   getDecisionCandidates,
   listProjects,
   listReports,
+  listCostOptimizationDecisions,
   listReportPresets,
   listDecisionRecords,
   saveReportPreset,
@@ -31,6 +32,7 @@ import {
   type Report,
   type ReportPreset,
   type ReportRevisionSummary,
+  type CostOptimizationDecision,
 } from "@/lib/api";
 import {
   markReviewProgress,
@@ -157,12 +159,24 @@ function ReportPageInner() {
   const searchParams = useSearchParams();
   const session = useRequireSession();
   const requestedApplyDecisionId = (searchParams.get("apply_decision") || "").trim();
+  const requestedApplyDecisionIds = [
+    ...new Set([
+      ...((searchParams.get("apply_decisions") || "").split(",").map((value) => value.trim()).filter(Boolean)),
+      ...(requestedApplyDecisionId ? [requestedApplyDecisionId] : []),
+    ]),
+  ];
+  const requestedOpenRevision = searchParams.get("open_revision") === "1";
+  const requestedCostDecisionIds = [...new Set(
+    (searchParams.get("cost_decisions") || "").split(",").map((value) => value.trim()).filter(Boolean),
+  )];
   const openDecisionPanel = searchParams.get("panel") === "decisions";
   const [report, setReport] = useState<Report | null>(null);
   const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
   const [decisions, setDecisions] = useState<DecisionRecord[]>([]);
   const [decisionHistoryRecords, setDecisionHistoryRecords] = useState<DecisionRecord[]>([]);
   const [revisionDecisionRecords, setRevisionDecisionRecords] = useState<DecisionRecord[]>([]);
+  const [revisionCostDecisions, setRevisionCostDecisions] = useState<CostOptimizationDecision[]>([]);
+  const [revisionCostPlanMissing, setRevisionCostPlanMissing] = useState(0);
   const [carriedDecisionLabels, setCarriedDecisionLabels] = useState<Array<{ label: string; mpn: string }>>([]);
   const [decisionHistoryLoaded, setDecisionHistoryLoaded] = useState(false);
   const [decisionHistoryError, setDecisionHistoryError] = useState("");
@@ -465,18 +479,21 @@ function ReportPageInner() {
     }
   }
 
-  const openBomEditor = useCallback(async (applyDecisionId?: string) => {
+  const openBomEditor = useCallback(async (applyDecisionIds?: string | string[], costDecisionIds?: string[]) => {
     if (!session || !report) return;
     setRevisionError("");
     setRevisionNotice("");
     setRevisionProgress(null);
     setCarriedDecisionLabels([]);
+    setRevisionCostDecisions([]);
+    setRevisionCostPlanMissing(0);
     try {
       const currentId = String(report.analysis_id || report.id || "");
-      const [{ reports }, { projects }, currentDecisionPayload] = await Promise.all([
+      const [{ reports }, { projects }, currentDecisionPayload, costDecisionPayload] = await Promise.all([
         listReports(session.access_token),
         listProjects(session.access_token),
         listDecisionRecords(session.access_token, currentId).catch(() => ({ records: decisions })),
+        listCostOptimizationDecisions(session.access_token, currentId).catch(() => ({ decisions: [] })),
       ]);
       const currentDecisions = currentDecisionPayload.records || [];
       setDecisions(currentDecisions);
@@ -496,9 +513,20 @@ function ReportPageInner() {
         (project) => String(project.id || "") === String(report.project_id || ""),
       )?.name;
       let initialRows = editableRows(report.parts || []);
-      const selectedDecision = applyDecisionId
-        ? currentDecisions.find((decision) => decision.id === applyDecisionId)
-        : undefined;
+      const requestedIds = (Array.isArray(applyDecisionIds) ? applyDecisionIds : applyDecisionIds ? [applyDecisionIds] : [])
+        .map((value) => String(value || "").trim())
+        .filter(Boolean);
+      const requestedCostIds = new Set((costDecisionIds || []).map((value) => String(value || "").trim()).filter(Boolean));
+      const availableCostDecisions = costDecisionPayload.decisions || [];
+      const selectedCostDecisions = requestedCostIds.size
+        ? availableCostDecisions.filter((decision) => requestedCostIds.has(String(decision.id || "")))
+        : [];
+      setRevisionCostDecisions(selectedCostDecisions);
+      setRevisionCostPlanMissing(Math.max(0, requestedCostIds.size - new Set(selectedCostDecisions.map((decision) => String(decision.id || ""))).size));
+      const selectedDecisions = requestedIds.map((id) => currentDecisions.find((decision) => String(decision.id || decision.decision_id || "") === id));
+      if (requestedIds.length && selectedDecisions.some((decision) => !decision)) {
+        throw new Error("One or more approved alternate decisions are not available for this BOM report.");
+      }
       let initialUsedDecisionIds: string[] = [];
       const initialCandidateSelection: Record<string, string> = {};
       const initialAppliedCandidates: Record<string, string> = {};
@@ -560,7 +588,7 @@ function ReportPageInner() {
         automaticCarryLabels.push({ label: `${sourceMpn} → ${presentCandidates[0].mpn}`, mpn: presentCandidates[0].mpn });
       }
 
-      if (applyDecisionId) {
+      for (const selectedDecision of selectedDecisions) {
         if (!selectedDecision || selectedDecision.decision !== "approve_alternate") {
           throw new Error("This approved replacement is not available in the selected BOM report.");
         }
@@ -614,12 +642,12 @@ function ReportPageInner() {
   useEffect(() => {
     const reportMatchesRoute = report
       && String(report.analysis_id || report.id || "") === String(params.id || "");
-    if (!requestedApplyDecisionId || !session || !reportMatchesRoute || !decisionHistoryLoaded) return;
-    const requestKey = `${String(params.id || "")}:${requestedApplyDecisionId}`;
+    if ((!requestedApplyDecisionIds.length && !requestedOpenRevision) || !session || !reportMatchesRoute || !decisionHistoryLoaded) return;
+    const requestKey = `${String(params.id || "")}:${requestedApplyDecisionIds.join(",")}:${requestedCostDecisionIds.join(",")}:${requestedOpenRevision}`;
     if (openedDecisionRequest.current === requestKey) return;
     openedDecisionRequest.current = requestKey;
-    void openBomEditor(requestedApplyDecisionId);
-  }, [decisionHistoryLoaded, openBomEditor, params.id, report, requestedApplyDecisionId, session]);
+    void openBomEditor(requestedApplyDecisionIds, requestedCostDecisionIds);
+  }, [decisionHistoryLoaded, openBomEditor, params.id, report, requestedApplyDecisionIds.join(","), requestedCostDecisionIds.join(","), requestedOpenRevision, session]);
 
   function applyDecisionCandidate(decision: DecisionRecord, candidateMpnValue?: string) {
     const currentMpn = decision.part_a.trim().toLowerCase();
@@ -962,6 +990,21 @@ function ReportPageInner() {
                   <div><strong>{approvedAlternatesReadyCount} approved alternate decision{approvedAlternatesReadyCount === 1 ? "" : "s"} ready to apply to Revision {revisionDraft}</strong><span>Each approved MPN and manufacturer can be copied into this draft before its fresh analysis.</span></div>
                   <button type="button" className="cv-button primary" onClick={applyAllApprovedAlternates} disabled={revisionBusy}>Apply All Approved Alternates</button>
                 </div>
+              ) : null}
+
+              {revisionCostDecisions.length || revisionCostPlanMissing ? (
+                <section className="cv-card pad cv-revision-cost-plan" aria-label="Selected cost optimization plan">
+                  <h3 className="cv-card-title">Selected Cost Optimization plan</h3>
+                  <p className="cv-card-subtitle">These saved sourcing and price-break choices are attached to this revision workflow with their review rationale. They do not change BOM quantities or supplier records; approved alternate MPN changes are shown in the BOM rows above.</p>
+                  {revisionCostDecisions.length ? <div className="cv-revision-cost-plan-list">{revisionCostDecisions.map((decision) => (
+                    <article key={decision.id}>
+                      <div><strong>{decision.part_number || "Part"}{decision.recommended_part_number && decision.recommended_part_number !== decision.part_number ? ` → ${decision.recommended_part_number}` : ""}</strong><span>{decision.recommended_supplier || "Supplier not recorded"} · {decision.title || "Cost optimization"}</span></div>
+                      <strong className="cv-revision-cost-plan-savings">{decision.currency || ""} {Number(decision.estimated_net_savings || 0).toFixed(2)}</strong>
+                      <small>{decision.rationale || "No rationale recorded."}</small>
+                    </article>
+                  ))}</div> : null}
+                  {revisionCostPlanMissing ? <div className="cv-error" role="alert">{revisionCostPlanMissing} selected cost decision{revisionCostPlanMissing === 1 ? " was" : "s were"} not available to preload. Reopen the Cost Optimization plan and try again.</div> : null}
+                </section>
               ) : null}
 
               {revisionDecisionRecords.some((decision) => decision.decision !== "reject_alternate" && getDecisionCandidates(decision).length > 0) ? (

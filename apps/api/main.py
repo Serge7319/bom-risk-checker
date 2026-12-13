@@ -81,6 +81,7 @@ from src.saved_bom_project import split_project_and_bom  # noqa: E402
 from apps.api import billing_prep  # noqa: E402
 from apps.api import compliance_packs  # noqa: E402
 from apps.api import decision_record_exports  # noqa: E402
+from apps.api import cost_optimization_exports  # noqa: E402
 from apps.api import developer_webhooks  # noqa: E402
 from apps.api import connectors  # noqa: E402
 from apps.api import bom_validation  # noqa: E402
@@ -3379,6 +3380,95 @@ def cost_optimization_get(request: Request) -> JSONResponse:
         return _json({"detail": "Report not found"}, 404)
 
 
+async def cost_optimization_export(request: Request) -> Response:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    export_format = str(request.path_params.get("format") or "").strip().lower()
+    if export_format not in {"xlsx", "pdf"}:
+        return _json({"detail": "Choose xlsx or pdf."}, 400)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Export payload must be an object."}, 400)
+    analysis_id = str(body.get("analysis_id") or "").strip()
+    if not analysis_id:
+        return _json({"detail": "Select a saved BOM analysis."}, 400)
+    try:
+        build_quantity = int(body.get("build_quantity") or 0)
+        target_value = body.get("target_unit_cost")
+        target_unit_cost = float(target_value) if target_value not in (None, "") else None
+    except (TypeError, ValueError, OverflowError):
+        return _json({"detail": "Cost optimization inputs must be valid numbers."}, 400)
+    if build_quantity < 1 or build_quantity > 10_000_000:
+        return _json({"detail": "Build quantity must be between 1 and 10,000,000."}, 400)
+    if target_unit_cost is not None and (not math.isfinite(target_unit_cost) or target_unit_cost <= 0):
+        return _json({"detail": "Target unit cost must be greater than zero."}, 400)
+    selections = body.get("selected_opportunities")
+    if not isinstance(selections, list) or not selections or len(selections) > 200:
+        return _json({"detail": "Select between 1 and 200 opportunities to export."}, 400)
+    try:
+        payload = await run_in_threadpool(
+            migration_tools.cost_optimization_payload,
+            workspace_id=ctx["workspace_id"],
+            analysis_id=analysis_id,
+            build_quantity=build_quantity,
+            target_unit_cost=target_unit_cost,
+        )
+        optimization = payload.get("optimization") if isinstance(payload, dict) else {}
+        fresh_rows = optimization.get("opportunities") if isinstance(optimization, dict) else []
+        by_id = {
+            str(row.get("Opportunity ID") or ""): row
+            for row in fresh_rows if isinstance(row, dict)
+        }
+        selected_rows = []
+        adjustments: dict[str, float] = {}
+        for selection in selections:
+            if not isinstance(selection, dict):
+                return _json({"detail": "Each selected opportunity must include an ID."}, 400)
+            opportunity_id = str(selection.get("id") or "").strip()
+            try:
+                adjustment = float(selection.get("adjustment") or 0)
+            except (TypeError, ValueError, OverflowError):
+                return _json({"detail": "Adjustment costs must be valid numbers."}, 400)
+            if not opportunity_id or opportunity_id not in by_id:
+                return _json({"detail": "A selected opportunity is stale. Recalculate and select current options."}, 409)
+            if not math.isfinite(adjustment) or adjustment < 0 or adjustment > 1_000_000_000:
+                return _json({"detail": "Adjustment costs must be between zero and 1,000,000,000."}, 400)
+            adjustments[opportunity_id] = adjustment
+            selected_rows.append(by_id[opportunity_id])
+        export_context = {
+            "bom_name": payload.get("bom_name"),
+            "filename": payload.get("filename"),
+            "project_name": payload.get("project_name"),
+            "build_quantity": build_quantity,
+        }
+        file_payload, media_type, filename = await run_in_threadpool(
+            cost_optimization_exports.build_cost_optimization_export,
+            export_format,
+            context=export_context,
+            rows=selected_rows,
+            adjustments=adjustments,
+        )
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found."}, 404)
+    except ValueError as exc:
+        return _json({"detail": str(exc)}, 400)
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    return Response(
+        file_payload,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 async def cost_optimization_decisions(request: Request) -> JSONResponse:
     ctx, denied = await _auth_context_async(request)
     if denied or not ctx:
@@ -3411,6 +3501,8 @@ async def cost_optimization_decisions(request: Request) -> JSONResponse:
     manufacturer = str(body.get("manufacturer") or "").strip()
     category = str(body.get("category") or "").strip()
     supplier = str(body.get("supplier") or "").strip()
+    opportunity_id = str(body.get("opportunity_id") or "").strip()
+    recommended_part_number = str(body.get("recommended_part_number") or "").strip()
     reviewer = str(body.get("reviewer") or "").strip()
     rationale = str(body.get("rationale") or "").strip()
     if not analysis_id or not part_number or not manufacturer or not category or not supplier:
@@ -3425,12 +3517,15 @@ async def cost_optimization_decisions(request: Request) -> JSONResponse:
         target_unit_cost = float(target_raw) if target_raw not in (None, "") else None
         purchase_quantity = int(body.get("recommended_purchase_quantity") or 0)
         target_unit_price = float(body.get("target_unit_price") or 0)
+        adjustment_costs = float(body.get("adjustment_costs") or 0)
     except (TypeError, ValueError):
         return _json({"detail": "Cost decision inputs must be valid numbers."}, 400)
     if build_quantity < 1 or build_quantity > 10_000_000:
         return _json({"detail": "Build quantity must be between 1 and 10,000,000."}, 400)
     if target_unit_cost is not None and (not math.isfinite(target_unit_cost) or target_unit_cost <= 0):
         return _json({"detail": "Target cost must be greater than zero."}, 400)
+    if not math.isfinite(adjustment_costs) or adjustment_costs < 0 or adjustment_costs > 1_000_000_000:
+        return _json({"detail": "Adjustment costs must be between zero and 1,000,000,000."}, 400)
     try:
         current = migration_tools.cost_optimization_payload(
             workspace_id=ctx["workspace_id"],
@@ -3448,6 +3543,8 @@ async def cost_optimization_decisions(request: Request) -> JSONResponse:
                 and str(row.get("Supplier") or "").strip().casefold() == supplier.casefold()
                 and int(row.get("Recommended Purchase Quantity") or row.get("Required Order Quantity") or 0) == purchase_quantity
                 and math.isclose(float(row.get("Estimated Target Price") or 0), target_unit_price, rel_tol=1e-8, abs_tol=1e-8)
+                and (not opportunity_id or str(row.get("Opportunity ID") or "") == opportunity_id)
+                and (not recommended_part_number or str(row.get("Recommended Part Number") or row.get("Part Number") or "").strip().casefold() == recommended_part_number.casefold())
             ),
             None,
         )
@@ -3456,6 +3553,25 @@ async def cost_optimization_decisions(request: Request) -> JSONResponse:
                 {"detail": "This savings option is no longer verified for the selected report and quantity. Recalculate the page and review current evidence."},
                 409,
             )
+        if opportunity_id:
+            previous_decision = next(
+                (
+                    row for row in workspace_store.list_cost_decisions(
+                        workspace_id=ctx["workspace_id"],
+                        analysis_id=analysis_id,
+                    )
+                    if str(row.get("opportunity_id") or "") == opportunity_id
+                    and math.isclose(
+                        float(row.get("adjustment_costs") or 0),
+                        adjustment_costs,
+                        rel_tol=1e-8,
+                        abs_tol=1e-8,
+                    )
+                ),
+                None,
+            )
+            if previous_decision:
+                return _json({"ok": True, "decision": previous_decision}, 200)
         saved = workspace_store.create_cost_decision(
             {
                 "analysis_id": analysis_id,
@@ -3466,10 +3582,19 @@ async def cost_optimization_decisions(request: Request) -> JSONResponse:
                 "decision_type": (
                     "supplier_selection"
                     if category.casefold() == "cheaper authorized source"
+                    else "packaging_selection"
+                    if category.casefold() == "packaging variant"
+                    else "alternate_selection"
+                    if category.casefold() == "approved alternate"
+                    else "portfolio_pooling"
+                    if category.casefold() == "portfolio volume pooling"
                     else "price_break"
                 ),
                 "title": f"{part_number} · {category}",
                 "part_number": part_number,
+                "recommended_part_number": str(candidate.get("Recommended Part Number") or part_number),
+                "opportunity_id": str(candidate.get("Opportunity ID") or ""),
+                "edr_decision_id": str(candidate.get("EDR Decision ID") or ""),
                 "manufacturer": str(candidate.get("Manufacturer") or ""),
                 "current_supplier": str(candidate.get("Current Supplier") or ""),
                 "recommended_supplier": supplier,
@@ -3480,8 +3605,14 @@ async def cost_optimization_decisions(request: Request) -> JSONResponse:
                 "estimated_extra_quantity": candidate.get("Extra Quantity") or 0,
                 "current_unit_price": candidate.get("Current Unit Price"),
                 "recommended_unit_price": candidate.get("Estimated Target Price"),
-                "estimated_net_savings": candidate.get("Estimated Run Savings"),
-                "evidence_snapshot": candidate,
+                "estimated_net_savings": float(candidate.get("Estimated Run Savings") or 0) - adjustment_costs,
+                "gross_estimated_savings": candidate.get("Estimated Run Savings"),
+                "adjustment_costs": adjustment_costs,
+                "evidence_snapshot": {
+                    **candidate,
+                    "Adjustment Costs": adjustment_costs,
+                    "Net Savings After Adjustments": float(candidate.get("Estimated Run Savings") or 0) - adjustment_costs,
+                },
                 "target_unit_cost": target_unit_cost,
             },
             workspace_id=ctx["workspace_id"],
@@ -7276,6 +7407,7 @@ app = Starlette(
         Route("/tools/procurement/quotes/bulk", procurement_quotes_bulk_post, methods=["POST"]),
         Route("/tools/design-impact", design_impact_get, methods=["GET"]),
         Route("/tools/cost-optimization", cost_optimization_get, methods=["GET"]),
+        Route("/tools/cost-optimization/export/{format}", cost_optimization_export, methods=["POST"]),
         Route("/tools/cost-optimization/decisions", cost_optimization_decisions, methods=["GET", "POST"]),
         Route("/tools/supply-risk", supply_risk_post, methods=["POST"]),
         Route("/tools/supply-risk/scenarios", supply_risk_scenarios, methods=["GET", "POST"]),
