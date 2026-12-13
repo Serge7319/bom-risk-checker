@@ -851,6 +851,10 @@ function ComparePartsInner() {
   const unknownRows = rows.filter(isUnknown);
   const cards = (result?.part_cards || {}) as { a?: Row; b?: Row };
   const evidenceSources = (result?.evidence_sources || {}) as { part_a?: unknown[]; part_b?: unknown[] };
+  const datasheetExtractionCoverage = (result?.datasheet_extraction_coverage || {}) as {
+    part_a?: Row;
+    part_b?: Row;
+  };
   const packageDimensionEvidence = (result?.package_dimension_evidence || {}) as {
     part_a?: Array<Record<string, unknown>>;
     part_b?: Array<Record<string, unknown>>;
@@ -1505,6 +1509,9 @@ function ComparePartsInner() {
                     ) : (
                       <p>No manufacturer datasheet or live supplier source was retrieved.</p>
                     )}
+                    <small className="cv-compare-field-note">
+                      PDF text coverage: {record.extractionCoverage}
+                    </small>
                     <details style={{ marginTop: 8 }}>
                       <summary>Field-level evidence ({record.fieldEvidence.length})</summary>
                       <ul>
@@ -1528,9 +1535,9 @@ function ComparePartsInner() {
             ) : (
               <div className="cv-compare-evidence-grid">
                 {([
-                  ["Part A", result.source_a, evidenceSources.part_a],
-                  ["Part B", result.source_b, evidenceSources.part_b],
-                ] as Array<[string, unknown, unknown[] | undefined]>).map(([name, source, sourceRows]) => (
+                  ["Part A", result.source_a, evidenceSources.part_a, datasheetExtractionCoverage.part_a],
+                  ["Part B", result.source_b, evidenceSources.part_b, datasheetExtractionCoverage.part_b],
+                ] as Array<[string, unknown, unknown[] | undefined, Row | undefined]>).map(([name, source, sourceRows, coverage]) => (
                   <div className="cv-compare-evidence-item" key={name}>
                     <span className="cv-compare-part-label">{name} · {evidenceLabel(source)}</span>
                     {sourceRows?.length ? (
@@ -1549,6 +1556,9 @@ function ComparePartsInner() {
                     ) : (
                       <p>No manufacturer datasheet or live supplier source was retrieved.</p>
                     )}
+                    <small className="cv-compare-field-note" data-testid={`extraction-coverage-${name.toLowerCase().replace(" ", "-")}`}>
+                      PDF text coverage: {text(coverage?.summary, "No datasheet document was retrieved for this part.")}
+                    </small>
                   </div>
                 ))}
               </div>

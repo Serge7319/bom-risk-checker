@@ -22,6 +22,10 @@ def test_live_compare_payload_exposes_the_family_display_name():
     from apps.api.migration_tools import _comparison_payload_from_engine
 
     label = "Programmable logic (FPGA / CPLD / PAL / GAL / PLD)"
+    coverage = {
+        "part_a": {"summary": "Part A PDF text coverage"},
+        "part_b": {"summary": "Part B PDF text coverage"},
+    }
     payload = _comparison_payload_from_engine(
         workspace_id="workspace",
         part_a="ATF16V8B-15JU",
@@ -32,6 +36,7 @@ def test_live_compare_payload_exposes_the_family_display_name():
             "comparison": {
                 "family": "FPGA / CPLD",
                 "family_display_name": label,
+                "datasheet_extraction_coverage": coverage,
                 "rows": [],
                 "counts": {},
                 "part_a": {"mpn": "ATF16V8B-15JU"},
@@ -42,6 +47,8 @@ def test_live_compare_payload_exposes_the_family_display_name():
 
     assert payload["family_display_name"] == label
     assert payload["comparison"]["family_display_name"] == label
+    assert payload["datasheet_extraction_coverage"] == coverage
+    assert payload["comparison"]["datasheet_extraction_coverage"] == coverage
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +201,9 @@ def test_compare_endpoint_accepts_optional_pdf_datasheets():
     assert body["mode"] == "uploaded-datasheet-review"
     assert body["rows"]
     assert body["family"] == "Flash memory"
+    coverage = body["datasheet_extraction_coverage"]["part_a"]
+    assert coverage["text_available"] is False
+    assert "OCR-only datasheets are not supported yet" in coverage["summary"]
 
 
 def test_decision_records_round_trip_and_are_workspace_scoped():

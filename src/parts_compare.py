@@ -19,6 +19,7 @@ from src.datasheet_comparison import (
     build_engineering_evidence_assessment,
     customer_facing_evidence_text,
     diagnostic_comparison_rows,
+    datasheet_extraction_summary,
     compare_datasheet_dimension_evidence,
     extract_datasheet_dimension_evidence,
     family_for_datasheet_review,
@@ -1467,6 +1468,58 @@ def _expected_package_for_dimension_evidence(
     return str(part.get("package") or "").strip()
 
 
+def _datasheet_extraction_coverage(
+    document: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Return machine-readable PDF text coverage and a customer-facing summary."""
+    data = dict(document) if isinstance(document, Mapping) else {}
+    pages = data.get("pages")
+    if not isinstance(pages, (list, tuple)):
+        pages = []
+
+    def optional_int(key: str) -> int | None:
+        value = data.get(key)
+        if value in (None, ""):
+            return None
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return None
+
+    text_page_count = optional_int("text_page_count")
+    if text_page_count is None:
+        text_page_count = optional_int("page_count")
+    if text_page_count is None:
+        text_page_count = len(pages)
+
+    coverage_metadata_keys = (
+        "document_page_count",
+        "pages_examined",
+        "page_cap_applied",
+        "text_truncated",
+        "image_only_page_count",
+        "search_complete",
+    )
+    return {
+        "document_retrieved": bool(data),
+        "text_available": bool(data.get("available")),
+        "text_page_count": text_page_count,
+        "document_page_count": optional_int("document_page_count"),
+        "pages_examined": optional_int("pages_examined"),
+        "page_cap_applied": data.get("page_cap_applied"),
+        "text_truncated": data.get("text_truncated"),
+        "image_only_page_count": optional_int("image_only_page_count"),
+        "search_complete": data.get("search_complete"),
+        "extraction_method": str(
+            data.get("extraction_method")
+            or ("native_pdf_text" if data.get("available") else "none")
+        ),
+        "ocr_supported": bool(data.get("ocr_supported", False)),
+        "coverage_metadata_complete": all(key in data for key in coverage_metadata_keys),
+        "summary": datasheet_extraction_summary(data if data else None),
+    }
+
+
 def build_parts_comparison(
     part_a: Mapping[str, Any],
     part_b: Mapping[str, Any],
@@ -1851,6 +1904,10 @@ def build_parts_comparison(
         "rows": user_rows,
         "diagnostic_rows": diagnostic_comparison_rows(rows),
         "datasheet_identity": datasheet_identity,
+        "datasheet_extraction_coverage": {
+            "part_a": _datasheet_extraction_coverage(document_a),
+            "part_b": _datasheet_extraction_coverage(document_b),
+        },
         "evidence_sources": evidence_sources,
         "package_dimension_evidence": {
             "part_a": package_dimension_a,
