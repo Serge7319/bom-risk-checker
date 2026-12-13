@@ -7,7 +7,7 @@ import { Shell } from "@/components/Shell";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
 import { getReportRiskCounts } from "@/components/ReportOverview";
 import { ReportBentoDashboard } from "@/components/ReportBentoDashboard";
-import type { QualificationRevisionRequest } from "@/components/ComponentQualificationWorkflow";
+import { ComponentQualificationWorkflow } from "@/components/ComponentQualificationWorkflow";
 import {
   analyzeBom,
   deleteReportPreset,
@@ -158,6 +158,7 @@ function ReportPageInner() {
   const session = useRequireSession();
   const requestedApplyDecisionId = (searchParams.get("apply_decision") || "").trim();
   const [report, setReport] = useState<Report | null>(null);
+  const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
   const [decisions, setDecisions] = useState<DecisionRecord[]>([]);
   const [revisionDecisionRecords, setRevisionDecisionRecords] = useState<DecisionRecord[]>([]);
   const [carriedDecisionLabels, setCarriedDecisionLabels] = useState<Array<{ label: string; mpn: string }>>([]);
@@ -173,7 +174,6 @@ function ReportPageInner() {
   const [reportTitleEdited, setReportTitleEdited] = useState(false);
   const [reportBuilderError, setReportBuilderError] = useState("");
   const [reportBuilderLoading, setReportBuilderLoading] = useState(false);
-  const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
   const [sourceReportId, setSourceReportId] = useState("");
   const [comparisonReportId, setComparisonReportId] = useState("");
   const [reportPresets, setReportPresets] = useState<ReportPreset[]>([]);
@@ -189,6 +189,11 @@ function ReportPageInner() {
   const [decisionAppliedCandidates, setDecisionAppliedCandidates] = useState<Record<string, string>>({});
   const [revisionBusy, setRevisionBusy] = useState(false);
   const [revisionError, setRevisionError] = useState("");
+  const [revisionNotice, setRevisionNotice] = useState("");
+  const [revisionProgress, setRevisionProgress] = useState<BomAnalyzeProgress | null>(null);
+  const [qualificationPart, setQualificationPart] = useState<Record<string, unknown> | null>(null);
+  const [decisionToast, setDecisionToast] = useState("");
+  const decisionToastTimer = useRef<number | null>(null);
   const openedDecisionRequest = useRef("");
 
   useEffect(() => {
@@ -196,6 +201,7 @@ function ReportPageInner() {
     let active = true;
     const analysisKey = String(params.id || "");
     setReport(null);
+    setReportRevisions([]);
     setDecisions([]);
     setError("");
     setDecisionHistoryLoaded(false);
@@ -204,6 +210,10 @@ function ReportPageInner() {
       .then((data) => {
         if (!active) return;
         setReport(data);
+        const resolvedId = String(data.analysis_id || data.id || analysisKey);
+        fetchReportRevisions(resolvedId, session.access_token)
+          .then((revisions) => { if (active) setReportRevisions(revisions); })
+          .catch(() => { if (active) setReportRevisions([{ id: resolvedId, revision: String(data.revision || "A"), created_at: data.created_at, bom_name: data.bom_name || data.filename, total_parts: data.total_parts }]); });
         const riskCounts = getReportRiskCounts(data);
         if (riskCounts.high > 0) {
           trackMarketingEventOnce(
@@ -246,11 +256,32 @@ function ReportPageInner() {
     return () => { active = false; };
   }, [params.id, session]);
 
+  useEffect(() => () => {
+    if (decisionToastTimer.current !== null) window.clearTimeout(decisionToastTimer.current);
+  }, []);
+
   const selectedSourceHasHierarchy = reportRevisions.find((revision) => revision.id === sourceReportId)?.has_hierarchy
     ?? Boolean(report?.hierarchy?.has_hierarchy);
 
-  async function openReportBuilder() {
-    if (!session || !report) return;
+  function handleDecisionRecorded(record: DecisionRecord) {
+    const id = String(record.id || record.decision_id || "");
+    setDecisions((current) => [record, ...current.filter((item) => String(item.id || item.decision_id || "") !== id)]);
+    setDecisionHistoryLoaded(true);
+    setDecisionHistoryError("");
+    setRevisionDecisionRecords((current) => [record, ...current.filter((item) => String(item.id || item.decision_id || "") !== id)]);
+    if (record.decision === "approve_alternate") {
+      setDecisionCandidateSelection((current) => ({ ...current, [id]: record.part_b }));
+      setDecisionToast(`✓ Decision logged: Approved ${record.part_b} for ${record.part_a}`);
+      if (decisionToastTimer.current !== null) window.clearTimeout(decisionToastTimer.current);
+      decisionToastTimer.current = window.setTimeout(() => {
+        decisionToastTimer.current = null;
+        setDecisionToast("");
+      }, 5000);
+    }
+  }
+
+  async function openReportBuilder(): Promise<ReportRevisionSummary[]> {
+    if (!session || !report) return [];
     const analysisId = String(report.analysis_id || report.id);
     setReportBuilderOpen(true);
     setReportBuilderStep(1);
@@ -268,18 +299,33 @@ function ReportPageInner() {
       setReportRevisions(revisions);
       setReportPresets(presets);
       if (revisions.length > 1) {
-        const other = revisions.find((revision) => revision.id !== analysisId);
-        if (other) setComparisonReportId(other.id);
+        const chronological = [...revisions].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+        if (reportBuilderConfig.scope === "compare") {
+          setSourceReportId(chronological.at(-2)!.id);
+          setComparisonReportId(chronological.at(-1)!.id);
+        } else {
+          const other = chronological.find((revision) => revision.id !== analysisId);
+          if (other) setComparisonReportId(other.id);
+        }
+      } else if (reportBuilderConfig.scope === "compare") {
+        setReportBuilderConfig((current) => ({ ...current, scope: "single" }));
       }
+      return revisions;
     } catch (err) {
       setReportBuilderError(err instanceof Error ? err.message : "Report settings could not be loaded.");
+      return [];
     } finally {
       setReportBuilderLoading(false);
     }
   }
 
   async function openRevisionCompare() {
-    await openReportBuilder();
+    const revisions = await openReportBuilder();
+    const chronological = [...revisions].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+    if (chronological.length > 1) {
+      setSourceReportId(chronological.at(-2)!.id);
+      setComparisonReportId(chronological.at(-1)!.id);
+    }
     setReportBuilderConfig((current) => ({ ...current, scope: "compare" }));
     setReportBuilderStep(2);
   }
@@ -303,6 +349,12 @@ function ReportPageInner() {
         ? current.template === "compliance" ? "pdf" : "xlsx"
         : current.format,
     }));
+    if (scope === "compare" && !comparisonReportId) {
+      const other = [...reportRevisions]
+        .sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime())
+        .find((revision) => revision.id !== sourceReportId);
+      if (other) setComparisonReportId(other.id);
+    }
   }
 
   async function generateGuidedReport(config: GuidedReportConfig = reportBuilderConfig) {
@@ -371,6 +423,8 @@ function ReportPageInner() {
   const openBomEditor = useCallback(async (applyDecisionId?: string) => {
     if (!session || !report) return;
     setRevisionError("");
+    setRevisionNotice("");
+    setRevisionProgress(null);
     setCarriedDecisionLabels([]);
     try {
       const currentId = String(report.analysis_id || report.id || "");
@@ -452,7 +506,7 @@ function ReportPageInner() {
         if (carriedSourceMpns.has(sourceMpn.toLowerCase())) continue;
         carriedSourceMpns.add(sourceMpn.toLowerCase());
         if (!initialUsedDecisionIds.includes(recordId)) initialUsedDecisionIds.push(recordId);
-        initialCandidateSelection[recordId] = presentCandidates[0].mpn;
+        initialCandidateSelection[recordId] = presentCandidates[0].mpn || primaryCandidate;
         initialAppliedCandidates[recordId] = presentCandidates[0].mpn;
         automaticCarryLabels.push({ label: `${sourceMpn} → ${presentCandidates[0].mpn}`, mpn: presentCandidates[0].mpn });
       }
@@ -469,7 +523,8 @@ function ReportPageInner() {
         if (!initialRows.some((row) => row.mpn.trim().toLowerCase() === currentMpn)) {
           throw new Error(`The current part ${selectedDecision.part_a} is not present in this saved BOM report.`);
         }
-        initialCandidateSelection[selectedDecision.id] = candidates.length === 1 ? candidates[0].mpn : "";
+        initialCandidateSelection[selectedDecision.id] = candidates.find((candidate) => candidate.mpn.toLowerCase() === selectedDecision.part_b.trim().toLowerCase())?.mpn
+          || (candidates.length === 1 ? candidates[0].mpn : "");
         if (candidates.length === 1) {
           const candidate = candidates[0];
           if (initialRows.some((row) => row.mpn.trim().toLowerCase() === candidate.mpn.toLowerCase())) {
@@ -549,6 +604,7 @@ function ReportPageInner() {
           manufacturer: candidate.manufacturer || "",
         }));
     setRevisionError("");
+    setRevisionNotice("Applied an alternate to the revision draft. The source report stays unchanged.");
     const decisionsForPart = new Set(
       revisionDecisionRecords
         .filter((item) => item.part_a.trim().toLowerCase() === currentMpn)
@@ -569,101 +625,65 @@ function ReportPageInner() {
     });
   }
 
-  const createRevisionFromQualification = useCallback(async (request: QualificationRevisionRequest) => {
-    if (!session || !report) throw new Error("Open a saved BOM report before creating a qualified revision.");
-    const currentId = String(report.analysis_id || report.id || "");
-    if (!currentId) throw new Error("The source report ID is unavailable.");
-    setRevisionBusy(true);
-    setRevisionError("");
-    try {
-      const [{ reports }, { projects }] = await Promise.all([
-        listReports(session.access_token),
-        listProjects(session.access_token),
-      ]);
-      const bomId = String(report.bom_id || "");
-      const used = new Set(
-        (reports || [])
-          .filter((row) => String(row.bom_id || "") === bomId)
-          .map((row) => String(row.revision || "").trim().toLowerCase())
-          .filter(Boolean),
-      );
-      const projectName = userFacingLabel(
-        projects.find((project) => String(project.id || "") === String(report.project_id || ""))?.name
-          || String(report.project_name || "").split(" — ")[0],
-        "General",
-      );
-      const bomName = userFacingLabel(report.bom_name || report.filename, "Saved BOM");
-      const revision = revisionCandidate(String(report.revision || "A"), used);
-      let rows = editableRows(report.parts || []).filter((row) => row.mpn.trim());
-      const sourceIndex = rows.findIndex((row) => row.mpn.trim().toLowerCase() === request.originalMpn.trim().toLowerCase());
-      if (sourceIndex < 0) throw new Error(`The source component ${request.originalMpn} is no longer present in this BOM.`);
-      if (rows.some((row, index) => index !== sourceIndex && row.mpn.trim().toLowerCase() === request.candidateMpn.trim().toLowerCase())) {
-        throw new Error(`The candidate ${request.candidateMpn} is already present in this BOM.`);
+  function applyAllApprovedAlternates() {
+    const rows = [...bomEditorRows];
+    const applied = { ...decisionAppliedCandidates };
+    const selected = { ...decisionCandidateSelection };
+    const used = new Set(usedDecisionIds);
+    const currentRecordIds = new Set(decisions.map((decision) => String(decision.id || decision.decision_id || "")));
+    const approvals = revisionDecisionRecords.filter((decision) =>
+      decision.decision === "approve_alternate"
+      && currentRecordIds.has(String(decision.id || decision.decision_id || "")),
+    );
+    let count = 0;
+    let skipped = 0;
+    for (const decision of approvals) {
+      const id = String(decision.id || decision.decision_id || "");
+      const candidates = getDecisionCandidates(decision);
+      const candidate = candidates.find((item) => item.mpn.toLowerCase() === String(selected[id] || "").toLowerCase())
+        || candidates.find((item) => item.mpn.toLowerCase() === decision.part_b.trim().toLowerCase())
+        || candidates[0];
+      if (!id || !candidate) { skipped += 1; continue; }
+      const currentMpn = applied[id] || decision.part_a;
+      const rowIndex = rows.findIndex((row) => row.mpn.trim().toLowerCase() === currentMpn.trim().toLowerCase());
+      if (rowIndex < 0 || candidate.mpn.trim().toLowerCase() === decision.part_a.trim().toLowerCase()) { skipped += 1; continue; }
+      if (applied[id] && rows[rowIndex].mpn.trim().toLowerCase() === candidate.mpn.trim().toLowerCase()) continue;
+      if (rows.some((row, index) => index !== rowIndex && row.mpn.trim().toLowerCase() === candidate.mpn.trim().toLowerCase())) { skipped += 1; continue; }
+      rows[rowIndex] = { ...rows[rowIndex], mpn: candidate.mpn, manufacturer: candidate.manufacturer || "" };
+      selected[id] = candidate.mpn;
+      applied[id] = candidate.mpn;
+      for (const samePart of approvals) {
+        if (samePart.part_a.trim().toLowerCase() === decision.part_a.trim().toLowerCase()) used.delete(String(samePart.id || samePart.decision_id || ""));
       }
-      rows = rows.map((row, index) => index !== sourceIndex ? row : {
-        ...row,
-        mpn: request.candidateMpn,
-        manufacturer: request.candidateManufacturer || "",
-        description: request.candidateDescription || row.description,
-      });
-      const header = ["MPN", "Manufacturer", "Description", "Parent MPN", "Line Type", "Quantity"];
-      const lines = [
-        header.map(csvCell).join(","),
-        ...rows.map((row) => [
-          row.mpn,
-          row.manufacturer,
-          row.description,
-          row.parentMpn,
-          row.lineType,
-          row.quantity,
-        ].map(csvCell).join(",")),
-      ];
-      const filename = `${bomName.trim().replace(/[^a-z0-9-_]+/gi, "-")}-rev-${revision.trim()}.csv`;
-      const file = new File([lines.join("\r\n")], filename, { type: "text/csv" });
-      const preview = await validateBom(file, session.access_token);
-      if (!preview.can_analyze) {
-        throw new Error(preview.errors?.[0] || "The qualified BOM revision did not pass validation.");
-      }
-      const jobId = request.jobId;
-      request.onProgress({
-        job_id: jobId,
-        status: "running",
-        stage: "normalizing",
-        processed: 0,
-        total: rows.length,
-        percent: 0,
-        status_message: "Starting analysis of the revised BOM…",
-        eta_seconds: null,
-      } satisfies BomAnalyzeProgress);
-      const created = await analyzeBom(file, session.access_token, {
-        projectName,
-        bomName,
-        revision,
-        sourceAnalysisId: currentId,
-        usedDecisionIds: [request.decisionId],
-      }, jobId, request.onProgress);
-      request.onProgress({
-        job_id: jobId,
-        status: "succeeded",
-        stage: "complete",
-        processed: created.total_parts,
-        total: created.total_parts,
-        percent: 100,
-        status_message: "Analysis complete. Opening the updated BOM report.",
-        eta_seconds: 0,
-        report_url: `/reports/${encodeURIComponent(created.analysis_id)}`,
-        result: created,
-      });
-      await new Promise((resolve) => window.setTimeout(resolve, 400));
-      router.push(`/reports/${encodeURIComponent(created.analysis_id)}`);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "The qualified BOM revision could not be analyzed.";
-      setRevisionError(message);
-      throw err;
-    } finally {
-      setRevisionBusy(false);
+      used.add(id);
+      count += 1;
     }
-  }, [report, router, session]);
+    if (!count) {
+      setRevisionError("No approved alternates could be applied. Check that each source part is still in the draft and that no replacement MPN is duplicated.");
+      setRevisionNotice("");
+      return;
+    }
+    setBomEditorRows(rows);
+    setDecisionAppliedCandidates(applied);
+    setDecisionCandidateSelection(selected);
+    setUsedDecisionIds(Array.from(used));
+    setRevisionError("");
+    setRevisionNotice(`Applied ${count} approved alternate${count === 1 ? "" : "s"}${skipped ? `; skipped ${skipped} row${skipped === 1 ? "" : "s"} that need review` : ""}.`);
+  }
+
+  function openRowComparison(row: EditableBomRow) {
+    const source = (report?.parts || []).find((part) =>
+      cleanKiCadFieldText(part.MPN || part.mpn || "").trim().toLowerCase() === row.mpn.trim().toLowerCase(),
+    );
+    setQualificationPart({
+      ...(source || {}),
+      MPN: row.mpn,
+      Manufacturer: row.manufacturer,
+      Description: row.description,
+      Quantity: row.quantity,
+      "Alternate Candidates": source?.["Alternate Candidates"] || source?.alternate_candidates || [],
+    });
+  }
 
   async function saveBomRevision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -679,6 +699,8 @@ function ReportPageInner() {
     }
     setRevisionBusy(true);
     setRevisionError("");
+    setRevisionNotice("");
+    setRevisionProgress(null);
     try {
       const currentMpns = new Set(cleanRows.map((row) => row.mpn.trim().toLowerCase()));
       const decisionById = new Map<string, DecisionRecord>(
@@ -712,13 +734,25 @@ function ReportPageInner() {
       if (!preview.can_analyze) {
         throw new Error(preview.errors?.[0] || "The edited BOM did not pass validation.");
       }
+      const jobId = globalThis.crypto.randomUUID();
+      setRevisionProgress({
+        job_id: jobId,
+        status: "running",
+        stage: "normalizing",
+        processed: 0,
+        total: cleanRows.length,
+        percent: 0,
+        status_message: "Starting live analysis for the new BOM revision…",
+        eta_seconds: null,
+      });
       const created = await analyzeBom(file, session.access_token, {
         projectName: projectNameDraft.trim(),
         bomName: bomNameDraft.trim(),
         revision: revisionDraft.trim(),
         sourceAnalysisId: String(report.analysis_id || report.id),
         usedDecisionIds: validUsedDecisionIds,
-      });
+      }, jobId, setRevisionProgress);
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
       setBomEditorOpen(false);
       router.push(`/reports/${encodeURIComponent(created.analysis_id)}`);
     } catch (err) {
@@ -727,6 +761,19 @@ function ReportPageInner() {
       setRevisionBusy(false);
     }
   }
+
+  const currentAnalysisId = String(report?.analysis_id || report?.id || "");
+  const currentDecisionIds = new Set(decisions.map((decision) => String(decision.id || decision.decision_id || "")).filter(Boolean));
+  const approvedCurrentAlternates = revisionDecisionRecords.filter((decision) =>
+    decision.decision === "approve_alternate"
+    && currentDecisionIds.has(String(decision.id || decision.decision_id || "")),
+  );
+  const approvedAlternatesReadyCount = approvedCurrentAlternates.filter((decision) => {
+    const id = String(decision.id || decision.decision_id || "");
+    const replacement = decisionAppliedCandidates[id] || "";
+    return bomEditorRows.some((row) => row.mpn.trim().toLowerCase() === decision.part_a.trim().toLowerCase())
+      && (!replacement || !bomEditorRows.some((row) => row.mpn.trim().toLowerCase() === replacement.toLowerCase()));
+  }).length;
 
   if (!session) return null;
 
@@ -741,6 +788,26 @@ function ReportPageInner() {
       /BoardText\(value=[\s\S]*?Vector2\(/.test(String(value || "")),
     ),
   ).length;
+  const chronologicalReportRevisions = [...reportRevisions].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+  const latestReportRevision = chronologicalReportRevisions.at(-1);
+  const comparisonBaseRevision = chronologicalReportRevisions.at(-2);
+  const exportRevisionSelectorValue = reportBuilderConfig.scope === "compare" ? "__compare__" : sourceReportId;
+
+  function selectExportRevision(value: string) {
+    if (value === "__compare__" && comparisonBaseRevision && latestReportRevision) {
+      setSourceReportId(comparisonBaseRevision.id);
+      setComparisonReportId(latestReportRevision.id);
+      setReportBuilderConfig((current) => ({
+        ...current,
+        scope: "compare",
+        format: current.format === "csv" ? "xlsx" : current.format,
+      }));
+      return;
+    }
+    setSourceReportId(value);
+    setComparisonReportId("");
+    setReportBuilderConfig((current) => ({ ...current, scope: "single" }));
+  }
 
   return (
     <Shell session={session}>
@@ -772,6 +839,8 @@ function ReportPageInner() {
           </>
         }
       />
+
+      {decisionToast ? <div className="cv-decision-toast" role="status" aria-live="polite">{decisionToast}</div> : null}
 
       {error ? (
         <div className="cv-error" role="alert">
@@ -839,6 +908,13 @@ function ReportPageInner() {
                 </div>
               ) : null}
 
+              {approvedAlternatesReadyCount > 0 ? (
+                <div className="cv-revision-approved-banner" role="status">
+                  <div><strong>{approvedAlternatesReadyCount} approved alternate decision{approvedAlternatesReadyCount === 1 ? "" : "s"} ready to apply to Revision {revisionDraft}</strong><span>Each approved MPN and manufacturer can be copied into this draft before its fresh analysis.</span></div>
+                  <button type="button" className="cv-button primary" onClick={applyAllApprovedAlternates} disabled={revisionBusy}>Apply All Approved Alternates</button>
+                </div>
+              ) : null}
+
               {revisionDecisionRecords.some((decision) => decision.decision !== "reject_alternate" && getDecisionCandidates(decision).length > 0) ? (
                 <section className="cv-card pad" style={{ margin: "14px 0", background: "#f8fbff" }}>
                   <h3 className="cv-card-title">Choose replacement options for this revision</h3>
@@ -900,21 +976,40 @@ function ReportPageInner() {
               <div className="cv-small-note" style={{ margin: "10px 0" }}>
                 Creating a revision runs a new analysis and counts toward your workspace plan. If a one-time report is required, Cadivor will show that requirement before saving the analysis.
               </div>
+              {revisionBusy && revisionProgress ? (
+                <div className="cv-qualification-analysis-progress" role="status" aria-live="polite">
+                  <strong>{revisionProgress.status_message || "Analyzing the new BOM revision…"}</strong>
+                  <div className="cv-qualification-progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.max(0, Math.min(100, revisionProgress.percent))} aria-label="New revision analysis progress"><span style={{ width: `${Math.max(0, Math.min(100, revisionProgress.percent))}%` }} /></div>
+                  <div className="cv-qualification-progress-meta"><b>{Math.max(0, Math.min(100, Math.round(revisionProgress.percent)))}%</b><span>{revisionProgress.processed} of {revisionProgress.total} parts checked</span>{revisionProgress.eta_seconds && revisionProgress.eta_seconds > 0 ? <span>About {Math.ceil(revisionProgress.eta_seconds)} sec remaining</span> : null}</div>
+                  <div className="cv-qualification-milestones"><span className={revisionProgress.stage === "normalizing" ? "active" : "complete"}>1. Normalize part identities</span><span className={revisionProgress.stage === "suppliers" ? "active" : ["finalizing", "complete"].includes(revisionProgress.stage) ? "complete" : ""}>2. Verify supplier evidence</span><span className={["finalizing", "complete"].includes(revisionProgress.stage) ? "active" : ""}>3. Recalculate risk and health</span></div>
+                </div>
+              ) : null}
               <div className="cv-table-wrap" style={{ maxHeight: "48vh", overflow: "auto" }}>
                 <table className="cv-table">
                   <thead><tr><th>MPN</th><th>Manufacturer</th><th>Description</th><th>Parent MPN</th><th>Line type</th><th>Quantity</th><th>Action</th></tr></thead>
                   <tbody>
-                    {bomEditorRows.map((row, index) => (
-                      <tr key={`bom-edit-${index}`}>
+                    {bomEditorRows.map((row, index) => {
+                      const approvalForSource = approvedCurrentAlternates.find((decision) => decision.part_a.trim().toLowerCase() === row.mpn.trim().toLowerCase());
+                      const approvalForReplacement = approvedCurrentAlternates.find((decision) => decisionAppliedCandidates[String(decision.id || decision.decision_id || "")]?.trim().toLowerCase() === row.mpn.trim().toLowerCase());
+                      const rowApproval = approvalForReplacement || approvalForSource;
+                      const rowApprovalId = String(rowApproval?.id || rowApproval?.decision_id || "");
+                      const selectedAlternateMpn = rowApproval ? decisionCandidateSelection[rowApprovalId] || rowApproval.part_b : "";
+                      const wasReplacedViaEdr = Boolean(approvalForReplacement);
+                      const replacementAlreadyInDraft = Boolean(selectedAlternateMpn && bomEditorRows.some((item, otherIndex) => otherIndex !== index && item.mpn.trim().toLowerCase() === selectedAlternateMpn.trim().toLowerCase()));
+                      return (
+                      <tr key={`bom-edit-${index}`} className={wasReplacedViaEdr ? "cv-revision-row-replaced" : ""}>
                         <td><input aria-label={`Part number row ${index + 1}`} value={row.mpn} onChange={(event) => setBomEditorRows((current) => current.map((item, i) => i === index ? { ...item, mpn: event.target.value } : item))} /></td>
                         <td><input aria-label={`Manufacturer row ${index + 1}`} value={row.manufacturer} onChange={(event) => setBomEditorRows((current) => current.map((item, i) => i === index ? { ...item, manufacturer: event.target.value } : item))} /></td>
                         <td><input aria-label={`Description row ${index + 1}`} value={row.description} onChange={(event) => setBomEditorRows((current) => current.map((item, i) => i === index ? { ...item, description: event.target.value } : item))} /></td>
                         <td><input aria-label={`Parent MPN row ${index + 1}`} value={row.parentMpn} onChange={(event) => setBomEditorRows((current) => current.map((item, i) => i === index ? { ...item, parentMpn: event.target.value } : item))} /></td>
                         <td><input aria-label={`Line type row ${index + 1}`} value={row.lineType} onChange={(event) => setBomEditorRows((current) => current.map((item, i) => i === index ? { ...item, lineType: event.target.value } : item))} /></td>
                         <td><input aria-label={`Quantity row ${index + 1}`} type="number" min="0" step="1" value={row.quantity} onChange={(event) => setBomEditorRows((current) => current.map((item, i) => i === index ? { ...item, quantity: event.target.value } : item))} /></td>
-                        <td><button type="button" className="cv-button small" onClick={() => setBomEditorRows((current) => current.filter((_, i) => i !== index))}>Remove</button></td>
+                        <td className="cv-revision-row-actions">
+                          {wasReplacedViaEdr ? <span className="cv-revision-replaced-badge">Replaced via EDR</span> : approvalForSource ? <button type="button" className="cv-button small secondary" onClick={() => applyDecisionCandidate(approvalForSource, selectedAlternateMpn)} disabled={revisionBusy || replacementAlreadyInDraft}>{replacementAlreadyInDraft ? "Already in this BOM" : `Swap to ${selectedAlternateMpn}`}</button> : <button type="button" className="cv-button small secondary" onClick={() => openRowComparison(row)} disabled={revisionBusy}>Compare Alternates (1–3)</button>}
+                          <button type="button" className="cv-button small" onClick={() => setBomEditorRows((current) => current.filter((_, i) => i !== index))} disabled={revisionBusy}>Remove</button>
+                        </td>
                       </tr>
-                    ))}
+                    );})}
                   </tbody>
                 </table>
               </div>
@@ -922,6 +1017,7 @@ function ReportPageInner() {
                 <button type="button" className="cv-button secondary" onClick={() => setBomEditorRows((current) => [...current, { mpn: "", manufacturer: "", description: "", parentMpn: "", lineType: "", quantity: "1" }])}>Add a part</button>
                 <span className="cv-small-note">{bomEditorRows.filter((row) => row.mpn.trim()).length} parts · editing creates a separate saved analysis</span>
               </div>
+              {revisionNotice ? <div className="cv-success-note" role="status" style={{ marginTop: 12 }}>{revisionNotice}</div> : null}
               {revisionError ? <div className="cv-error" role="alert" style={{ marginTop: 12 }}>{revisionError}</div> : null}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
                 <button type="button" className="cv-button secondary" disabled={revisionBusy} onClick={() => setBomEditorOpen(false)}>Cancel</button>
@@ -930,6 +1026,25 @@ function ReportPageInner() {
                 </button>
               </div>
             </form>
+          </section>
+        </div>
+      ) : null}
+
+      {qualificationPart ? (
+        <div className="cv-modal-backdrop cv-revision-qualification-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setQualificationPart(null); }}>
+          <section className="cv-modal-card cv-revision-qualification-modal" role="dialog" aria-modal="true" aria-labelledby="revision-qualification-title">
+            <div className="cv-modal-heading">
+              <div><div className="cv-eyebrow">QUALIFY A BOM LINE</div><h2 id="revision-qualification-title">Compare alternates for {String(qualificationPart.MPN || "this part")}</h2><p>Record a signed EDR, then return to the revision draft to swap in the approved part.</p></div>
+              <button type="button" className="cv-report-close" aria-label="Close alternate comparison" onClick={() => setQualificationPart(null)}>×</button>
+            </div>
+            <ComponentQualificationWorkflow
+              part={qualificationPart}
+              analysisId={currentAnalysisId}
+              accessToken={session.access_token}
+              reviewer={session.email || "Workspace reviewer"}
+              onDecisionRecorded={handleDecisionRecorded}
+              onClose={() => setQualificationPart(null)}
+            />
           </section>
         </div>
       ) : null}
@@ -948,8 +1063,9 @@ function ReportPageInner() {
             onExport={() => void openReportBuilder()}
             onCompareRevisions={() => void openRevisionCompare()}
             onOpenRevision={(decisionId) => void openBomEditor(decisionId)}
-            onCreateRevisionFromDecision={createRevisionFromQualification}
-            onDecisionRecorded={(record) => setDecisions((current) => [record, ...current.filter((item) => item.id !== record.id)])}
+            onOpenReport={(analysisId) => router.push(`/reports/${encodeURIComponent(analysisId)}`)}
+            revisions={reportRevisions}
+            onDecisionRecorded={handleDecisionRecorded}
           />
 
           {reportBuilderOpen ? (
@@ -971,6 +1087,18 @@ function ReportPageInner() {
                     </button>
                   ))}
                 </div>
+
+                {!reportBuilderLoading && reportRevisions.length ? (
+                  <div className="cv-report-revision-selector">
+                    <label htmlFor="report-bom-revision"><span>BOM Revision</span>
+                      <select id="report-bom-revision" className="cv-input" value={exportRevisionSelectorValue} onChange={(event) => selectExportRevision(event.target.value)}>
+                        {chronologicalReportRevisions.map((revision) => <option key={revision.id} value={revision.id}>Revision {revision.revision || "—"}{revision.id === latestReportRevision?.id ? " (Latest)" : ""}</option>)}
+                        {comparisonBaseRevision && latestReportRevision ? <option value="__compare__">Revision {comparisonBaseRevision.revision || "—"} → {latestReportRevision.revision || "—"} Comparison</option> : null}
+                      </select>
+                    </label>
+                    <small>{reportBuilderConfig.scope === "compare" ? "The report will compare the selected revision pair." : `The report will use Revision ${reportRevisions.find((revision) => revision.id === sourceReportId)?.revision || report.revision || "—"}.`}</small>
+                  </div>
+                ) : null}
 
                 {reportBuilderLoading ? (
                   <div className="cv-report-builder-loading" role="status">Loading revisions and saved presets…</div>
@@ -1024,15 +1152,11 @@ function ReportPageInner() {
                           ))}
                         </div>
                         <div className="cv-report-revision-grid">
-                          <label>Revision to report
-                            <select className="cv-input" value={sourceReportId} onChange={(event) => setSourceReportId(event.target.value)}>
-                              {reportRevisions.map((revision) => <option key={revision.id} value={revision.id}>Rev {revision.revision || "—"} · {revision.bom_name || report.bom_name || "BOM"} · {revision.created_at ? new Date(revision.created_at).toLocaleDateString() : "saved revision"}</option>)}
-                            </select>
-                          </label>
+                          {reportBuilderConfig.scope !== "compare" ? <div><span className="cv-small-note">Selected revision</span><strong>Revision {reportRevisions.find((revision) => revision.id === sourceReportId)?.revision || report.revision || "—"}{sourceReportId === latestReportRevision?.id ? " · Latest" : ""}</strong></div> : null}
                           {reportBuilderConfig.scope === "compare" ? (
                             <label>Compare against
                               <select className="cv-input" value={comparisonReportId} onChange={(event) => setComparisonReportId(event.target.value)}>
-                                <option value="">Choose another revision</option>
+                                <option value="">Choose a revision</option>
                                 {reportRevisions.filter((revision) => revision.id !== sourceReportId).map((revision) => <option key={revision.id} value={revision.id}>Rev {revision.revision || "—"} · {revision.created_at ? new Date(revision.created_at).toLocaleDateString() : "saved revision"}</option>)}
                               </select>
                             </label>

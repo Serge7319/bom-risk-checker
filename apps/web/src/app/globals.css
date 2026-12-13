@@ -4840,6 +4840,9 @@ button {
 .cv-bento-risk-row:hover { background: #f2f7fd; }
 .cv-bento-risk-row strong { overflow: hidden; color: #245caf; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .cv-bento-risk-row small { grid-column: 1 / -1; overflow: hidden; color: #8491a2; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.cv-bento-approved-alt { grid-column: 1 / -1; overflow: hidden; color: #197052; font-size: 8px; font-style: normal; font-weight: 780; text-overflow: ellipsis; white-space: nowrap; }
+.cv-bento-approved-alt-inline { color: #197052 !important; font-size: 9px !important; font-weight: 760; }
+.cv-bento-approved-pill { padding: 8px 11px; border: 1px solid #a9ddc6; border-radius: 999px; background: #effaf4; color: #176448; font-size: 10px; font-weight: 820; white-space: nowrap; }
 .cv-bento-score { justify-self: end; background: #edf1f5; color: #596b81; }
 .cv-bento-score.large { padding: 8px 12px; font-size: 12px; }
 .cv-bento-empty { margin: auto 0; color: #8290a2; font-size: 11px; }
@@ -4875,6 +4878,10 @@ button {
 .cv-bento-card-link { margin-top: auto; color: #2764ba; font-size: 10px; font-weight: 740; }
 .cv-bento-revision-summary { display: flex; align-items: center; gap: 9px; color: #718198; font-size: 11px; }
 .cv-bento-revision-badge { padding: 6px 9px; border-radius: 8px; background: #eff5ff; color: #2e65b5; font-size: 10px; font-weight: 810; }
+.cv-bento-revision-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.cv-bento-revision-list button { padding: 4px 7px; border: 1px solid #dbe5f0; border-radius: 7px; background: #fff; color: #526983; font: inherit; font-size: 8px; font-weight: 720; cursor: pointer; }
+.cv-bento-revision-list button.active { border-color: #9db7dc; background: #eff5ff; color: #245caf; }
+.cv-bento-revision-list > span { color: #8896a8; font-size: 9px; }
 .cv-bento-card-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: auto; }
 .cv-bento-card-actions .cv-button { min-height: 34px; padding: 7px 10px; font-size: 10px; }
 
@@ -4917,6 +4924,35 @@ button {
 .cv-bento-revision-detail { display: grid; gap: 14px; }
 .cv-bento-revision-detail .cv-bento-card-actions { justify-content: flex-start; }
 .cv-bento-revision-detail .cv-bento-card-actions .cv-button { min-height: 40px; padding: 9px 13px; font-size: 12px; }
+.cv-bento-revision-history { display: grid; gap: 7px; padding: 13px; border: 1px solid #e0e7f0; border-radius: 12px; background: #fff; }
+.cv-bento-revision-history > strong { color: #334d6d; font-size: 11px; }
+.cv-bento-revision-history button { display: flex; justify-content: space-between; gap: 12px; padding: 9px 10px; border: 1px solid #e5ebf2; border-radius: 9px; background: #fff; color: #415a78; font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.cv-bento-revision-history button.active { border-color: #a7c1e8; background: #f2f7ff; color: #245caf; }
+.cv-bento-revision-history button small { color: #8593a4; font-size: 9px; white-space: nowrap; }
+.cv-bento-revision-history p { margin: 0; color: #8794a5; font-size: 11px; }
+.cv-decision-toast { position: fixed; z-index: 1600; right: 22px; bottom: 22px; max-width: min(560px, calc(100vw - 44px)); padding: 13px 17px; border: 1px solid #9dd6bc; border-radius: 12px; background: #effaf4; box-shadow: 0 12px 32px rgba(18, 48, 39, .2); color: #176448; font-size: 12px; font-weight: 790; animation: cv-bento-in 160ms ease-out; }
+.cv-revision-approved-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 12px 0; padding: 14px 16px; border: 1px solid #a5d9be; border-radius: 12px; background: #f0faf4; }
+.cv-revision-approved-banner > div { display: grid; gap: 4px; color: #176448; }
+.cv-revision-approved-banner strong { font-size: 12px; }
+.cv-revision-approved-banner span { color: #5f806f; font-size: 10px; line-height: 1.4; }
+.cv-revision-row-replaced td { background: #f0faf4; }
+.cv-revision-row-replaced input { border-color: #b4dfc9 !important; background: #f7fcf9 !important; }
+.cv-revision-row-actions { min-width: 190px; }
+.cv-revision-row-actions .cv-button { margin: 0 4px 4px 0; }
+.cv-revision-replaced-badge { display: inline-block; margin: 0 5px 4px 0; padding: 5px 7px; border: 1px solid #a5d9be; border-radius: 7px; background: #e6f7ed; color: #176448; font-size: 9px; font-weight: 780; white-space: nowrap; }
+.cv-revision-qualification-backdrop { z-index: 1500; }
+.cv-revision-qualification-modal { width: min(1080px, 100%); max-height: min(92vh, 950px); }
+.cv-report-revision-selector { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -8px 0 18px; padding: 12px 13px; border: 1px solid #dce6f2; border-radius: 11px; background: #f7faff; }
+.cv-report-revision-selector label { display: grid; min-width: min(340px, 100%); gap: 5px; color: #334b6c; font-size: 10px; font-weight: 780; }
+.cv-report-revision-selector select { min-height: 37px; padding: 7px 10px; border: 1px solid #d7e1ef; border-radius: 9px; background: #fff; color: #263c5b; font: inherit; font-size: 11px; }
+.cv-report-revision-selector small { color: #718197; font-size: 10px; }
+.cv-report-revision-grid > div { display: grid; align-content: center; gap: 5px; color: #334b6c; font-size: 11px; }
+.cv-report-revision-grid > div strong { color: #203a5d; }
+@media (max-width: 680px) {
+  .cv-revision-approved-banner,.cv-report-revision-selector { align-items: stretch; flex-direction: column; }
+  .cv-bento-revision-history button { flex-direction: column; gap: 4px; }
+  .cv-decision-toast { right: 12px; bottom: 12px; max-width: calc(100vw - 24px); }
+}
 
 .cv-bento-risk-overlay { z-index: 1300; align-items: center; justify-content: center; padding: 22px; }
 .cv-bento-risk-modal { display: flex; width: min(1480px, 100%); height: min(880px, 94vh); min-height: 550px; flex-direction: column; overflow: hidden; border: 1px solid #d8e2ed; border-radius: 18px; background: #f8fafc; box-shadow: 0 28px 80px rgba(11, 28, 50, .25); animation: cv-bento-in 180ms ease-out; }
@@ -8956,6 +8992,10 @@ button {
 .cv-qualification-update-note { margin: 0; padding: 8px 10px; border-radius: 8px; background: #f2f6fb; color: #718196; font-size: 9px; line-height: 1.4; }
 .cv-qualification-savebar { position: sticky; bottom: -20px; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 9px; margin: 0 -23px -20px; padding: 10px 23px; border-top: 1px solid #e3eaf2; background: rgba(255,255,255,.97); box-shadow: 0 -5px 15px rgba(21,48,79,.04); }
 .cv-qualification-savebar > span { color: #7c8ba0; font-size: 8px; line-height: 1.4; }
+.cv-qualification-saved { display: grid; gap: 8px; padding: 13px 14px; border: 1px solid #a7dec4; border-radius: 11px; background: #effaf4; color: #176448; }
+.cv-qualification-saved > strong { font-size: 12px; }
+.cv-qualification-saved p { margin: 0; color: #557b69; font-size: 10px; line-height: 1.45; }
+.cv-qualification-saved > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .cv-qualification-other-disposition { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5ebf2; color: #657991; }
 .cv-qualification-other-disposition > summary { cursor: pointer; color: #536a83; font-size: 10px; font-weight: 750; }
 .cv-qualification-other-disposition form { padding-top: 10px; }
