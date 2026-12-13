@@ -2218,15 +2218,42 @@ async def decision_records_export_get(request: Request) -> Response:
     if template not in decision_record_exports.TEMPLATES:
         return _json({"detail": "Choose the medical-device or aerospace draft template."}, 400)
     analysis_id = (request.query_params.get("analysis_id") or "").strip()
+    bom_id = (request.query_params.get("bom_id") or "").strip()
+    if analysis_id and bom_id:
+        return _json({"detail": "Choose either a BOM revision or a BOM history scope."}, 400)
     try:
         if analysis_id and not _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"]):
             return _json({"detail": "Report not found"}, 404)
-        records = await run_in_threadpool(
-            get_store().list_decision_records,
-            workspace_id=ctx["workspace_id"],
-            analysis_id=analysis_id or None,
-        )
-        if not analysis_id and is_production_runtime():
+        if bom_id:
+            visible_reports = await run_in_threadpool(
+                lambda: customer_visible_analyses(
+                    list_reports(workspace_id=ctx["workspace_id"]),
+                    production=is_production_runtime(),
+                )
+            )
+            revision_ids = {
+                str(row.get("id") or row.get("analysis_id") or "").strip()
+                for row in visible_reports
+                if str(row.get("bom_id") or "").strip() == bom_id
+            }
+            revision_ids.discard("")
+            if not revision_ids:
+                return _json({"detail": "BOM not found"}, 404)
+            records = await run_in_threadpool(
+                get_store().list_decision_records,
+                workspace_id=ctx["workspace_id"],
+            )
+            records = [
+                row for row in records
+                if str(row.get("analysis_id") or "").strip() in revision_ids
+            ]
+        else:
+            records = await run_in_threadpool(
+                get_store().list_decision_records,
+                workspace_id=ctx["workspace_id"],
+                analysis_id=analysis_id or None,
+            )
+        if not analysis_id and not bom_id and is_production_runtime():
             visible_ids = {
                 str(row.get("id") or row.get("analysis_id") or "")
                 for row in customer_visible_analyses(

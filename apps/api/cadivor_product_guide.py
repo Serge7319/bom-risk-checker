@@ -144,7 +144,7 @@ _WORKFLOW_GUIDANCE = {
         "1. Open Find a replacement from the flagged component or enter its exact manufacturer part number; add the manufacturer when needed to disambiguate it.\n"
         "2. Review the search result and candidate parts. Check whether each candidate is an exact match or only a possible alternative, and inspect the available manufacturer and supplier evidence.\n"
         "3. Verify the engineering requirements that matter for your design, including package, pinout, electrical limits, temperature range, lifecycle, and datasheet details. Use Compare Parts or Datasheet Q&A for closer review.\n"
-        "4. Record the selected candidate, reviewer, and rationale in Engineering Decisions.\n"
+        "4. Open the saved BOM report's Governance · Engineering decisions card to record the selected candidate, reviewer, and rationale.\n"
         "5. If approved, update your source BOM yourself and upload the change as a new revision in BOM Analyzer.\n\n"
         "A candidate is not an automatic interchangeability approval, and Cadivor does not silently edit the saved BOM."
     ),
@@ -154,14 +154,14 @@ _WORKFLOW_GUIDANCE = {
         "2. Add up to four candidate part numbers. Include the saved BOM context or datasheets when they are available.\n"
         "3. Run the comparison, then review the side-by-side attributes, supplier evidence, and fields that are missing or different.\n"
         "4. Check the attributes against your circuit and manufacturing requirements. A similar name, package, or score by itself does not prove that two parts are interchangeable.\n"
-        "5. Record the engineering rationale in Engineering Decisions if you want a traceable review, then update the source BOM and upload a new revision after approval."
+        "5. Record the engineering rationale in the saved report's Governance · Engineering decisions card if you want a traceable review, then update the source BOM and upload a new revision after approval."
     ),
     "decisions": (
         "To record an engineering decision:\n\n"
-        "1. Open Engineering Decisions from the relevant saved BOM report when possible, so the decision stays linked to that analysis.\n"
+        "1. Open the relevant saved BOM report and select its Governance · Engineering decisions card. This keeps the decision tied to that BOM and its revision history.\n"
         "2. Select the affected part and enter the proposed choice, decision status, rationale, and reviewer or owner requested by the form.\n"
         "3. Review the linked BOM evidence and any comparison or supplier snapshots before submitting the record.\n"
-        "4. Return to the decision history to see the recorded outcome and supporting context.\n\n"
+        "4. The report card keeps the recorded outcome, comparison context, read-only sharing, and approver invitations together for that BOM.\n\n"
         "The record preserves the review trail; it does not approve a part for your organization or modify the source BOM. Upload a new BOM revision after making an approved change."
     ),
     "monitoring": (
@@ -179,7 +179,7 @@ _WORKFLOW_GUIDANCE = {
         "2. Resolve any part-identity or availability blockers first; supplier offers should be evaluated against the exact component, not a loose text match.\n"
         "3. Review confirmed supplier coverage, stock, lead time, minimum order quantities, and price breaks where those fields are available.\n"
         "4. Import a supplier CSV/XLSX or record a quote when you need to add sourcing evidence, then review its source and date.\n"
-        "5. Compare viable options and send a candidate to Cost Optimization or Engineering Decisions for follow-up.\n\n"
+        "5. Compare viable options and send a candidate to Cost Optimization or the saved report's Governance · Engineering decisions card for follow-up.\n\n"
         "Availability and prices are saved evidence snapshots, not guaranteed live quotes or purchase orders."
     ),
     "datasheet": (
@@ -188,7 +188,7 @@ _WORKFLOW_GUIDANCE = {
         "2. Upload the component's datasheet PDF and wait for it to be processed.\n"
         "3. Ask a focused question, such as a parameter limit, pin function, package detail, or operating condition.\n"
         "4. Review the answer with its supporting datasheet evidence. Check the cited material yourself, especially where a value is absent, ambiguous, or conditional.\n"
-        "5. Compare the result with your circuit requirements and record any resulting decision in Engineering Decisions.\n\n"
+        "5. Compare the result with your circuit requirements and record any resulting decision in the saved report's Governance · Engineering decisions card.\n\n"
         "The answer is bounded by the document and evidence available in that Q&A; it is not an independent component qualification."
     ),
     "impact": (
@@ -223,7 +223,7 @@ _WORKFLOW_GUIDANCE = {
         "1. Open Portfolio Intelligence after you have saved BOM analyses.\n"
         "2. Review the portfolio health and risk signals across the latest saved revision of each BOM, along with evidence coverage and any withheld or unassessed areas.\n"
         "3. Inspect shared components to find parts that appear in more than one saved BOM, then open the affected reports for component-level evidence.\n"
-        "4. Use Monitoring, Procurement Advisor, or Engineering Decisions for follow-up on specific parts.\n\n"
+        "4. Use Monitoring, Procurement Advisor, or the affected report's Governance · Engineering decisions card for follow-up on specific parts.\n\n"
         "Portfolio indicators summarize saved evidence. A missing or stale check is not the same as a verified low risk, and unsaved designs are not included."
     ),
     "api": (
@@ -301,9 +301,9 @@ def build_product_guide_answer(
             replacement_href += "?" + urlencode(replacement_query)
         if report_id:
             actions.append(_action("Open the saved BOM report", f"/reports/{quote(report_id, safe='')}"))
-        decision_href = "/engineering-decisions"
+        decision_href = "/reports"
         if report_id:
-            decision_href += "?" + urlencode({"analysis_id": report_id})
+            decision_href = f"/reports/{quote(report_id, safe='')}?panel=decisions"
         actions.extend(
             [
                 _action("Find a replacement", replacement_href),
@@ -319,7 +319,7 @@ def build_product_guide_answer(
         answer = (
             f"For {part_name}, start in Find a replacement to review candidate parts and their available supplier evidence. "
             "Compare manufacturer identity, package, electrical limits, pin compatibility, lifecycle, and datasheets before choosing an alternate. "
-            "Then record the rationale in Engineering Decisions. To apply the change, update your source BOM and upload it in BOM Analyzer as a new revision; Cadivor keeps the earlier revision for traceability. "
+            "Then record the rationale in the report’s Governance · Engineering decisions card. To apply the change, update your source BOM and upload it in BOM Analyzer as a new revision; Cadivor keeps the earlier revision for traceability. "
             "Ask Cadivor can explain the workflow, but it does not approve or insert a replacement into the saved BOM for you."
         )
     else:
@@ -330,9 +330,8 @@ def build_product_guide_answer(
                 [_action("Open Monitoring", "/monitoring")],
             ),
             "decisions": (
-                "Open Engineering Decisions to review decision records, assign an owner, and keep the rationale tied to the BOM evidence. "
-                "Use the selected report link when you want to review the source findings first.",
-                [_action("Open Engineering Decisions", "/engineering-decisions" + ("?" + urlencode({"analysis_id": report_id}) if report_id else ""))],
+                "Open the Governance · Engineering decisions card on a saved BOM report to review its decision history, share a read-only record, and invite an approver. The panel stays scoped to that BOM and its revisions.",
+                [_action("Open BOM decision records", f"/reports/{quote(report_id, safe='')}?panel=decisions" if report_id else "/reports")],
             ),
             "datasheet": (
                 "Open Datasheet Q&A to ask questions about a component document and inspect the answer against the uploaded datasheet context.",
@@ -396,7 +395,7 @@ def build_product_guide_answer(
                     _action("Reports", "/reports"),
                     _action("Find a replacement", "/find-replacement"),
                     _action("Compare Parts", "/compare-parts"),
-                    _action("Engineering Decisions", "/engineering-decisions"),
+                    _action("BOM Governance", "/reports"),
                     _action("Monitoring", "/monitoring"),
                     _action("Procurement Advisor", "/procurement"),
                     _action("Datasheet Q&A", "/datasheet-qa"),

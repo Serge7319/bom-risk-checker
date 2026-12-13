@@ -1626,7 +1626,7 @@ function ProcurementPageInner() {
                   </span>
                 </div>
                 <div style={{ marginTop: 14 }}>
-                  <Link className="cv-button" href={withAnalysisId("/engineering-decisions", activeAnalysisId)}>
+                  <Link className="cv-button" href={activeAnalysisId ? `/reports/${encodeURIComponent(activeAnalysisId)}?panel=decisions` : "/reports"}>
                     Open decisions
                   </Link>
                 </div>

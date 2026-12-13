@@ -58,7 +58,7 @@ const GUIDE_LINKS = [
   { href: "/reports", title: "Reports", detail: "Open saved analyses and generate reports." },
   { href: "/find-replacement", title: "Find a replacement", detail: "Review component candidates and supplier evidence." },
   { href: "/compare-parts", title: "Compare Parts", detail: "Compare component candidates side by side." },
-  { href: "/engineering-decisions", title: "Engineering Decisions", detail: "Record rationale and review decision history." },
+  { href: "/reports", title: "BOM Governance", detail: "Review decision history, share records, and invite approvers for a saved BOM." },
   { href: "/monitoring", title: "Monitoring", detail: "Manage opt-in checks and alerts." },
   { href: "/procurement", title: "Procurement Advisor", detail: "Review supplier coverage, stock, and pricing." },
   { href: "/datasheet-qa", title: "Datasheet Q&A", detail: "Ask questions against a component datasheet." },

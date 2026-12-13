@@ -98,8 +98,8 @@ export default function EngineeringIntelligencePage() {
             >
               Open full decision record
             </Link>
-            <Link className="cv-button" href="/engineering-decisions">
-              Decision queue
+            <Link className="cv-button" href={last?.analysis_id ? `/reports/${encodeURIComponent(last.analysis_id)}?panel=decisions` : "/reports"}>
+              BOM decisions
             </Link>
           </div>
         </section>

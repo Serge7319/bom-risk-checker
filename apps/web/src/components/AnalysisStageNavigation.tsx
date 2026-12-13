@@ -5,7 +5,7 @@ export type AnalysisStage = "risks" | "evidence" | "decision" | "monitor";
 const stages: Array<{ id: AnalysisStage; label: string; path: string }> = [
   { id: "risks", label: "Risks", path: "/reports" },
   { id: "evidence", label: "Evidence", path: "/evidence-review" },
-  { id: "decision", label: "Decision", path: "/engineering-decisions" },
+  { id: "decision", label: "Decision", path: "/reports" },
   { id: "monitor", label: "Monitor", path: "/monitoring" },
 ];
 
@@ -23,7 +23,9 @@ export function AnalysisStageNavigation({
       {stages.map((stage) => {
         const href = stage.id === "risks"
           ? `/reports/${encodeURIComponent(analysisId)}`
-          : `${stage.path}?analysis_id=${encodeURIComponent(analysisId)}`;
+          : stage.id === "decision"
+            ? `/reports/${encodeURIComponent(analysisId)}?panel=decisions`
+            : `${stage.path}?analysis_id=${encodeURIComponent(analysisId)}`;
         const active = stage.id === current;
         return (
           <Link
