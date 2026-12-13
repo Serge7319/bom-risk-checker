@@ -517,9 +517,17 @@ def _collect_verified_multi_candidates(
         ):
             return None
         verified.append(entry)
-    if _normalize_part(part_b).casefold() != _normalize_part(
-        verified[0].get("part_b") or verified[0].get("mpn")
-    ).casefold():
+    selected_key = _normalize_part(part_b).casefold()
+    selected_index = next(
+        (
+            index
+            for index, entry in enumerate(verified)
+            if _normalize_part(entry.get("part_b") or entry.get("mpn")).casefold()
+            == selected_key
+        ),
+        None,
+    )
+    if selected_index is None:
         return None
     if _normalize_part(snapshot.get("part_a")).casefold() != _normalize_part(part_a).casefold():
         return None
@@ -528,6 +536,12 @@ def _collect_verified_multi_candidates(
     for entry in verified:
         if not analysis_scopes_match(analysis_id, entry.get("analysis_id")):
             return None
+    # Candidate order is presentation state, while the selected MPN is the
+    # approval state. Reorder only after every pairwise token has been
+    # verified, so the server can safely make the approved candidate primary
+    # without rejecting a valid comparison because columns were reordered.
+    if selected_index:
+        verified = [verified[selected_index], *verified[:selected_index], *verified[selected_index + 1 :]]
     return verified
 
 
