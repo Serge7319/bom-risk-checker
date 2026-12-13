@@ -1956,7 +1956,12 @@ def _recommend(row: Dict[str, Any]) -> Dict[str, Any]:
         "Next Step": next_step,
         "Priority Score": score,
         "Priority Basis": (
-            "Current evidence-backed risk factors"
+            "Recorded obsolete/EOL lifecycle safety floor; provenance needs verification"
+            if risk_value is not None
+            and risk_assessment.get("evidence_count", 0) == 0
+            and "Obsolete or end-of-life lifecycle imposes a High risk floor"
+            in (risk_assessment.get("risk_reasons") or [])
+            else "Current evidence-backed risk factors"
             if risk_value is not None
             else "Not assessed: no qualifying current supplier field evidence"
         ),

@@ -89,10 +89,10 @@ def _check_excel_export_has_summary_details_and_high_risk_views_without_private_
     metrics = {row[0]: row[1] for row in summary.iter_rows(min_row=10, max_row=50, values_only=True)}
     assert metrics["Total components"] == 2
     assert metrics["Exact current supplier identity matches"] == 0
-    assert metrics["Risk assessed"] == 0
-    assert metrics["Risk coverage"] == "0%"
-    assert "Risk was assessed for 0 of 2 parts" in summary["A7"].value
-    assert metrics["High risk"] == 0
+    assert metrics["Risk assessed"] == 1
+    assert metrics["Risk coverage"] == "50%"
+    assert "Risk was assessed for 1 of 2 parts" in summary["A7"].value
+    assert metrics["High risk"] == 1
     assert metrics["Low risk"] == 0
     assert metrics["Stock not reported"] == 2
     assert metrics["Stock coverage incomplete"] == 0
