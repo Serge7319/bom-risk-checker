@@ -326,7 +326,7 @@ export default function HomePage() {
                   {!Number(metrics.saved_analyses || 0) ? <PrimaryLink href="/bom-analyzer">Analyze a BOM</PrimaryLink> : null}
                 </div>
               )}
-              <div className="cv-home-queue-footer"><span>{priorityTotal} active {priorityTotal === 1 ? "signal" : "signals"} across this workspace</span><Link href="/engineering-decisions">Engineering decisions →</Link></div>
+              <div className="cv-home-queue-footer"><span>{priorityTotal} active {priorityTotal === 1 ? "signal" : "signals"} across this workspace</span><Link href={latestAnalysisId ? `${reportHref(latestAnalysisId)}?panel=decisions` : "/reports"}>BOM decision records →</Link></div>
             </section>
 
             <section className="cv-card pad cv-home-dashboard-monitoring" aria-labelledby="home-monitoring-title">

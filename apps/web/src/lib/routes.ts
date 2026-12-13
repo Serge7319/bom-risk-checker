@@ -37,7 +37,6 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: "home", href: "/", label: "Home" },
       { id: "bom", href: "/bom-analyzer", label: "BOM Analyzer" },
-      { id: "decisions", href: "/engineering-decisions", label: "Engineering Decisions" },
       { id: "monitoring", href: "/monitoring", label: "Monitoring" },
       { id: "replacement", href: "/find-replacement", label: "Find a replacement" },
       { id: "reports", href: "/reports", label: "Reports" },
@@ -111,13 +110,6 @@ export const PAGE_META: Record<string, PageMeta> = {
     eyebrow: "Analysis workspace",
     description:
       "Upload a BOM, review evidence quality, and open a traceable engineering report.",
-  },
-  decisions: {
-    icon: "decisions",
-    title: "Engineering Decisions",
-    eyebrow: "Decision queue",
-    description:
-      "Review the highest-impact component decisions and the evidence behind each one.",
   },
   monitoring: {
     icon: "monitoring",

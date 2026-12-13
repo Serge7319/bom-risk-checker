@@ -1103,8 +1103,8 @@ function ComparePartsInner() {
                 {getDecisionCandidates(decisionSuccess).length > 1 ? "Choose a replacement for a new BOM revision" : "Create updated BOM revision"}
               </Link>
             ) : null}
-            <Link href={decisionSuccess.analysis_id ? `/engineering-decisions?analysis_id=${encodeURIComponent(decisionSuccess.analysis_id)}` : "/engineering-decisions"}>
-              Open Engineering Decisions →
+            <Link href={decisionSuccess.analysis_id ? `/reports/${encodeURIComponent(decisionSuccess.analysis_id)}?panel=decisions` : "/reports"}>
+              Open BOM decision records →
             </Link>
           </div>
           {decisionSuccess.decision === "approve_alternate" && decisionSuccess.analysis_id ? (

@@ -208,7 +208,7 @@ export function buildWorkflowGuide(ctx: WorkflowContext): WorkflowGuide {
         : "Waiting for analysis to start.",
     Risks: "Open the saved report and review risk counts.",
     Evidence: "Review evidence labels on component rows.",
-    Decision: "Open Decision queue or Compare parts to record a decision.",
+    Decision: "Open this BOM’s Governance card to review or record an engineering decision.",
     Monitor: ctx.monitoringAvailable
       ? "Open Monitoring for this analysis."
       : "Open Monitoring for derived signals (scheduled alerts unavailable).",
@@ -260,8 +260,8 @@ export function buildWorkflowGuide(ctx: WorkflowContext): WorkflowGuide {
     };
   } else if (hasSummary && evidenceReviewed && !decisionDone) {
     primaryCta = {
-      label: "Open Decision queue",
-      href: "/engineering-decisions",
+      label: "Open BOM decisions",
+      href: `/reports/${encodeURIComponent(reportId)}?panel=decisions`,
     };
   } else if (hasSummary) {
     primaryCta = {

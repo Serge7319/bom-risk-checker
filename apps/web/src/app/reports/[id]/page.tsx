@@ -157,9 +157,11 @@ function ReportPageInner() {
   const searchParams = useSearchParams();
   const session = useRequireSession();
   const requestedApplyDecisionId = (searchParams.get("apply_decision") || "").trim();
+  const openDecisionPanel = searchParams.get("panel") === "decisions";
   const [report, setReport] = useState<Report | null>(null);
   const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
   const [decisions, setDecisions] = useState<DecisionRecord[]>([]);
+  const [decisionHistoryRecords, setDecisionHistoryRecords] = useState<DecisionRecord[]>([]);
   const [revisionDecisionRecords, setRevisionDecisionRecords] = useState<DecisionRecord[]>([]);
   const [carriedDecisionLabels, setCarriedDecisionLabels] = useState<Array<{ label: string; mpn: string }>>([]);
   const [decisionHistoryLoaded, setDecisionHistoryLoaded] = useState(false);
@@ -203,17 +205,72 @@ function ReportPageInner() {
     setReport(null);
     setReportRevisions([]);
     setDecisions([]);
+    setDecisionHistoryRecords([]);
     setError("");
     setDecisionHistoryLoaded(false);
     setDecisionHistoryError("");
+    let currentDecisionHistoryError = "";
+    const currentRecordsPromise = listDecisionRecords(session.access_token, params.id)
+      .then(({ records }) => {
+        const currentRecords = records || [];
+        if (active) setDecisions((current) => {
+          const merged = new Map<string, DecisionRecord>();
+          for (const record of [...current, ...currentRecords]) {
+            const recordId = String(record.id || record.decision_id || "").trim();
+            if (recordId) merged.set(recordId, record);
+          }
+          return Array.from(merged.values());
+        });
+        return currentRecords;
+      })
+      .catch((err) => {
+        currentDecisionHistoryError = err instanceof Error ? err.message : "Decision history could not load.";
+        return [] as DecisionRecord[];
+      });
     fetchReport(params.id, session.access_token)
       .then((data) => {
         if (!active) return;
         setReport(data);
         const resolvedId = String(data.analysis_id || data.id || analysisKey);
-        fetchReportRevisions(resolvedId, session.access_token)
-          .then((revisions) => { if (active) setReportRevisions(revisions); })
-          .catch(() => { if (active) setReportRevisions([{ id: resolvedId, revision: String(data.revision || "A"), created_at: data.created_at, bom_name: data.bom_name || data.filename, total_parts: data.total_parts }]); });
+        void (async () => {
+          let revisions: ReportRevisionSummary[];
+          let revisionsUnavailable = false;
+          try {
+            revisions = await fetchReportRevisions(resolvedId, session.access_token);
+          } catch {
+            revisionsUnavailable = true;
+            revisions = [{ id: resolvedId, revision: String(data.revision || "A"), created_at: data.created_at, bom_name: data.bom_name || data.filename, total_parts: data.total_parts }];
+          }
+          if (!active) return;
+          setReportRevisions(revisions);
+          const revisionIds = Array.from(new Set([resolvedId, ...revisions.map((revision) => revision.id)].filter(Boolean)));
+          const unavailableRevisions: string[] = [];
+          const historyByRevision = await Promise.all(revisionIds.map(async (revisionId) => {
+            if (revisionId === resolvedId) return currentRecordsPromise;
+            try {
+              const payload = await listDecisionRecords(session.access_token, revisionId);
+              return payload.records || [];
+            } catch {
+              unavailableRevisions.push(revisionId);
+              return [] as DecisionRecord[];
+            }
+          }));
+          if (!active) return;
+          const uniqueRecords = new Map<string, DecisionRecord>();
+          for (const record of historyByRevision.flat()) {
+            const recordId = String(record.id || record.decision_id || "").trim();
+            if (recordId) uniqueRecords.set(recordId, record);
+          }
+          setDecisionHistoryRecords((current) => {
+            for (const record of current) {
+              const recordId = String(record.id || record.decision_id || "").trim();
+              if (recordId) uniqueRecords.set(recordId, record);
+            }
+            return Array.from(uniqueRecords.values()).sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""));
+          });
+          setDecisionHistoryError(currentDecisionHistoryError || (unavailableRevisions.length ? `Decision history could not load for ${unavailableRevisions.length} prior revision${unavailableRevisions.length === 1 ? "" : "s"}.` : revisionsUnavailable ? "Prior revision history could not load." : ""));
+          setDecisionHistoryLoaded(true);
+        })();
         const riskCounts = getReportRiskCounts(data);
         if (riskCounts.high > 0) {
           trackMarketingEventOnce(
@@ -240,19 +297,6 @@ function ReportPageInner() {
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : "Failed to load report");
       });
-    listDecisionRecords(session.access_token, params.id)
-      .then(({ records }) => {
-        if (active) {
-          setDecisions(records || []);
-          setDecisionHistoryLoaded(true);
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setDecisionHistoryError(err instanceof Error ? err.message : "Decision history could not load.");
-          setDecisionHistoryLoaded(true);
-        }
-      });
     return () => { active = false; };
   }, [params.id, session]);
 
@@ -266,6 +310,7 @@ function ReportPageInner() {
   function handleDecisionRecorded(record: DecisionRecord) {
     const id = String(record.id || record.decision_id || "");
     setDecisions((current) => [record, ...current.filter((item) => String(item.id || item.decision_id || "") !== id)]);
+    setDecisionHistoryRecords((current) => [record, ...current.filter((item) => String(item.id || item.decision_id || "") !== id)]);
     setDecisionHistoryLoaded(true);
     setDecisionHistoryError("");
     setRevisionDecisionRecords((current) => [record, ...current.filter((item) => String(item.id || item.decision_id || "") !== id)]);
@@ -435,6 +480,10 @@ function ReportPageInner() {
       ]);
       const currentDecisions = currentDecisionPayload.records || [];
       setDecisions(currentDecisions);
+      setDecisionHistoryRecords((current) => [
+        ...current.filter((record) => String(record.analysis_id || "") !== currentId),
+        ...currentDecisions,
+      ]);
       setDecisionHistoryLoaded(true);
       const bomId = String(report.bom_id || "");
       const used = new Set(
@@ -833,8 +882,8 @@ function ReportPageInner() {
             >
               View Full BOM Table
             </button>
-            <SecondaryLink href="/engineering-decisions">
-              Decision queue
+            <SecondaryLink href={`/reports/${encodeURIComponent(String(params.id))}?panel=decisions`}>
+              BOM decisions
             </SecondaryLink>
           </>
         }
@@ -1065,8 +1114,10 @@ function ReportPageInner() {
           <ReportBentoDashboard
             report={report}
             decisions={decisions}
+            decisionHistoryRecords={decisionHistoryRecords}
             decisionHistoryLoaded={decisionHistoryLoaded}
             decisionHistoryError={decisionHistoryError}
+            initialDecisionPanel={openDecisionPanel}
             accessToken={session?.access_token || ""}
             reviewer={session?.email || "Workspace reviewer"}
             fullTableOpen={fullTableOpen}

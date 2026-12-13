@@ -3,9 +3,14 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
+  createDecisionRecordShare,
+  downloadDecisionRecordExport,
   fetchMonitoring,
+  getDecisionCandidates,
+  inviteDecisionApprover,
   recordDecision,
   type DecisionRecord,
+  type DecisionRecordExportTemplate,
   type Report,
   type ReportRevisionSummary,
 } from "@/lib/api";
@@ -15,12 +20,37 @@ import { ComponentQualificationWorkflow } from "@/components/ComponentQualificat
 
 type Part = Record<string, unknown>;
 type DrawerKey = "summary" | "evidence" | "risk" | "lifecycle" | "sourcing" | "compliance" | "decisions" | "monitoring" | "revisions";
+type DecisionPanelActionState = {
+  shareBusy: string;
+  shareLinks: Record<string, string>;
+  shareCopied: string;
+  shareError: string;
+  approverEmails: Record<string, string>;
+  approverBusy: string;
+  approverNotice: string;
+  exportError: string;
+  exportingTemplate: DecisionRecordExportTemplate | "";
+};
+
+const EMPTY_DECISION_PANEL_ACTIONS: DecisionPanelActionState = {
+  shareBusy: "",
+  shareLinks: {},
+  shareCopied: "",
+  shareError: "",
+  approverEmails: {},
+  approverBusy: "",
+  approverNotice: "",
+  exportError: "",
+  exportingTemplate: "",
+};
 
 type Props = {
   report: Report;
   decisions: DecisionRecord[];
+  decisionHistoryRecords: DecisionRecord[];
   decisionHistoryLoaded: boolean;
   decisionHistoryError: string;
+  initialDecisionPanel?: boolean;
   accessToken: string;
   reviewer: string;
   fullTableOpen: boolean;
@@ -195,7 +225,7 @@ function Card({ title, eyebrow, onClick, children, className = "" }: {
 }
 
 export function ReportBentoDashboard(props: Props) {
-  const { report, decisions, decisionHistoryLoaded, decisionHistoryError, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onOpenReport, revisions, onDecisionRecorded } = props;
+  const { report, decisions, decisionHistoryRecords, decisionHistoryLoaded, decisionHistoryError, initialDecisionPanel, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onOpenReport, revisions, onDecisionRecorded } = props;
   const router = useRouter();
   const [drawer, setDrawer] = useState<DrawerKey | null>(null);
   const [activePart, setActivePart] = useState<Part | null>(null);
@@ -212,10 +242,17 @@ export function ReportBentoDashboard(props: Props) {
   const [decisionError, setDecisionError] = useState("");
   const [decisionSuccess, setDecisionSuccess] = useState("");
   const [savedDecision, setSavedDecision] = useState<DecisionRecord | null>(null);
+  const [decisionPanelActions, setDecisionPanelActions] = useState<DecisionPanelActionState>(EMPTY_DECISION_PANEL_ACTIONS);
 
   const parts = useMemo(() => list(report.parts), [report.parts]);
   const riskCounts = useMemo(() => getReportRiskCounts(report), [report]);
   const reportId = String(report.analysis_id || report.id);
+  useEffect(() => {
+    if (!initialDecisionPanel) return;
+    setDrawer("decisions");
+    setActivePart(null);
+    setSearch("");
+  }, [initialDecisionPanel, reportId]);
   const flaggedParts = useMemo(() => parts
     .filter((part) => riskRank(part) >= 2)
     .sort((a, b) => riskRank(b) - riskRank(a) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1)), [parts]);
@@ -493,8 +530,8 @@ export function ReportBentoDashboard(props: Props) {
         </Card>
 
         <Card title="Engineering decisions" eyebrow="GOVERNANCE" onClick={() => openDrawer("decisions")}>
-          <div className="cv-bento-decision-kpis"><span><strong>{decisionHistoryLoaded ? openDecisions : "—"}</strong><small>Open review gates</small></span><span><strong>{decisionHistoryLoaded ? decisions.length : "—"}</strong><small>Recorded decisions</small></span></div>
-          <p className="cv-bento-snippet">{decisions[0]?.rationale ? `“${cleanUserText(decisions[0].rationale).slice(0, 100)}${decisions[0].rationale.length > 100 ? "…" : ""}”` : "No engineering rationale recorded for this report yet."}</p>
+          <div className="cv-bento-decision-kpis"><span><strong>{decisionHistoryLoaded ? openDecisions : "—"}</strong><small>Open review gates</small></span><span><strong>{decisionHistoryLoaded ? decisionHistoryRecords.length : "—"}</strong><small>Recorded for this BOM</small></span></div>
+          <p className="cv-bento-snippet">{decisionHistoryRecords[0]?.rationale ? `“${cleanUserText(decisionHistoryRecords[0].rationale).slice(0, 100)}${decisionHistoryRecords[0].rationale.length > 100 ? "…" : ""}”` : "Decision history, sharing, approvers, and exports for this BOM."}</p>
           {!decisionHistoryLoaded ? <small className="cv-bento-disclaimer">Loading decision history…</small> : decisionHistoryError ? <small className="cv-bento-disclaimer">Decision history could not be loaded.</small> : null}
         </Card>
 
@@ -518,13 +555,13 @@ export function ReportBentoDashboard(props: Props) {
       </section>
 
       {drawer ? (
-        <div className="cv-bento-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) closeAll(); }}>
-          <aside className="cv-bento-drawer" role="dialog" aria-modal="true" aria-label={`${drawerTitle(drawer)} details`}>
+        <div className={`cv-bento-overlay${drawer === "decisions" ? " cv-bento-decision-overlay" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) closeAll(); }}>
+          <aside className={`cv-bento-drawer${drawer === "decisions" ? " cv-bento-decisions-modal" : ""}`} role="dialog" aria-modal="true" aria-label={`${drawerTitle(drawer)} details`}>
             <header className="cv-bento-drawer-head">
               <div><span className="cv-bento-eyebrow">{cleanUserText(report.project_name || report.bom_name || report.filename || "Saved BOM report")}</span><h2>{drawerTitle(drawer)}</h2><p>Rev {cleanUserText(report.revision || "—")} · {totalParts} components · analyzed {displayDate(report.created_at)}</p></div>
               <button type="button" className="cv-bento-close" aria-label="Close details" onClick={closeAll}>×</button>
             </header>
-            <div className="cv-bento-drawer-toolbar"><label><span>Filter components</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, manufacturer, status" /></label><button type="button" className="cv-button secondary" onClick={() => { setDrawer(null); setActivePart(null); }}>Close</button></div>
+            {drawer !== "decisions" ? <div className="cv-bento-drawer-toolbar"><label><span>Filter components</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, manufacturer, status" /></label><button type="button" className="cv-button secondary" onClick={() => { setDrawer(null); setActivePart(null); }}>Close</button></div> : null}
             <div className="cv-bento-drawer-body">
               {drawer === "summary" ? <SummaryDetail report={report} parts={parts} riskCounts={riskCounts} cost={estimatedCost} lifecycleRisk={lifecycleRisk} complianceRisk={complianceRisk} /> : null}
               {drawer === "evidence" ? <EvidenceDetail parts={filteredParts} openPart={openPart} /> : null}
@@ -532,7 +569,7 @@ export function ReportBentoDashboard(props: Props) {
               {drawer === "lifecycle" ? <LifecycleDetail parts={filteredParts} onOpenPart={openPart} /> : null}
               {drawer === "sourcing" ? <SourcingDetail parts={filteredParts} onOpenPart={openPart} /> : null}
               {drawer === "compliance" ? <ComplianceDetail parts={filteredParts} onOpenPart={openPart} /> : null}
-              {drawer === "decisions" ? <DecisionsDetail parts={filteredParts} decisions={decisions} loaded={decisionHistoryLoaded} error={decisionHistoryError} onOpenPart={openPart} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
+              {drawer === "decisions" ? <DecisionsDetail reportId={reportId} bomId={String(report.bom_id || "")} parts={parts} decisions={decisions} records={decisionHistoryRecords} loaded={decisionHistoryLoaded} error={decisionHistoryError} accessToken={accessToken} actionState={decisionPanelActions} setActionState={setDecisionPanelActions} onOpenPart={openPart} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
               {drawer === "monitoring" ? <MonitoringDetail loading={monitoringLoading} error={monitoringError} metrics={monitorMetrics} alerts={alerts} freshness={monitorFreshness} refresh={monitorRefresh} openMonitoring={() => router.push(`/monitoring?analysis_id=${encodeURIComponent(reportId)}`)} /> : null}
               {drawer === "revisions" ? <RevisionDetail report={report} revisions={chronologicalRevisions} latestRevisionId={latestRevision?.id || ""} onOpenReport={(id) => { closeAll(); onOpenReport(id); }} onCompare={() => { closeAll(); onCompareRevisions(); }} onExport={() => { closeAll(); onExport(); }} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
             </div>
@@ -695,10 +732,138 @@ function ComplianceDetail({ parts, onOpenPart }: { parts: Part[]; onOpenPart: (p
   })}</td></tr>)}</tbody></table></div>;
 }
 
-function DecisionsDetail({ parts, decisions, loaded, error, onOpenPart, onOpenRevision }: { parts: Part[]; decisions: DecisionRecord[]; loaded: boolean; error: string; onOpenPart: (part: Part) => void; onOpenRevision: (id?: string) => void }) {
-  if (error) return <div className="cv-bento-empty-panel"><strong>Decision history is unavailable.</strong><p>{cleanUserText(error)}</p></div>;
-  if (!loaded) return <div className="cv-bento-empty-panel" role="status"><strong>Loading decision history…</strong></div>;
-  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>Component</th><th>Decision</th><th>Reviewer</th><th>Recorded</th><th>Rationale</th><th>Next step</th></tr></thead><tbody>{decisions.map((decision) => <tr key={decision.id}><td><button type="button" className="cv-bento-link" onClick={() => { const part = parts.find((row) => partMpn(row).toLowerCase() === decision.part_a.toLowerCase()); if (part) onOpenPart(part); }}>{decision.part_a}</button></td><td>{decisionLabel(decision)}<small>{decision.qualification_status === "not-qualified-by-cadivor" ? "Does not qualify or change the BOM" : decision.qualification_status}</small></td><td>{decision.reviewer}</td><td>{displayDate(decision.created_at)}</td><td>{cleanUserText(decision.rationale)}</td><td>{decision.decision === "approve_alternate" ? <button className="cv-button secondary" type="button" onClick={() => onOpenRevision(decision.id)}>Create revision</button> : "Review against current BOM"}</td></tr>)}</tbody></table>{decisions.length === 0 ? <div className="cv-bento-empty-panel"><strong>No engineering decisions recorded.</strong><p>Open a flagged part to record a rationale, hold, risk acceptance, or alternate review.</p></div> : null}</div>;
+function DecisionsDetail({ reportId, bomId, parts, decisions, records, loaded, error, accessToken, actionState, setActionState, onOpenPart, onOpenRevision }: { reportId: string; bomId: string; parts: Part[]; decisions: DecisionRecord[]; records: DecisionRecord[]; loaded: boolean; error: string; accessToken: string; actionState: DecisionPanelActionState; setActionState: (update: (current: DecisionPanelActionState) => DecisionPanelActionState) => void; onOpenPart: (part: Part) => void; onOpenRevision: (id?: string) => void }) {
+  const { shareBusy, shareLinks, shareCopied, shareError, approverEmails, approverBusy, approverNotice, exportError, exportingTemplate } = actionState;
+  const [search, setSearch] = useState("");
+  const openGates = parts.filter((part) => riskRank(part) >= 2).filter((part) => {
+    const decision = latestDecisionFor(decisions, partMpn(part));
+    return !decision || decision.decision === "hold_for_review" || decision.decision === "defer_for_validation";
+  }).length;
+  const priorityCounts = {
+    high: parts.filter((part) => riskRank(part) >= 4).length,
+    medium: parts.filter((part) => riskRank(part) === 3).length,
+    low: parts.filter((part) => riskRank(part) === 1).length,
+  };
+  const nextPartToReview = [...parts]
+    .filter((part) => riskRank(part) >= 2)
+    .sort((a, b) => riskRank(b) - riskRank(a) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1))
+    .find((part) => {
+      const decision = latestDecisionFor(decisions, partMpn(part));
+      return !decision || decision.decision === "hold_for_review" || decision.decision === "defer_for_validation";
+    });
+  const query = search.trim().toLowerCase();
+  const visibleRecords = [...records].filter((record) => !query || `${record.part_a} ${record.part_b} ${record.reviewer} ${record.rationale} ${record.revision || ""}`.toLowerCase().includes(query));
+
+  async function createShareLink(record: DecisionRecord) {
+    const id = String(record.id || record.decision_id || "");
+    if (!id || !accessToken) return;
+    setActionState((current) => ({ ...current, shareBusy: id, shareCopied: "", shareError: "" }));
+    try {
+      const result = await createDecisionRecordShare(accessToken, id);
+      setActionState((current) => ({ ...current, shareLinks: { ...current.shareLinks, [id]: `${window.location.origin}/decision-share/${encodeURIComponent(result.token)}` } }));
+    } catch (err) {
+      setActionState((current) => ({ ...current, shareError: err instanceof Error ? err.message : "Could not create a read-only link." }));
+    } finally {
+      setActionState((current) => ({ ...current, shareBusy: "" }));
+    }
+  }
+
+  async function copyShareLink(id: string) {
+    const link = shareLinks[id];
+    if (!link) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable.");
+      await navigator.clipboard.writeText(link);
+      setActionState((current) => ({ ...current, shareCopied: id, shareError: "" }));
+    } catch {
+      setActionState((current) => ({ ...current, shareError: "Copy was unavailable. Select the read-only link and copy it manually." }));
+    }
+  }
+
+  async function sendApproverInvite(record: DecisionRecord) {
+    const id = String(record.id || record.decision_id || "");
+    const email = String(approverEmails[id] || "").trim();
+    if (!id || !email || !accessToken || approverBusy) return;
+    setActionState((current) => ({ ...current, approverBusy: id, approverNotice: "", shareError: "" }));
+    try {
+      await inviteDecisionApprover(accessToken, id, email);
+      setActionState((current) => ({ ...current, approverEmails: { ...current.approverEmails, [id]: "" }, approverNotice: `Approval invitation sent to ${email}. It grants access to this decision only and expires in seven days.` }));
+    } catch (err) {
+      setActionState((current) => ({ ...current, shareError: err instanceof Error ? err.message : "Could not send the approval invitation." }));
+    } finally {
+      setActionState((current) => ({ ...current, approverBusy: "" }));
+    }
+  }
+
+  async function exportDecisionDraft(template: DecisionRecordExportTemplate) {
+    if (!accessToken || exportingTemplate) return;
+    setActionState((current) => ({ ...current, exportingTemplate: template, exportError: "" }));
+    try {
+      await downloadDecisionRecordExport(accessToken, template, bomId ? undefined : reportId, bomId || undefined);
+    } catch (err) {
+      setActionState((current) => ({ ...current, exportError: err instanceof Error ? err.message : "Could not export this BOM's decision records." }));
+    } finally {
+      setActionState((current) => ({ ...current, exportingTemplate: "" }));
+    }
+  }
+
+  if (!loaded) return <div className="cv-bento-empty-panel" role="status"><strong>Loading this BOM’s decision history…</strong></div>;
+
+  return <div className="cv-bento-decision-detail">
+    <div className="cv-bento-decision-summary">
+          <div><span>Open review gates · Revision {cleanUserText(records.find((record) => record.analysis_id === reportId)?.revision || "current")}</span><strong>{openGates}</strong></div>
+      <div><span>High priority</span><strong>{priorityCounts.high}</strong></div>
+      <div><span>Medium priority</span><strong>{priorityCounts.medium}</strong></div>
+      <div><span>Low priority</span><strong>{priorityCounts.low}</strong></div>
+      <div><span>Recorded decisions · all BOM revisions</span><strong>{records.length}</strong></div>
+    </div>
+    <div className="cv-bento-decision-tools">
+      <div className="cv-bento-decision-tools-actions">
+        <button type="button" className="cv-button primary" disabled={!nextPartToReview} onClick={() => { if (nextPartToReview) onOpenPart(nextPartToReview); }}>{nextPartToReview ? "Review next flagged part" : "No unresolved flagged parts"}</button>
+        <button type="button" className="cv-button secondary" disabled={!records.length || Boolean(exportingTemplate)} onClick={() => void exportDecisionDraft("medical-device")}>{exportingTemplate === "medical-device" ? "Preparing…" : "Medical device draft CSV"}</button>
+        <button type="button" className="cv-button secondary" disabled={!records.length || Boolean(exportingTemplate)} onClick={() => void exportDecisionDraft("aerospace")}>{exportingTemplate === "aerospace" ? "Preparing…" : "Aerospace draft CSV"}</button>
+      </div>
+      <label className="cv-bento-decision-search"><span>Find a decision</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, reviewer, rationale" /></label>
+    </div>
+    <p className="cv-bento-decision-note">Decisions are grouped across this BOM’s saved revisions. Prior-revision approvals are shown for traceability and do not automatically transfer to the current revision. Draft exports require compliance review before regulated use.</p>
+    {error ? <div className="cv-error" role="status">{cleanUserText(error)}{records.length ? " Showing the decision records that loaded." : ""}</div> : null}
+    {shareError ? <div className="cv-error" role="alert">{cleanUserText(shareError)}</div> : null}
+    {exportError ? <div className="cv-error" role="alert">{cleanUserText(exportError)}</div> : null}
+    {approverNotice ? <div className="cv-evidence-context" role="status">{approverNotice}</div> : null}
+    {visibleRecords.length ? <div className="cv-bento-decision-record-list">{visibleRecords.map((record) => {
+      const id = String(record.id || record.decision_id || "");
+      const candidates = getDecisionCandidates(record);
+      const snapshot = record.comparison_snapshot || {};
+      const currentRevision = String(record.analysis_id || "") === reportId;
+      const sourcePart = parts.find((part) => partMpn(part).toLowerCase() === String(record.part_a || "").toLowerCase());
+      const evidence = record.verification_evidence || record.engineering_verification?.evidence || "";
+      return <article className="cv-bento-decision-record" key={id}>
+        <header>
+          <div><span className="cv-bento-eyebrow">{currentRevision ? "CURRENT REVISION" : "BOM REVISION HISTORY"}</span><h3>{cleanUserText(record.part_a)}{record.manufacturer_a ? ` · ${cleanUserText(record.manufacturer_a)}` : ""}</h3><p>{candidates.length ? `Approved comparison: ${candidates.map((candidate) => candidate.manufacturer ? `${candidate.mpn} · ${candidate.manufacturer}` : candidate.mpn).join(" / ")}` : decisionLabel(record)} · {cleanUserText(record.project_name || "Project")} · {cleanUserText(record.bom_name || "Saved BOM")}</p></div>
+          <span className={`cv-bento-badge ${currentRevision ? "blue" : "gray"}`}>Rev {cleanUserText(record.revision || "—")}{currentRevision ? " · Current" : " · Prior"}</span>
+        </header>
+        <div className="cv-bento-decision-record-meta"><span>{decisionLabel(record)}</span><span>{cleanUserText(record.reviewer || "Reviewer not recorded")}</span><span>{displayDate(record.created_at)}</span><span>{cleanUserText(record.qualification_status || "Status not recorded")}</span></div>
+        <p className="cv-bento-decision-rationale">{cleanUserText(record.rationale || "No rationale recorded.")}</p>
+        {record.validation_checks?.length ? <p className="cv-bento-decision-evidence"><strong>Checks:</strong> {record.validation_checks.map((item) => item.replaceAll("_", " ")).join(" · ")}</p> : null}
+        {evidence ? <p className="cv-bento-decision-evidence"><strong>Verification evidence:</strong> {/^https:\/\//i.test(evidence) ? <a href={evidence} target="_blank" rel="noreferrer">Open evidence link ↗</a> : cleanUserText(evidence)}</p> : null}
+        {record.follow_up_action ? <p className="cv-bento-decision-evidence"><strong>Follow-up:</strong> {cleanUserText(record.follow_up_action)}{record.follow_up_owner ? ` · ${cleanUserText(record.follow_up_owner)}` : ""}{record.follow_up_due_date ? ` · due ${record.follow_up_due_date}` : ""}</p> : null}
+        <p className="cv-bento-decision-evidence"><strong>Comparison snapshot:</strong> {cleanUserText(snapshot.engineering_synthesis || snapshot.finding || record.qualification_note || "No comparison summary was saved.")}</p>
+        {record.decision === "approve_alternate" && currentRevision ? <button type="button" className="cv-button primary" onClick={() => onOpenRevision(id)}>Create revision from this approval</button> : record.decision === "approve_alternate" ? <p className="cv-bento-decision-evidence">This approval belongs to a prior revision; record a new decision before applying an alternate to the current BOM.</p> : null}
+        <div className="cv-bento-decision-record-actions">
+        <div className="cv-bento-decision-share-actions">
+            <button className="cv-button secondary" type="button" disabled={shareBusy === id} onClick={() => void createShareLink(record)}>{shareBusy === id ? "Creating link…" : shareLinks[id] ? "Create new link" : "Share read-only"}</button>
+            {sourcePart ? <button className="cv-button secondary" type="button" onClick={() => onOpenPart(sourcePart)}>Open component review</button> : null}
+          </div>
+          {shareLinks[id] ? <div className="cv-decision-share-link"><label htmlFor={`decision-share-${id}`}>Read-only link · expires in 7 days</label><div><input id={`decision-share-${id}`} readOnly value={shareLinks[id]} onFocus={(event) => event.currentTarget.select()} /><button className="cv-button small" type="button" onClick={() => void copyShareLink(id)}>{shareCopied === id ? "Copied" : "Copy"}</button></div></div> : null}
+          <form className="cv-decision-approver-invite" onSubmit={(event) => { event.preventDefault(); void sendApproverInvite(record); }}>
+            <label htmlFor={`approver-email-${id}`}>Invite an approver</label>
+            <div><input id={`approver-email-${id}`} type="email" placeholder="approver@company.com" value={approverEmails[id] || ""} onChange={(event) => setActionState((current) => ({ ...current, approverEmails: { ...current.approverEmails, [id]: event.target.value } }))} /><button className="cv-button small" type="submit" disabled={!approverEmails[id]?.trim() || approverBusy === id}>{approverBusy === id ? "Sending…" : "Send request"}</button></div>
+            <small>The recipient can approve or reject this decision without joining your workspace.</small>
+          </form>
+        </div>
+      </article>;
+    })}</div> : <div className="cv-bento-empty-panel"><strong>{records.length ? "No matching decisions." : "No engineering decisions recorded for this BOM yet."}</strong><p>{records.length ? "Adjust the search or clear it to view all saved decision records." : "Open a flagged part to compare candidates, capture engineering verification, and record a decision. You can share or invite an approver after the decision is saved."}</p></div>}
+  </div>;
 }
 
 function MonitoringDetail({ loading, error, metrics, alerts, freshness, refresh, openMonitoring }: { loading: boolean; error: string; metrics: Part; alerts: Part[]; freshness: Part; refresh: Part; openMonitoring: () => void }) {

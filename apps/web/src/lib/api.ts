@@ -1057,8 +1057,13 @@ export async function downloadDecisionRecordExport(
   token: string,
   template: DecisionRecordExportTemplate,
   analysisId?: string,
+  bomId?: string,
 ): Promise<void> {
-  const query = analysisId ? `?analysis_id=${encodeURIComponent(analysisId)}` : "";
+  const params = new URLSearchParams();
+  if (analysisId) params.set("analysis_id", analysisId);
+  else if (bomId) params.set("bom_id", bomId);
+  const queryString = params.toString();
+  const query = queryString ? `?${queryString}` : "";
   await downloadAuthenticatedCsv(
     `/decision-records/export/${template}${query}`,
     token,

@@ -182,9 +182,9 @@ export default function PortfolioPage() {
               <KpiCard icon="risk" tone={blockers > 0 ? "red" : "green"} label="Open blocker alerts" value={blockers} status={{ label: blockers > 0 ? "Review alerts" : "No open blockers", tone: blockers > 0 ? "red" : "green" }} detail="High-severity, unacknowledged alerts" />
               <span className="cv-portfolio-kpi-action">View details <span aria-hidden="true">→</span></span>
             </Link>
-            <Link className="cv-portfolio-kpi-link" href="/engineering-decisions" aria-label="View decisions awaiting approval">
+            <Link className="cv-portfolio-kpi-link" href="/reports" aria-label="Choose a BOM to review its engineering decisions">
               <KpiCard icon="clock" tone={awaiting > 0 ? "amber" : "blue"} label="Decisions awaiting approval" value={awaiting} status={{ label: awaiting > 0 ? "Approval needed" : "No pending requests", tone: awaiting > 0 ? "amber" : "green" }} detail="Active approver requests" />
-              <span className="cv-portfolio-kpi-action">View details <span aria-hidden="true">→</span></span>
+              <span className="cv-portfolio-kpi-action">Choose a BOM <span aria-hidden="true">→</span></span>
             </Link>
             <Link className="cv-portfolio-kpi-link" href="/monitoring" aria-label="View monitored BOMs">
               <KpiCard icon="bell" tone={monitored > 0 ? "green" : "blue"} label="Monitored BOMs" value={monitored} status={{ label: monitored > 0 ? "Monitoring on" : "Not enabled", tone: monitored > 0 ? "green" : "gray" }} detail="BOMs opted in to supplier checks" />
