@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  ApiError,
   compareBomParts,
   recordDecision,
   type DecisionRecord,
@@ -70,6 +71,17 @@ function safeLink(value: unknown): string {
 }
 function pairPart(pair: ComparisonItem, side: "a" | "b"): Part {
   return obj(obj(pair.comparison.part_cards)[side]);
+}
+function hasSignedComparisonScope(
+  comparison: Record<string, unknown>,
+  analysisId: string,
+  partA: string,
+  partB: string,
+): boolean {
+  return Boolean(String(comparison.snapshot_token || "").trim())
+    && text(comparison.analysis_id, "") === analysisId
+    && text(comparison.part_a, "").toLowerCase() === partA.toLowerCase()
+    && text(comparison.part_b, "").toLowerCase() === partB.toLowerCase();
 }
 function supplierSide(pair: ComparisonItem, side: "part_a" | "part_b"): Part {
   return obj(obj(pair.comparison.supplier_evidence)[side]);
@@ -238,7 +250,7 @@ export function ComponentQualificationWorkflow({
     setAnalysisProgress(null);
     setRevisionJobId("");
     setError("");
-  }, [originalMpn]);
+  }, [analysisId, originalMpn]);
 
   const candidateByMpn = useMemo(() => {
     const map = new Map<string, Candidate>();
@@ -314,6 +326,18 @@ export function ComponentQualificationWorkflow({
         const row = obj(raw);
         return { candidate: obj(row.candidate) as Candidate, comparison: obj(row.comparison) };
       });
+      const expectedScope = String(analysisId || "").trim();
+      const invalidScope = returned.find(({ candidate, comparison }) =>
+        !hasSignedComparisonScope(comparison, expectedScope, originalMpn, candidate.mpn),
+      );
+      if (invalidScope) {
+        setError(
+          `Cadivor could not verify the signed comparison for ${invalidScope.candidate.mpn} against this BOM revision. The result is not ready for engineering sign-off; compare again or contact support if it repeats.`,
+        );
+        setExcluded([]);
+        setComparisons([]);
+        return;
+      }
       const dropped = arr(result.excluded_candidates).map((raw) => ({
         mpn: text(obj(raw).mpn, ""),
         reason: text(obj(raw).reason, "Filtered by component category or form factor."),
@@ -386,6 +410,18 @@ export function ComponentQualificationWorkflow({
     let decisionRecord = savedDecision;
     try {
       if (!decisionRecord) {
+        const invalidScope = comparisons.find(({ candidate, comparison }) =>
+          !hasSignedComparisonScope(comparison, analysisId.trim(), originalMpn, candidate.mpn),
+        );
+        if (invalidScope) {
+          setSelectedForApproval("");
+          setChecks([]);
+          setEvidence("");
+          setRationale("");
+          throw new Error(
+            `The signed comparison for ${invalidScope.candidate.mpn} no longer matches this BOM revision. Compare the candidates again before signing off.`,
+          );
+        }
         const chosen = selectedPair.comparison;
         const orderedPairs = [chosen, ...comparisons.filter((pair) => pair.candidate.mpn.toLowerCase() !== selectedForApproval.toLowerCase()).map((pair) => pair.comparison)];
         const comparisonSnapshot = orderedPairs.length === 1
@@ -426,6 +462,64 @@ export function ComponentQualificationWorkflow({
         onProgress: setAnalysisProgress,
       });
     } catch (err) {
+      if (
+        !decisionRecord
+        && err instanceof ApiError
+        && err.status === 409
+        && err.payload.code === "comparison_refresh_required"
+        && comparisons.length > 1
+        && accessToken
+      ) {
+        try {
+          const refreshed = await compareBomParts(accessToken, {
+            analysis_id: analysisId,
+            part_a: originalMpn,
+            manufacturer_a: originalManufacturer,
+            candidates: comparisons.map(({ candidate }) => ({
+              mpn: candidate.mpn,
+              manufacturer: candidate.manufacturer,
+              description: candidate.description,
+              category: candidate.category,
+            })),
+          });
+          const freshComparisons = arr(refreshed.candidates).map((raw) => {
+            const row = obj(raw);
+            return { candidate: obj(row.candidate) as Candidate, comparison: obj(row.comparison) };
+          });
+          const allFreshAndScoped = freshComparisons.length === comparisons.length
+            && freshComparisons.every(({ candidate, comparison }) =>
+              hasSignedComparisonScope(comparison, analysisId.trim(), originalMpn, candidate.mpn),
+            );
+          if (!allFreshAndScoped) {
+            setComparisons([]);
+            setSelectedForApproval("");
+            setChecks([]);
+            setEvidence("");
+            setRationale("");
+            setError(
+              "The comparison could not be signed for this BOM revision, so no decision was saved. Please retry the comparison; if this repeats, contact support.",
+            );
+            return;
+          }
+          setComparisons(freshComparisons);
+          setSelectedForApproval("");
+          setChecks([]);
+          setEvidence("");
+          setRationale("");
+          setSynthesisNotice(
+            "The first comparison snapshot did not match this BOM revision. Cadivor refreshed every candidate; review the refreshed matrix, then select and sign off again. No decision was saved.",
+          );
+          setError("");
+          return;
+        } catch (refreshError) {
+          setError(
+            refreshError instanceof Error
+              ? `The decision was not saved. Cadivor could not refresh every candidate comparison: ${refreshError.message}`
+              : "The decision was not saved. Cadivor could not refresh every candidate comparison.",
+          );
+          return;
+        }
+      }
       const detail = err instanceof Error ? err.message : "The BOM revision could not be created.";
       setError(decisionRecord
         ? `The EDR is saved, but the updated BOM was not created: ${detail}`

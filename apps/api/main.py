@@ -2034,12 +2034,53 @@ async def bom_parts_compare_post(request: Request) -> JSONResponse:
             continue
         comparison = item.get("comparison")
         if isinstance(comparison, dict) and comparison.get("ok"):
+            candidate = item.get("candidate") if isinstance(item.get("candidate"), dict) else {}
+            candidate_mpn = str(candidate.get("mpn") or "").strip()
+            if (
+                not candidate_mpn
+                or str(comparison.get("part_a") or "").strip().casefold() != part_a.casefold()
+                or str(comparison.get("part_b") or "").strip().casefold() != candidate_mpn.casefold()
+            ):
+                return _json(
+                    {
+                        "code": "comparison_scope_mismatch",
+                        "detail": (
+                            "A candidate comparison returned a different part identity. "
+                            "No comparison was saved; run the comparison again."
+                        ),
+                    },
+                    409,
+                )
             item = dict(item)
-            item["comparison"] = attach_snapshot_token(
-                comparison,
+            # This endpoint already validated the selected BOM report and every
+            # candidate identity. Bind the signed evidence to that authoritative
+            # request scope instead of relying on a downstream helper's report
+            # alias when constructing the token.
+            scoped_comparison = dict(comparison)
+            scoped_comparison.update(
+                {
+                    "analysis_id": analysis_id,
+                    "part_a": part_a,
+                    "part_b": candidate_mpn,
+                }
+            )
+            signed_comparison = attach_snapshot_token(
+                scoped_comparison,
                 workspace_id=str(ctx.get("workspace_id") or ""),
                 user_id=str(ctx.get("user_id") or "") or None,
             )
+            if not str(signed_comparison.get("snapshot_token") or "").strip():
+                return _json(
+                    {
+                        "code": "comparison_signing_unavailable",
+                        "detail": (
+                            "Cadivor could not sign this comparison for engineering review. "
+                            "No decision can be recorded until the comparison service is available."
+                        ),
+                    },
+                    503,
+                )
+            item["comparison"] = signed_comparison
         signed_candidates.append(item)
     result["candidates"] = signed_candidates
     result["excluded_candidates"] = [*excluded, *(result.get("excluded_candidates") or [])]
