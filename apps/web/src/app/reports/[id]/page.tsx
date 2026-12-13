@@ -157,6 +157,12 @@ function ReportPageInner() {
   const searchParams = useSearchParams();
   const session = useRequireSession();
   const requestedApplyDecisionId = (searchParams.get("apply_decision") || "").trim();
+  const requestedApplyDecisionIds = [
+    ...new Set([
+      ...((searchParams.get("apply_decisions") || "").split(",").map((value) => value.trim()).filter(Boolean)),
+      ...(requestedApplyDecisionId ? [requestedApplyDecisionId] : []),
+    ]),
+  ];
   const openDecisionPanel = searchParams.get("panel") === "decisions";
   const [report, setReport] = useState<Report | null>(null);
   const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
@@ -465,7 +471,7 @@ function ReportPageInner() {
     }
   }
 
-  const openBomEditor = useCallback(async (applyDecisionId?: string) => {
+  const openBomEditor = useCallback(async (applyDecisionIds?: string | string[]) => {
     if (!session || !report) return;
     setRevisionError("");
     setRevisionNotice("");
@@ -496,9 +502,13 @@ function ReportPageInner() {
         (project) => String(project.id || "") === String(report.project_id || ""),
       )?.name;
       let initialRows = editableRows(report.parts || []);
-      const selectedDecision = applyDecisionId
-        ? currentDecisions.find((decision) => decision.id === applyDecisionId)
-        : undefined;
+      const requestedIds = (Array.isArray(applyDecisionIds) ? applyDecisionIds : applyDecisionIds ? [applyDecisionIds] : [])
+        .map((value) => String(value || "").trim())
+        .filter(Boolean);
+      const selectedDecisions = requestedIds.map((id) => currentDecisions.find((decision) => String(decision.id || decision.decision_id || "") === id));
+      if (requestedIds.length && selectedDecisions.some((decision) => !decision)) {
+        throw new Error("One or more approved alternate decisions are not available for this BOM report.");
+      }
       let initialUsedDecisionIds: string[] = [];
       const initialCandidateSelection: Record<string, string> = {};
       const initialAppliedCandidates: Record<string, string> = {};
@@ -560,7 +570,7 @@ function ReportPageInner() {
         automaticCarryLabels.push({ label: `${sourceMpn} → ${presentCandidates[0].mpn}`, mpn: presentCandidates[0].mpn });
       }
 
-      if (applyDecisionId) {
+      for (const selectedDecision of selectedDecisions) {
         if (!selectedDecision || selectedDecision.decision !== "approve_alternate") {
           throw new Error("This approved replacement is not available in the selected BOM report.");
         }
@@ -614,12 +624,12 @@ function ReportPageInner() {
   useEffect(() => {
     const reportMatchesRoute = report
       && String(report.analysis_id || report.id || "") === String(params.id || "");
-    if (!requestedApplyDecisionId || !session || !reportMatchesRoute || !decisionHistoryLoaded) return;
-    const requestKey = `${String(params.id || "")}:${requestedApplyDecisionId}`;
+    if (!requestedApplyDecisionIds.length || !session || !reportMatchesRoute || !decisionHistoryLoaded) return;
+    const requestKey = `${String(params.id || "")}:${requestedApplyDecisionIds.join(",")}`;
     if (openedDecisionRequest.current === requestKey) return;
     openedDecisionRequest.current = requestKey;
-    void openBomEditor(requestedApplyDecisionId);
-  }, [decisionHistoryLoaded, openBomEditor, params.id, report, requestedApplyDecisionId, session]);
+    void openBomEditor(requestedApplyDecisionIds);
+  }, [decisionHistoryLoaded, openBomEditor, params.id, report, requestedApplyDecisionIds.join(","), session]);
 
   function applyDecisionCandidate(decision: DecisionRecord, candidateMpnValue?: string) {
     const currentMpn = decision.part_a.trim().toLowerCase();

@@ -8,6 +8,7 @@ import { EvidenceNotice, LoadingCard } from "@/components/GapBanner";
 import { PageHeader, PrimaryLink } from "@/components/PageHeader";
 import {
   createCostOptimizationDecision,
+  downloadCostOptimizationPlan,
   fetchCostOptimization,
   listCostOptimizationDecisions,
   listReports,
@@ -65,50 +66,14 @@ function formatDate(value: unknown) {
   return Number.isNaN(date.getTime()) ? "Date unavailable" : date.toLocaleDateString();
 }
 
-function csvCell(value: unknown) {
-  const raw = value === null || value === undefined ? "" : String(value);
-  const text = typeof value === "string" && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  return `"${text.replaceAll('"', '""')}"`;
+function costDecisionKey(opportunityId: string, adjustment: unknown) {
+  const amount = Number(adjustment || 0);
+  return `${opportunityId}:${Number.isFinite(amount) ? amount.toFixed(8) : "0"}`;
 }
 
-function downloadCostPlan(optimization: CostRow, context: CostRow, buildQuantity: number) {
-  const rows = (optimization.rows || []) as CostRow[];
-  const opportunities = (optimization.opportunities || []) as CostRow[];
-  const output: unknown[][] = [
-    ["Cadivor Cost Plan"],
-    ["Analysis", context.bom_name || context.filename || context.project_name || ""],
-    ["Build quantity", buildQuantity],
-    ["Price coverage", `${optimization.priced_component_count ?? 0} of ${optimization.component_count ?? 0} component lines`],
-    ["Pricing note", "Saved supplier prices are indicative snapshots, not live quotes or guarantees."],
-    [],
-    ["BOM line items"],
-    ["Part number", "Manufacturer", "Quantity per build", "Order quantity", "Unit price", "Currency", "Supplier", "Price evidence", "Source price date", "Recorded at", "Extended cost per build", "Extended cost at build quantity"],
-    ...rows.map((row) => [
-      row["Part Number"], row.Manufacturer, row["Quantity per Build"], row["Order Quantity"],
-      row["Unit Price"], row.Currency, row["Price Source"], row["Price Evidence"], row["Price Date"], row["Price Recorded At"],
-      row["Extended Cost per Build"], row["Extended Cost at Build Quantity"],
-    ]),
-    [],
-    ["Savings opportunities"],
-    ["Part number", "Type", "Current supplier", "Suggested supplier", "Order quantity", "Extra quantity", "Current unit price", "Target unit price", "Estimated net savings", "Currency", "Current price evidence", "Suggested price evidence", "Current price recorded", "Suggested price recorded"],
-    ...opportunities.map((row) => [
-      row["Part Number"], row.Category, row["Current Supplier"], row.Supplier,
-      row["Required Order Quantity"], row["Extra Quantity"], row["Current Unit Price"],
-      row["Estimated Target Price"], row["Estimated Run Savings"], row.Currency,
-      row["Current Price Evidence"], row["Target Price Evidence"],
-      row["Current Price Retrieved At"], row["Target Price Retrieved At"],
-    ]),
-  ];
-  const csv = output.map((row) => row.map(csvCell).join(",")).join("\r\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = "cadivor-cost-plan.csv";
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+function adjustmentAmount(value: unknown) {
+  const amount = Number(value || 0);
+  return Number.isFinite(amount) ? Math.max(0, amount) : 0;
 }
 
 function CostOptimizationInner() {
@@ -133,6 +98,15 @@ function CostOptimizationInner() {
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [decisionError, setDecisionError] = useState("");
   const [decisionMessage, setDecisionMessage] = useState("");
+  const [optimizeFor, setOptimizeFor] = useState("balanced");
+  const [selectedOpportunityIds, setSelectedOpportunityIds] = useState<string[]>([]);
+  const [adjustmentByOpportunity, setAdjustmentByOpportunity] = useState<Record<string, string>>({});
+  const [planModalOpen, setPlanModalOpen] = useState(false);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planError, setPlanError] = useState("");
+  const [planMessage, setPlanMessage] = useState("");
+  const [exportBusy, setExportBusy] = useState<"xlsx" | "pdf" | null>(null);
+  const [exportError, setExportError] = useState("");
 
   async function load(buildQuantity: number, analysisId: string, unitTarget = targetCost) {
     if (!session || !analysisId) {
@@ -259,18 +233,19 @@ function CostOptimizationInner() {
         build_quantity: Number(opt.build_quantity || qty),
         ...(Number.isFinite(parsedTarget) && parsedTarget > 0 ? { target_unit_cost: parsedTarget } : {}),
         part_number: String(decisionOpportunity["Part Number"] || ""),
+        recommended_part_number: String(decisionOpportunity["Recommended Part Number"] || decisionOpportunity["Part Number"] || ""),
+        opportunity_id: String(decisionOpportunity["Opportunity ID"] || ""),
         manufacturer: String(decisionOpportunity.Manufacturer || ""),
         category: String(decisionOpportunity.Category || ""),
         supplier: String(decisionOpportunity.Supplier || ""),
         recommended_purchase_quantity: Number(decisionOpportunity["Recommended Purchase Quantity"] || decisionOpportunity["Required Order Quantity"] || 0),
         target_unit_price: Number(decisionOpportunity["Estimated Target Price"] || 0),
+        adjustment_costs: adjustmentAmount(adjustmentByOpportunity[String(decisionOpportunity["Opportunity ID"] || "")]),
         reviewer: decisionReviewer.trim(),
         rationale: decisionRationale.trim(),
       });
       setDecisions((current) => [result.decision, ...current.filter((item) => item.id !== result.decision.id)]);
       setDecisionMessage("Decision saved to this BOM report as pending review.");
-      setDecisionOpportunity(null);
-      setDecisionRationale("");
     } catch (err) {
       setDecisionError(err instanceof Error ? err.message : "Decision could not be saved.");
     } finally {
@@ -291,12 +266,6 @@ function CostOptimizationInner() {
   const currencies = (opt.currencies || []) as string[];
   const currency = String(opt.currency || "");
   const partial = pricedCount < componentCount;
-  const subtotalPerBoard = opt.current_cost_per_build;
-  const partialRunSubtotals = (opt.priced_subtotals_at_build_quantity || {}) as Record<string, unknown>;
-  const runSubtotal = partial
-    ? currency ? partialRunSubtotals[currency] : null
-    : opt.production_run_cost;
-  const targetGap = opt.target_cost_gap;
   const enteredTarget = Number(targetCost);
   const normalizedEnteredTarget =
     Number.isFinite(enteredTarget) && enteredTarget > 0 ? enteredTarget : null;
@@ -312,6 +281,153 @@ function CostOptimizationInner() {
     if (mpn) query.set("part_number", String(mpn));
     return `/procurement?${query.toString()}`;
   };
+  const selectedRows = opportunities.filter((row) => selectedOpportunityIds.includes(String(row["Opportunity ID"] || "")));
+  const filteredOpportunities = [...opportunities]
+    .filter((row) => optimizeFor !== "drop-in" || (
+      String(row["Recommended Part Number"] || row["Part Number"] || "").trim().toLowerCase()
+        === String(row["Part Number"] || "").trim().toLowerCase()
+      || (row["Lever"] === "Approved EDR alternate" && row["Guardrail Level"] === "Clear")
+    ))
+    .sort((a, b) => {
+      const netSavings = (row: CostRow) => {
+        const id = String(row["Opportunity ID"] || "");
+        return Number(row["Estimated Run Savings"] || 0)
+          - adjustmentAmount(adjustmentByOpportunity[id]);
+      };
+      const netDelta = netSavings(b) - netSavings(a);
+      if (Math.abs(netDelta) > 0.000001) return netDelta;
+      if (optimizeFor === "balanced") {
+        const priority = (value: unknown) => value === "Clear" ? 0 : value === "Needs verification" ? 1 : 2;
+        const riskDelta = priority(a["Guardrail Level"]) - priority(b["Guardrail Level"]);
+        if (riskDelta) return riskDelta;
+      }
+      return String(a["Part Number"] || "").localeCompare(String(b["Part Number"] || ""));
+    });
+  const selectedCurrencies = [...new Set(selectedRows.map((row) => String(row.Currency || "").toUpperCase()).filter(Boolean))];
+  const selectedNetByCurrency = selectedRows.reduce<Record<string, number>>((totals, row) => {
+    const code = String(row.Currency || "").toUpperCase();
+    if (!code) return totals;
+    const adjustment = adjustmentAmount(adjustmentByOpportunity[String(row["Opportunity ID"] || "")]);
+    totals[code] = (totals[code] || 0) + Number(row["Estimated Run Savings"] || 0) - adjustment;
+    return totals;
+  }, {});
+  const selectedAdjustmentTotal = selectedRows.reduce((sum, row) => (
+    sum + adjustmentAmount(adjustmentByOpportunity[String(row["Opportunity ID"] || "")])
+  ), 0);
+  const selectedNetSavings = selectedCurrencies.length === 1 ? selectedNetByCurrency[selectedCurrencies[0]] || 0 : null;
+  const selectedLeadDeltas = selectedRows
+    .map((row) => Number(row["Lead Time Delta Weeks"]))
+    .filter(Number.isFinite);
+  const averageLeadDelta = selectedLeadDeltas.length
+    ? selectedLeadDeltas.reduce((sum, value) => sum + value, 0) / selectedLeadDeltas.length
+    : null;
+  const clearGuardrails = selectedRows.filter((row) => row["Guardrail Level"] === "Clear").length;
+  const verifiedCompliance = selectedRows.filter((row) => row["Compliance Guardrail"] === "RoHS / REACH verified").length;
+  const baselineRunCost = opt.production_run_cost === null || opt.production_run_cost === undefined
+    ? null
+    : Number(opt.production_run_cost);
+  const projectedRunCost = baselineRunCost !== null && selectedNetSavings !== null
+    ? baselineRunCost - selectedNetSavings
+    : null;
+  const projectedUnitCost = projectedRunCost !== null && Number(opt.build_quantity || qty) > 0
+    ? projectedRunCost / Number(opt.build_quantity || qty)
+    : null;
+  const approvedAlternateRows = selectedRows.filter((row) => String(row["EDR Decision ID"] || "").trim());
+
+  function toggleOpportunity(row: CostRow, checked: boolean) {
+    const id = String(row["Opportunity ID"] || "");
+    const originalMpn = String(row["Part Number"] || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+    if (!id) return;
+    setSelectedOpportunityIds((current) => {
+      if (!checked) return current.filter((value) => value !== id);
+      const withoutConflict = current.filter((value) => {
+        const selected = opportunities.find((item) => String(item["Opportunity ID"] || "") === value);
+        return !selected || String(selected["Part Number"] || "").replace(/[^a-z0-9]/gi, "").toLowerCase() !== originalMpn;
+      });
+      return [...withoutConflict, id];
+    });
+  }
+
+  async function exportSelectedPlan(format: "xlsx" | "pdf") {
+    if (!session || !activeAnalysisId || !calculationMatchesInputs || !selectedRows.length) return;
+    setExportBusy(format);
+    setExportError("");
+    try {
+      await downloadCostOptimizationPlan(session.access_token, format, {
+        analysis_id: activeAnalysisId,
+        build_quantity: qty,
+        ...(normalizedEnteredTarget ? { target_unit_cost: normalizedEnteredTarget } : {}),
+        selected_opportunities: selectedRows.map((row) => ({
+          id: String(row["Opportunity ID"] || ""),
+          adjustment: adjustmentAmount(adjustmentByOpportunity[String(row["Opportunity ID"] || "")]),
+        })),
+      });
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Cost plan export could not be generated.");
+    } finally {
+      setExportBusy(null);
+    }
+  }
+
+  async function submitSelectedPlan(): Promise<boolean> {
+    if (!session || !activeAnalysisId || !calculationMatchesInputs || !selectedRows.length || !decisionReviewer.trim()) return false;
+    setPlanBusy(true);
+    setPlanError("");
+    setPlanMessage("");
+    let savedCount = 0;
+    let alreadySavedCount = 0;
+    const existingPlanKeys = new Set(
+      decisions
+        .filter((decision) => String(decision.opportunity_id || ""))
+        .map((decision) => costDecisionKey(String(decision.opportunity_id || ""), decision.adjustment_costs)),
+    );
+    try {
+      for (const row of selectedRows) {
+        const id = String(row["Opportunity ID"] || "");
+        const fee = adjustmentAmount(adjustmentByOpportunity[id]);
+        const key = costDecisionKey(id, fee);
+        if (existingPlanKeys.has(key)) {
+          alreadySavedCount += 1;
+          continue;
+        }
+        const net = Number(row["Estimated Run Savings"] || 0) - fee;
+        const result = await createCostOptimizationDecision(session.access_token, {
+          analysis_id: activeAnalysisId,
+          build_quantity: Number(opt.build_quantity || qty),
+          ...(normalizedEnteredTarget ? { target_unit_cost: normalizedEnteredTarget } : {}),
+          part_number: String(row["Part Number"] || ""),
+          recommended_part_number: String(row["Recommended Part Number"] || row["Part Number"] || ""),
+          opportunity_id: id,
+          manufacturer: String(row.Manufacturer || ""),
+          category: String(row.Category || ""),
+          supplier: String(row.Supplier || ""),
+          recommended_purchase_quantity: Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0),
+          target_unit_price: Number(row["Estimated Target Price"] || 0),
+          adjustment_costs: fee,
+          reviewer: decisionReviewer.trim(),
+          rationale: `${String(row.Reason || "Selected for sourcing review.")} Estimated adjustment costs: ${formatMoney(fee, row.Currency)}. Estimated net savings after adjustment: ${formatMoney(net, row.Currency)}. Confirm current quote, availability, freight, tax, MOQ, and qualification cost before release.`,
+        });
+        setDecisions((current) => [result.decision, ...current.filter((item) => item.id !== result.decision.id)]);
+        existingPlanKeys.add(key);
+        savedCount += 1;
+      }
+      setPlanMessage(`${savedCount} selected cost decision${savedCount === 1 ? "" : "s"} recorded as pending review.${alreadySavedCount ? ` ${alreadySavedCount} already recorded option${alreadySavedCount === 1 ? "" : "s"} were skipped.` : ""}`);
+      return true;
+    } catch (err) {
+      setPlanError(`${savedCount} of ${selectedRows.length} decision${selectedRows.length === 1 ? "" : "s"} saved. ${err instanceof Error ? err.message : "The remaining decisions could not be saved."}`);
+      return false;
+    } finally {
+      setPlanBusy(false);
+    }
+  }
+
+  async function openRevisionWithApprovedAlternates() {
+    const ids = [...new Set(approvedAlternateRows.map((row) => String(row["EDR Decision ID"] || "").trim()).filter(Boolean))];
+    if (!ids.length || !activeAnalysisId) return;
+    const saved = await submitSelectedPlan();
+    if (!saved) return;
+    router.push(`/reports/${encodeURIComponent(activeAnalysisId)}?apply_decisions=${encodeURIComponent(ids.join(","))}`);
+  }
 
   return (
     <Shell session={session}>
@@ -353,17 +469,17 @@ function CostOptimizationInner() {
             <ol style={{ margin: "8px 0 12px", paddingLeft: 22 }}>
               <li>Import a CSV or .xlsx price sheet for the BOM, or record a supplier quote in Procurement Advisor. You can also rerun analysis to check supplier sources when live integrations are available.</li>
               <li>Return here, enter your build quantity and optional target cost per unit, then select <strong>Recalculate</strong>.</li>
-              <li>Review price coverage, the BOM subtotal, savings opportunities, and any parts still missing prices. Partial coverage produces a partial subtotal.</li>
+              <li>Review exact-MPN distributor options, invoice-aware price breaks, previously approved alternates with exact-MPN supplier evidence, and visible-BOM pooling scenarios. Partial pricing coverage produces a partial subtotal.</li>
             </ol>
             <p className="cv-small-note" style={{ margin: "0 0 10px" }}>
-              The illustrative example below is fixed sample data; it does not change with your inputs and is not evidence for this BOM. Supplier snapshots and user-entered prices are point-in-time records, not live quotes or guarantees.
+              Supplier snapshots and user-entered prices are point-in-time records, not live quotes or guarantees. Recorded MOQ and pack quantities, plus saved price breaks, are included in the invoice estimate. Row adjustments let you account for additional freight, tax, reel-break, or qualification costs. Portfolio pooling uses the entered build quantity as an assumption for each visible BOM; it does not create a combined purchase order.
             </p>
             <PrimaryLink href={procurementFor("")}>Open Procurement Advisor for this BOM</PrimaryLink>
           </div>
         </details>
       ) : null}
-      <div className="cv-card pad" style={{ marginBottom: 14, display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap" }}>
-        <div className="cv-field" style={{ minWidth: 260 }}>
+      <div className="cv-card pad" style={{ marginBottom: 14, display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap" }}>
+        <div className="cv-field" style={{ flex: "1 1 250px", minWidth: 210 }}>
           <label htmlFor="cost-analysis">Saved BOM analysis</label>
           <select
             id="cost-analysis"
@@ -372,6 +488,8 @@ function CostOptimizationInner() {
             disabled={busy && reports.length === 0}
             onChange={(event) => {
               const nextId = event.target.value;
+                setSelectedOpportunityIds([]);
+                setAdjustmentByOpportunity({});
               setSelectedAnalysisId(nextId);
               setData(null);
               setBusy(true);
@@ -389,28 +507,27 @@ function CostOptimizationInner() {
             })}
           </select>
         </div>
-        <div className="cv-field" style={{ minWidth: 145 }}>
+        <div className="cv-field" style={{ flex: "0 1 130px", minWidth: 110 }}>
           <label htmlFor="cost-build-quantity">Build quantity</label>
           <input id="cost-build-quantity" type="number" min={1} max={10000000} value={qty} onChange={(event) => setQty(Math.max(1, Number(event.target.value) || 1))} />
         </div>
-        <div className="cv-field" style={{ minWidth: 145 }}>
+        <div className="cv-field" style={{ flex: "0 1 150px", minWidth: 130 }}>
           <label htmlFor="cost-target">Target cost per unit (optional)</label>
           <input id="cost-target" type="number" min="0.0001" step="0.0001" value={targetCost} onChange={(event) => setTargetCost(event.target.value)} placeholder="e.g. 42.00" />
         </div>
-        <button type="button" className="cv-button primary" disabled={busy || !selectedAnalysisId} onClick={() => load(qty, selectedAnalysisId)}>
+        <div className="cv-field" style={{ flex: "0 1 210px", minWidth: 190 }}>
+          <label htmlFor="cost-optimize-for">Optimize for</label>
+          <select id="cost-optimize-for" value={optimizeFor} onChange={(event) => setOptimizeFor(event.target.value)}>
+            <option value="balanced">Balanced savings &amp; safety</option>
+            <option value="max-savings">Max cost reduction</option>
+            <option value="drop-in">Zero redesign / drop-in only</option>
+          </select>
+        </div>
+        <button type="button" className="cv-button small primary" disabled={busy || !selectedAnalysisId} onClick={() => { setSelectedOpportunityIds([]); setAdjustmentByOpportunity({}); void load(qty, selectedAnalysisId); }}>
           {busy ? "Calculating…" : "Recalculate"}
         </button>
-        {!busy && data ? (
-          <button
-            type="button"
-            className="cv-button"
-            disabled={!calculationMatchesInputs}
-            onClick={() => downloadCostPlan(opt, data, qty)}
-          >
-            Export cost plan
-          </button>
-        ) : null}
       </div>
+      {exportError && !planModalOpen ? <div className="cv-error" role="alert" style={{ marginBottom: 12 }}>{exportError}</div> : null}
 
       {busy ? <LoadingCard label="Calculating BOM cost and savings from saved price evidence…" /> : null}
       {data && !calculationMatchesInputs ? (
@@ -427,32 +544,43 @@ function CostOptimizationInner() {
       ) : null}
       {!busy && data ? (
         <>
-          <section className="cv-grid cv-grid--3" style={{ marginBottom: 14 }}>
+          <section className="cv-grid cv-grid--3" style={{ marginBottom: 14 }} aria-label="Live cost optimization impact">
             <article className="cv-card pad">
-              <div className="cv-small-note">{partial ? "Priced subtotal per build unit" : "BOM cost per build unit"}</div>
-              <h2 style={{ margin: "8px 0" }}>{currencies.length > 1 ? "Multiple currencies" : formatMoney(subtotalPerBoard, currency)}</h2>
-              <div className="cv-small-note">{pricedCount} of {componentCount} component lines priced{partial ? " · incomplete subtotal" : " · full coverage"}</div>
-            </article>
-            <article className="cv-card pad">
-              <div className="cv-small-note">{partial ? "Priced subtotal for this build" : "Total BOM cost at this build quantity"}</div>
-              <h2 style={{ margin: "8px 0" }}>{currencies.length > 1 ? "Multiple currencies" : formatMoney(runSubtotal, currency)}</h2>
-              <div className="cv-small-note">Build quantity: {Number(opt.build_quantity || qty).toLocaleString()} · Coverage: {coverage}%</div>
-            </article>
-            <article className="cv-card pad">
-              <div className="cv-small-note">Target cost check</div>
-              <h2 style={{ margin: "8px 0" }}>
-                {targetCost
-                  ? currencies.length > 1
-                    ? "Cannot compare currencies"
-                    : targetGap === null || targetGap === undefined
-                      ? "Needs full price coverage"
-                      : Number(targetGap) > 0
-                      ? `${formatMoney(targetGap, currency)} over target`
-                      : `${formatMoney(Math.abs(Number(targetGap)), currency)} under target`
-                  : "Add a target"}
-              </h2>
+              <div className="cv-small-note">Net build savings · total landed cost estimate</div>
+              <h2 style={{ margin: "8px 0" }}>{!selectedRows.length ? "Select opportunities" : selectedNetSavings === null ? "Multiple currencies" : formatMoney(selectedNetSavings, selectedCurrencies[0])}</h2>
               <div className="cv-small-note">
-                {targetCost ? currencies.length > 1 ? "Choose one currency before comparing a mixed-currency BOM." : `Target: ${formatMoney(Number(targetCost), currency)} per build unit` : "Optional comparison against your target unit cost."}
+                {selectedRows.length
+                  ? `${baselineRunCost && selectedNetSavings !== null ? `${(selectedNetSavings / baselineRunCost * 100).toFixed(1)}% vs. baseline` : "Percent change needs complete single-currency coverage"} · adjustment costs ${selectedCurrencies.length > 1 ? "mixed currencies" : formatMoney(selectedAdjustmentTotal, selectedCurrencies[0] || currency)}`
+                  : "Savings update as you select or deselect opportunities."}
+                {projectedUnitCost !== null && normalizedEnteredTarget !== null ? projectedUnitCost <= normalizedEnteredTarget
+                  ? ` · ${formatMoney(projectedUnitCost, currency)} per build unit · On target`
+                  : ` · ${formatMoney(projectedUnitCost, currency)} per build unit · ${formatMoney(projectedUnitCost - normalizedEnteredTarget, currency)} over target`
+                  : projectedUnitCost !== null ? ` · ${formatMoney(projectedUnitCost, currency)} per build unit after selections` : ""}
+              </div>
+            </article>
+            <article className="cv-card pad">
+              <div className="cv-small-note">Price coverage &amp; lead-time impact</div>
+              <h2 style={{ margin: "8px 0" }}>{pricedCount} of {componentCount} parts priced</h2>
+              <div className="cv-small-note">
+                {!selectedRows.length
+                  ? `Coverage ${coverage}% · select options to compare lead time`
+                  : averageLeadDelta === null
+                    ? `Coverage ${coverage}% · lead-time evidence is missing for these options`
+                  : averageLeadDelta < 0
+                    ? `${Math.abs(averageLeadDelta).toFixed(1)} weeks faster average · ${selectedLeadDeltas.length} option${selectedLeadDeltas.length === 1 ? "" : "s"} with lead evidence`
+                    : averageLeadDelta > 0
+                      ? `${averageLeadDelta.toFixed(1)} weeks slower average · ${selectedLeadDeltas.length} option${selectedLeadDeltas.length === 1 ? "" : "s"} with lead evidence`
+                      : `No lead-time penalty · ${selectedLeadDeltas.length} option${selectedLeadDeltas.length === 1 ? "" : "s"} with lead evidence`}
+                {partial ? " · savings coverage is partial" : " · full BOM pricing coverage"}
+              </div>
+            </article>
+            <article className="cv-card pad">
+              <div className="cv-small-note">Risk &amp; compliance guardrail</div>
+              <h2 style={{ margin: "8px 0" }}>{selectedRows.length ? `${clearGuardrails} of ${selectedRows.length} clear` : "No options selected"}</h2>
+              <div className="cv-small-note">
+                {selectedRows.length
+                  ? `${verifiedCompliance} with current RoHS / REACH evidence · ${selectedRows.length - clearGuardrails} need review or verification`
+                  : "Lifecycle, stock, lead time, and compliance are shown per opportunity."}
               </div>
             </article>
           </section>
@@ -469,63 +597,106 @@ function CostOptimizationInner() {
           <section className="cv-card pad" style={{ marginBottom: 14 }}>
             <div className="cv-section-heading cv-section-heading--card">
               <div>
-                <h2>Savings opportunities</h2>
-                <p>Ranked by estimated net savings for this build quantity. Price-break savings subtract the cost of any extra units required to reach the break.</p>
+                <h2>Ranked savings opportunities</h2>
+                <p>Compare authorized-source pricing, net price breaks, approved EDR alternates, and portfolio-volume scenarios. Enter expected one-time fees to reduce the modeled savings.</p>
               </div>
-              <span className="cv-data-note">{opportunities.length} opportunities</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "flex-end" }}>
+                <span className="cv-data-note">{filteredOpportunities.length} shown · {selectedRows.length} selected</span>
+                <button type="button" className="cv-button primary" disabled={!calculationMatchesInputs || !selectedRows.length} onClick={() => { setPlanError(""); setPlanMessage(""); setExportError(""); setPlanModalOpen(true); }}>
+                  {approvedAlternateRows.length ? "Apply Selected Savings to New Revision →" : "Review & Record Selected Savings →"}
+                </button>
+              </div>
             </div>
-            {opportunities.length ? (
+            {filteredOpportunities.length ? (
               <div className="cv-table-wrap" style={{ marginTop: 12 }}>
                 <table className="cv-table">
                   <thead>
                     <tr>
-                      <th>Part and opportunity</th>
-                      <th>Current → suggested source</th>
-                      <th className="cv-num">Required / buy qty</th>
-                      <th className="cv-num">Price per unit</th>
+                      <th>Select</th>
+                      <th>Original part</th>
+                      <th>Optimization lever</th>
+                      <th>Recommended action</th>
+                      <th className="cv-num">Current / optimized build cost</th>
+                      <th className="cv-num">Added cost estimate</th>
                       <th className="cv-num">Net savings</th>
-                      <th>Risk review</th>
-                      <th>Evidence</th>
-                      <th>Next step</th>
+                      <th>Guardrails</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {opportunities.slice(0, 30).map((row, index) => {
+                    {filteredOpportunities.map((row, index) => {
                       const mpn = String(row["Part Number"] || "");
                       const nextSource = String(row.Supplier || "");
+                      const recommendedMpn = String(row["Recommended Part Number"] || mpn);
+                      const opportunityId = String(row["Opportunity ID"] || "");
                       const extraQty = Number(row["Extra Quantity"] || 0);
+                      const adjustment = adjustmentAmount(adjustmentByOpportunity[opportunityId]);
+                      const alreadyRecorded = decisions.some((decision) => costDecisionKey(
+                        String(decision.opportunity_id || ""),
+                        decision.adjustment_costs,
+                      ) === costDecisionKey(opportunityId, adjustment));
+                      const netAfterAdjustment = Number(row["Estimated Run Savings"] || 0) - adjustment;
+                      const partCompare = `/compare-parts?analysis_id=${encodeURIComponent(activeAnalysisId)}&part_a=${encodeURIComponent(mpn)}&part_b=${encodeURIComponent(recommendedMpn)}`;
                       return (
-                        <tr key={`${mpn}-${String(row.Category)}-${index}`}>
-                          <td><strong>{mpn}</strong><div className="cv-small-note">{cleanUserText(String(row.Category || "Savings opportunity"))}</div></td>
-                          <td>{cleanUserText(String(row["Current Supplier"] || "Current supplier"))} → {cleanUserText(nextSource)}</td>
-                          <td className="cv-num">{Number(row["Required Order Quantity"] || 0).toLocaleString()} / {Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0).toLocaleString()}{extraQty ? <div className="cv-small-note">includes {extraQty.toLocaleString()} extra</div> : null}</td>
-                          <td className="cv-num">{formatMoney(row["Current Unit Price"], row.Currency, 4)} → {formatMoney(row["Estimated Target Price"], row.Currency, 4)}</td>
-                          <td className="cv-num"><strong>{formatMoney(row["Estimated Run Savings"], row.Currency)}</strong></td>
-                          <td className="cv-cell-wrap">
-                            <strong>{cleanUserText(String(row["Risk Label"] || "Needs evidence"))}</strong>
-                            <div className="cv-small-note">{cleanUserText(String(row["Risk Context"] || "Check lifecycle, stock, and supplier coverage."))}</div>
-                          </td>
-                          <td className="cv-cell-wrap">
-                            <div>{cleanUserText(String(row["Current Price Evidence"] || "Saved price record"))}</div>
-                            <div className="cv-small-note">Suggested: {cleanUserText(String(row["Target Price Evidence"] || "Saved price record"))}</div>
-                            <div className="cv-small-note">Current {formatDate(row["Current Price Retrieved At"])} · suggested {formatDate(row["Target Price Retrieved At"])}</div>
+                        <tr key={opportunityId || `${mpn}-${String(row.Category)}-${index}`}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select savings opportunity for ${mpn}`}
+                              checked={selectedOpportunityIds.includes(opportunityId)}
+                              onChange={(event) => toggleOpportunity(row, event.target.checked)}
+                            />
                           </td>
                           <td>
-                            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 7 }}>
-                              <PrimaryLink href={procurementFor(mpn)}>Review quote</PrimaryLink>
-                              <button
-                                className="cv-button"
-                                type="button"
-                                disabled={!calculationMatchesInputs}
-                                onClick={() => {
-                                  setDecisionOpportunity(row);
-                                  setDecisionError("");
-                                  setDecisionMessage("");
-                                }}
-                              >
-                                Create decision
-                              </button>
+                            <strong>{mpn}</strong>
+                            <div className="cv-small-note">{cleanUserText(String(row.Manufacturer || "Manufacturer not recorded"))} · {Number(row["Required Order Quantity"] || 0).toLocaleString()} required</div>
+                          </td>
+                          <td>
+                            <span className="cv-badge blue">{cleanUserText(String(row.Lever || row.Category || "Cost review"))}</span>
+                            {row["Portfolio BOM Count"] ? <div className="cv-small-note">{Number(row["Portfolio BOM Count"])} BOMs · {Number(row["Portfolio Pool Units"] || 0).toLocaleString()} pooled units · {formatMoney(row["Portfolio Total Savings"], row.Currency)} portfolio scenario</div> : null}
+                          </td>
+                          <td>
+                            <strong>{recommendedMpn === mpn ? mpn : recommendedMpn}</strong>
+                            <div className="cv-small-note">{cleanUserText(String(row["Current Supplier"] || "Current supplier"))} → {cleanUserText(nextSource)}</div>
+                            {row["Current Packaging"] && row["Target Packaging"] && String(row["Current Packaging"]).toLowerCase() !== String(row["Target Packaging"]).toLowerCase()
+                              ? <div className="cv-small-note">{cleanUserText(String(row["Current Packaging"]))} → {cleanUserText(String(row["Target Packaging"]))} packaging</div>
+                              : null}
+                            <div className="cv-small-note">
+                              Buy {Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0).toLocaleString()}{extraQty ? ` · ${extraQty.toLocaleString()} spare` : ""}
+                              {row["Target Minimum Order Quantity"] ? ` · MOQ ${Number(row["Target Minimum Order Quantity"]).toLocaleString()}` : ""}
+                              {row["Target Pack Quantity"] ? ` · pack ${Number(row["Target Pack Quantity"]).toLocaleString()}` : ""}
+                              {" · "}{formatMoney(row["Current Unit Price"], row.Currency, 4)} → {formatMoney(row["Estimated Target Price"], row.Currency, 4)} / ea
                             </div>
+                            {recommendedMpn.toLowerCase() !== mpn.toLowerCase()
+                              ? <PrimaryLink href={partCompare}>Compare specs</PrimaryLink>
+                              : <PrimaryLink href={procurementFor(mpn)}>Review quote</PrimaryLink>}
+                            <button type="button" className="cv-button small secondary" style={{ marginTop: 5 }} disabled={!calculationMatchesInputs || alreadyRecorded} onClick={() => { setDecisionOpportunity(row); setDecisionError(""); setDecisionMessage(""); }}>{alreadyRecorded ? "Decision recorded" : "Record individual decision"}</button>
+                          </td>
+                          <td className="cv-num">
+                            <div>{formatMoney(row["Current Build Cost"], row.Currency)}</div>
+                            <div className="cv-small-note">{formatMoney(row["Optimized Build Cost"], row.Currency)} estimated</div>
+                          </td>
+                          <td className="cv-num">
+                            <input
+                              type="number"
+                              aria-label={`Add one-time freight, tax, reel-break, or requalification costs for this build of ${mpn}`}
+                              min="0"
+                              step="0.01"
+                              value={adjustmentByOpportunity[opportunityId] || ""}
+                              placeholder="0.00"
+                              onChange={(event) => setAdjustmentByOpportunity((current) => ({ ...current, [opportunityId]: event.target.value }))}
+                              style={{ maxWidth: 112, textAlign: "right" }}
+                            />
+                            <div className="cv-small-note">Added costs for this build</div>
+                          </td>
+                          <td className="cv-num">
+                            <strong style={{ color: netAfterAdjustment > 0 ? "#15803d" : "#b45309" }}>{formatMoney(netAfterAdjustment, row.Currency)}</strong>
+                            <div className="cv-small-note">{(Number(row["Savings Rate"] || 0) * 100).toFixed(1)}% before adjustment</div>
+                          </td>
+                          <td className="cv-cell-wrap">
+                            <strong>{cleanUserText(String(row["Guardrail Level"] || "Needs verification"))}</strong>
+                            <div className="cv-small-note">{cleanUserText(String(row["Guardrail Summary"] || row["Risk Context"] || "Check lifecycle, stock, and supplier coverage."))}</div>
+                            <div className="cv-small-note">{cleanUserText(String(row["Current Price Evidence"] || "Saved price"))} → {cleanUserText(String(row["Target Price Evidence"] || "Saved price"))}</div>
+                            <div className="cv-small-note">{formatDate(row["Target Price Retrieved At"])} · {cleanUserText(String(row["Reason"] || ""))}</div>
                           </td>
                         </tr>
                       );
@@ -536,68 +707,131 @@ function CostOptimizationInner() {
             ) : (
               <EmptyState
                 icon="cost"
-                title="No verified savings opportunity"
-                body={pricedCount ? "No lower current authorized supplier price or net-positive saved price break was verified for this BOM at the entered volume. We do not infer savings from an unverified alternate." : "Add supplier pricing to the saved BOM before estimating savings."}
+                title={opportunities.length ? "No opportunity matches this optimization mode" : "No verified savings opportunity"}
+                body={opportunities.length ? "Change Optimize For to Balanced Savings & Safety or Max Cost Reduction to review the other saved scenarios." : pricedCount ? "No lower current authorized supplier price or net-positive saved price break was verified for this BOM at the entered volume. We do not infer savings from an unverified alternate." : "Add supplier pricing to the saved BOM before estimating savings."}
                 action={<PrimaryLink href={activeAnalysisId ? procurementFor("") : "/procurement"}>Add or refresh quotes</PrimaryLink>}
               />
             )}
-            {pricedCount === 0 && componentCount > 0 ? (
-              <div className="cv-card pad" style={{ marginTop: 12, background: "#f8fbff", borderStyle: "dashed" }} aria-label="Illustrative cost example">
-                <div className="cv-section-heading cv-section-heading--card">
-                  <div>
-                    <div className="cv-data-note" style={{ marginBottom: 5 }}>ILLUSTRATIVE EXAMPLE · NOT FROM THIS BOM</div>
-                    <h3 style={{ margin: 0 }}>What a priced BOM result looks like</h3>
-                    <p>Your selected analysis has no saved prices applicable at this build quantity, so its actual total and savings cannot be calculated yet.</p>
-                  </div>
-                  <span className="cv-data-note">Example</span>
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(155px, 1fr))", gap: 10, marginTop: 12 }}>
-                  <div style={{ border: "1px solid #dce6f3", borderRadius: 10, padding: 12, background: "#fff" }}>
-                    <div className="cv-small-note">Example BOM total</div><strong>$41,200</strong><div className="cv-small-note">1,000 units · $41.20 per unit</div>
-                  </div>
-                  <div style={{ border: "1px solid #dce6f3", borderRadius: 10, padding: 12, background: "#fff" }}>
-                    <div className="cv-small-note">Example price coverage</div><strong>9 of 10 parts</strong><div className="cv-small-note">One line still needs a quote</div>
-                  </div>
-                  <div style={{ border: "1px solid #dce6f3", borderRadius: 10, padding: 12, background: "#fff" }}>
-                    <div className="cv-small-note">Example net savings</div><strong>$380</strong><div className="cv-small-note">Price break, including extra units</div>
-                  </div>
-                </div>
-                <p className="cv-small-note" style={{ margin: "11px 0 0" }}>These sample figures demonstrate the calculation only; they are not prices, savings, or supplier evidence for your selected BOM.</p>
-              </div>
-            ) : null}
           </section>
 
-          {decisionOpportunity ? (
-            <section className="cv-card pad" style={{ marginBottom: 14 }} aria-labelledby="cost-decision-title">
-              <div className="cv-section-heading cv-section-heading--card">
-                <div>
-                  <h2 id="cost-decision-title">Record a sourcing decision</h2>
-                  <p>
-                    {String(decisionOpportunity["Part Number"] || "")}: {String(decisionOpportunity["Current Supplier"] || "")} → {String(decisionOpportunity.Supplier || "")}.
-                    The quote is saved as pending review; this does not approve a purchase.
+          {planModalOpen ? (
+            <div
+              className="cv-modal-backdrop"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget && !planBusy && exportBusy === null) setPlanModalOpen(false);
+              }}
+            >
+              <section className="cv-modal-card" role="dialog" aria-modal="true" aria-labelledby="cost-plan-modal-title" style={{ width: "min(900px, 94vw)", maxWidth: 900, maxHeight: "90vh", display: "flex", flexDirection: "column" }}>
+                <div className="cv-modal-heading" style={{ flex: "0 0 auto" }}>
+                  <div>
+                    <div className="cv-eyebrow">Cost reduction plan</div>
+                    <h2 id="cost-plan-modal-title">Review selected savings</h2>
+                    <p>Selected sourcing and price-break options are saved as pending review before the revision editor opens. Approved EDR alternates are preloaded into the new-revision popup; supplier and volume choices remain sourcing decisions for buyer review.</p>
+                  </div>
+                  <button type="button" className="cv-button" disabled={planBusy || exportBusy !== null} onClick={() => setPlanModalOpen(false)} aria-label="Close selected cost plan">×</button>
+                </div>
+                <div style={{ overflowY: "auto", padding: "0 22px 18px" }}>
+                  <div className="cv-grid cv-grid--3" style={{ margin: "0 0 14px" }}>
+                    <div className="cv-card pad"><div className="cv-small-note">Selected options</div><strong>{selectedRows.length}</strong></div>
+                    <div className="cv-card pad"><div className="cv-small-note">Net modeled savings</div><strong>{selectedNetSavings === null ? "Mixed currencies" : formatMoney(selectedNetSavings, selectedCurrencies[0])}</strong></div>
+                    <div className="cv-card pad"><div className="cv-small-note">Approved alternate EDRs</div><strong>{approvedAlternateRows.length}</strong></div>
+                  </div>
+                  <div className="cv-table-wrap" style={{ marginBottom: 14 }}>
+                    <table className="cv-table">
+                      <thead><tr><th>Part</th><th>Plan</th><th>Supplier</th><th className="cv-num">Net savings</th></tr></thead>
+                      <tbody>
+                        {selectedRows.map((row) => {
+                          const id = String(row["Opportunity ID"] || "");
+                          const fee = adjustmentAmount(adjustmentByOpportunity[id]);
+                          return <tr key={id}>
+                            <td>
+                              <strong>{String(row["Part Number"] || "")}</strong>
+                              <div className="cv-small-note">{String(row["Recommended Part Number"] || "")}</div>
+                              {row["Current Packaging"] && row["Target Packaging"] && String(row["Current Packaging"]).toLowerCase() !== String(row["Target Packaging"]).toLowerCase()
+                                ? <div className="cv-small-note">{cleanUserText(String(row["Current Packaging"]))} → {cleanUserText(String(row["Target Packaging"]))}</div>
+                                : null}
+                            </td>
+                            <td>{cleanUserText(String(row.Lever || row.Category || "Cost review"))}<div className="cv-small-note">Buy {Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0).toLocaleString()}</div></td>
+                            <td>{cleanUserText(String(row.Supplier || "Supplier not recorded"))}</td>
+                            <td className="cv-num">{formatMoney(Number(row["Estimated Run Savings"] || 0) - fee, row.Currency)}</td>
+                          </tr>;
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="cv-field" style={{ maxWidth: 440 }}>
+                    <label htmlFor="cost-plan-reviewer">Reviewer</label>
+                    <input id="cost-plan-reviewer" maxLength={120} required value={decisionReviewer} onChange={(event) => setDecisionReviewer(event.target.value)} placeholder="Name or email" />
+                  </div>
+                  <p className="cv-small-note" style={{ marginTop: 10 }}>
+                    Enter estimated one-time freight, tax, reel-break, or requalification costs for this build in the row adjustments. Cadivor deducts them from modeled savings. This plan does not place orders or silently change the source BOM.
                   </p>
+                  {planError ? <div className="cv-error" role="alert" style={{ marginTop: 10 }}>{planError}</div> : null}
+                  {exportError ? <div className="cv-error" role="alert" style={{ marginTop: 10 }}>{exportError}</div> : null}
+                  {planMessage ? <div className="cv-success-note" role="status" style={{ marginTop: 10 }}>{planMessage}</div> : null}
                 </div>
-                <button type="button" className="cv-button" onClick={() => setDecisionOpportunity(null)}>Cancel</button>
-              </div>
-              <form onSubmit={submitDecision} style={{ display: "grid", gap: 12, maxWidth: 760 }}>
-                <div className="cv-field">
-                  <label htmlFor="cost-decision-reviewer">Reviewer</label>
-                  <input id="cost-decision-reviewer" maxLength={120} required value={decisionReviewer} onChange={(event) => setDecisionReviewer(event.target.value)} />
-                </div>
-                <div className="cv-field">
-                  <label htmlFor="cost-decision-rationale">Rationale</label>
-                  <textarea id="cost-decision-rationale" maxLength={3000} rows={4} required value={decisionRationale} onChange={(event) => setDecisionRationale(event.target.value)} placeholder="Explain why this price break or sourcing option should be considered." />
-                </div>
-                {decisionError ? <div className="cv-error" role="alert">{decisionError}</div> : null}
-                <div>
-                  <button className="cv-button primary" type="submit" disabled={decisionBusy || !calculationMatchesInputs || !decisionReviewer.trim() || !decisionRationale.trim()}>
-                    {decisionBusy ? "Saving…" : "Save pending decision"}
+                <div style={{ position: "sticky", bottom: 0, display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 8, padding: "12px 22px", borderTop: "1px solid #e2e8f0", background: "#fff" }}>
+                  <button type="button" className="cv-button small" onClick={() => void exportSelectedPlan("xlsx")} disabled={planBusy || exportBusy !== null || !calculationMatchesInputs || !selectedRows.length}>{exportBusy === "xlsx" ? "Preparing Excel…" : "Export Excel"}</button>
+                  <button type="button" className="cv-button small" onClick={() => void exportSelectedPlan("pdf")} disabled={planBusy || exportBusy !== null || !calculationMatchesInputs || !selectedRows.length}>{exportBusy === "pdf" ? "Preparing PDF…" : "Export PDF"}</button>
+                  <button type="button" className="cv-button" onClick={() => setPlanModalOpen(false)} disabled={planBusy || exportBusy !== null}>Close</button>
+                  <button type="button" className="cv-button" onClick={() => void openRevisionWithApprovedAlternates()} disabled={planBusy || exportBusy !== null || !calculationMatchesInputs || !decisionReviewer.trim() || approvedAlternateRows.length === 0}>{planBusy ? "Saving plan…" : "Save plan & open revision popup"}</button>
+                  <button type="button" className="cv-button primary" onClick={() => void submitSelectedPlan()} disabled={planBusy || exportBusy !== null || !calculationMatchesInputs || !decisionReviewer.trim() || !selectedRows.length}>
+                    {planBusy ? "Recording…" : "Record selected plan"}
                   </button>
                 </div>
-              </form>
-            </section>
+              </section>
+            </div>
           ) : null}
-          {decisionMessage ? <p className="cv-success" role="status">{decisionMessage}</p> : null}
+
+          {decisionOpportunity ? (
+            <div
+              className="cv-modal-backdrop"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget && !decisionBusy) setDecisionOpportunity(null);
+              }}
+            >
+              <section
+                className="cv-modal-card"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="cost-decision-title"
+                style={{ width: "min(760px, 94vw)", maxWidth: 760, maxHeight: "90vh", display: "flex", flexDirection: "column" }}
+              >
+                <div className="cv-modal-heading" style={{ flex: "0 0 auto" }}>
+                  <div>
+                    <div className="cv-eyebrow">Cost reduction plan</div>
+                    <h2 id="cost-decision-title">Record a sourcing decision</h2>
+                    <p>
+                      {String(decisionOpportunity["Part Number"] || "")}: {String(decisionOpportunity["Current Supplier"] || "")} → {String(decisionOpportunity.Supplier || "")}.
+                      The quote is saved as pending review; this does not approve a purchase.
+                    </p>
+                  </div>
+                  <button type="button" className="cv-button" disabled={decisionBusy} onClick={() => setDecisionOpportunity(null)} aria-label="Close sourcing decision">×</button>
+                </div>
+                <div style={{ overflowY: "auto", padding: "0 22px 20px" }}>
+                  {decisionMessage ? <div className="cv-success-note" role="status" style={{ marginBottom: 12 }}>{decisionMessage}</div> : null}
+                  <form onSubmit={submitDecision} style={{ display: "grid", gap: 12, maxWidth: 760 }}>
+                    <div className="cv-field">
+                      <label htmlFor="cost-decision-reviewer">Reviewer</label>
+                      <input id="cost-decision-reviewer" maxLength={120} required value={decisionReviewer} onChange={(event) => setDecisionReviewer(event.target.value)} />
+                    </div>
+                    <div className="cv-field">
+                      <label htmlFor="cost-decision-rationale">Rationale</label>
+                      <textarea id="cost-decision-rationale" maxLength={3000} rows={4} required value={decisionRationale} onChange={(event) => setDecisionRationale(event.target.value)} placeholder="Explain why this price break or sourcing option should be considered." />
+                    </div>
+                    {decisionError ? <div className="cv-error" role="alert">{decisionError}</div> : null}
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 4 }}>
+                      <button type="button" className="cv-button" onClick={() => setDecisionOpportunity(null)} disabled={decisionBusy}>Cancel</button>
+                      <button className="cv-button primary" type="submit" disabled={decisionBusy || Boolean(decisionMessage) || !calculationMatchesInputs || !decisionReviewer.trim() || !decisionRationale.trim()}>
+                        {decisionBusy ? "Saving…" : decisionMessage ? "Decision recorded" : "Save pending decision"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </section>
+            </div>
+          ) : null}
+          {decisionMessage && !decisionOpportunity ? <p className="cv-success" role="status">{decisionMessage}</p> : null}
 
           <section className="cv-card pad" style={{ marginBottom: 14 }}>
             <div className="cv-section-heading cv-section-heading--card">
@@ -670,7 +904,7 @@ function CostOptimizationInner() {
                     {decisions.map((decision) => (
                       <tr key={decision.id}>
                         <td>{formatDate(decision.created_at)}</td>
-                        <td><strong>{cleanUserText(decision.part_number || "Part")}</strong><div className="cv-small-note">{cleanUserText(decision.title || "")}</div></td>
+                        <td><strong>{cleanUserText(decision.part_number || "Part")}</strong>{decision.recommended_part_number && decision.recommended_part_number !== decision.part_number ? <div className="cv-small-note">→ {cleanUserText(decision.recommended_part_number)}</div> : null}<div className="cv-small-note">{cleanUserText(decision.title || "")}</div></td>
                         <td>{cleanUserText(decision.current_supplier || "Current")} → {cleanUserText(decision.recommended_supplier || "Suggested")}</td>
                         <td>{formatMoney(decision.estimated_net_savings, decision.currency)}</td>
                         <td>{cleanUserText(decision.status || "Pending review")}</td>

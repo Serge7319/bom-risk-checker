@@ -468,6 +468,9 @@ def _offer(
     product_url: Any = "",
     retrieved_at: Any = "",
     lead_time_weeks: Any = None,
+    minimum_order_quantity: Any = None,
+    pack_quantity: Any = None,
+    packaging: Any = None,
 ) -> dict[str, Any] | None:
     name = "" if _blank(distributor) else str(distributor).strip()
     if name.casefold() in _MISSING_TEXT:
@@ -489,6 +492,15 @@ def _offer(
     lead_time = positive_number(lead_time_weeks)
     if lead_time is not None:
         offer["lead_time_weeks"] = int(lead_time) if lead_time.is_integer() else lead_time
+    minimum = positive_number(minimum_order_quantity)
+    if minimum is not None:
+        offer["minimum_order_quantity"] = int(math.ceil(minimum))
+    pack = positive_number(pack_quantity)
+    if pack is not None:
+        offer["pack_quantity"] = int(math.ceil(pack))
+    packaging_label = "" if _blank(packaging) else str(packaging).strip()[:120]
+    if packaging_label:
+        offer["packaging"] = packaging_label
     return offer
 
 
@@ -512,6 +524,26 @@ def normalize_saved_offers(offers: Any, *, mpn: str = "") -> list[dict[str, Any]
             product_url=item.get("product_url") or item.get("product_detail_url"),
             retrieved_at=item.get("retrieved_at"),
             lead_time_weeks=item.get("lead_time_weeks", item.get("lead_time")),
+            minimum_order_quantity=(
+                item.get("minimum_order_quantity")
+                or item.get("min_order_quantity")
+                or item.get("minimum_order")
+                or item.get("moq")
+            ),
+            pack_quantity=(
+                item.get("pack_quantity")
+                or item.get("order_multiple")
+                or item.get("order_increment")
+                or item.get("package_quantity")
+                or item.get("reel_quantity")
+                or item.get("standard_pack_quantity")
+            ),
+            packaging=(
+                item.get("packaging")
+                or item.get("packaging_type")
+                or item.get("package_style")
+                or item.get("shipment_type")
+            ),
         )
         if offer:
             saved.append(offer)
@@ -591,6 +623,40 @@ def collect_supplier_offers(results: Any, *, mpn: str) -> list[dict[str, Any]]:
                 product_url=product_url,
                 retrieved_at=retrieved_at,
                 lead_time_weeks=result.get("lead_time_weeks"),
+                minimum_order_quantity=(
+                    item.get("minimum_order_quantity")
+                    or item.get("min_order_quantity")
+                    or item.get("minimum_order")
+                    or item.get("moq")
+                    or result.get("minimum_order_quantity")
+                    or result.get("min_order_quantity")
+                    or result.get("minimum_order")
+                    or result.get("moq")
+                ),
+                pack_quantity=(
+                    item.get("pack_quantity")
+                    or item.get("order_multiple")
+                    or item.get("order_increment")
+                    or item.get("package_quantity")
+                    or item.get("reel_quantity")
+                    or item.get("standard_pack_quantity")
+                    or result.get("pack_quantity")
+                    or result.get("order_multiple")
+                    or result.get("order_increment")
+                    or result.get("package_quantity")
+                    or result.get("reel_quantity")
+                    or result.get("standard_pack_quantity")
+                ),
+                packaging=(
+                    item.get("packaging")
+                    or item.get("packaging_type")
+                    or item.get("package_style")
+                    or item.get("shipment_type")
+                    or result.get("packaging")
+                    or result.get("packaging_type")
+                    or result.get("package_style")
+                    or result.get("shipment_type")
+                ),
             )
             if offer:
                 offers.append(offer)
