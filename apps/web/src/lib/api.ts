@@ -1619,6 +1619,45 @@ export async function downloadCostOptimizationPlan(
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export async function downloadSupplyRiskPlan(
+  token: string,
+  format: "xlsx" | "pdf",
+  body: Record<string, unknown>,
+): Promise<void> {
+  assertApiBaseConfigured();
+  const path = `/tools/supply-risk/export/${format}`;
+  const send = (accessToken: string) => fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const activeToken = await currentSupabaseAccessToken(token);
+  let response = await send(activeToken);
+  if (response.status === 401) {
+    const refreshedToken = await refreshSupabaseAccessToken();
+    if (refreshedToken && refreshedToken !== activeToken) response = await send(refreshedToken);
+    if (response.status === 401) redirectToLoginAfterAuthFailure();
+  }
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(userFacingError(detail.detail, `Build readiness export failed (${response.status})`));
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || `cadivor-build-readiness.${format}`;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export type CostOptimizationDecision = {
   id: string;
   analysis_id: string;

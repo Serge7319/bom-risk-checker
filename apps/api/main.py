@@ -82,6 +82,7 @@ from apps.api import billing_prep  # noqa: E402
 from apps.api import compliance_packs  # noqa: E402
 from apps.api import decision_record_exports  # noqa: E402
 from apps.api import cost_optimization_exports  # noqa: E402
+from apps.api import supply_risk_exports  # noqa: E402
 from apps.api import developer_webhooks  # noqa: E402
 from apps.api import connectors  # noqa: E402
 from apps.api import bom_validation  # noqa: E402
@@ -3638,7 +3639,10 @@ async def supply_risk_post(request: Request) -> JSONResponse:
                 workspace_id=ctx["workspace_id"],
                 analysis_id=body.get("analysis_id") or None,
                 build_quantity=int(body.get("build_quantity") or 100),
-                stock_reduction_percent=int(body.get("stock_reduction_percent") or 25),
+                stock_reduction_percent=int(
+                    body.get("stock_reduction_percent")
+                    if body.get("stock_reduction_percent") is not None else 25
+                ),
                 supplier_loss=int(body.get("supplier_loss") or 0),
                 demand_growth_percent=int(body.get("demand_growth_percent") or 0),
                 include_lifecycle_event=bool(body.get("include_lifecycle_event")),
@@ -3646,6 +3650,198 @@ async def supply_risk_post(request: Request) -> JSONResponse:
         )
     except WorkspaceAccessError:
         return _json({"detail": "Report not found"}, 404)
+
+
+async def supply_risk_export(request: Request) -> Response:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    export_format = str(request.path_params.get("format") or "").strip().lower()
+    if export_format not in {"xlsx", "pdf"}:
+        return _json({"detail": "Choose xlsx or pdf."}, 400)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Export payload must be an object."}, 400)
+    analysis_id = str(body.get("analysis_id") or "").strip()
+    if not analysis_id:
+        return _json({"detail": "Select a saved BOM analysis."}, 400)
+    try:
+        build_quantity = int(body.get("build_quantity") or 0)
+        stock_reduction = int(body.get("stock_reduction_percent") or 0)
+        supplier_loss = int(body.get("supplier_loss") or 0)
+        demand_growth = int(body.get("demand_growth_percent") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return _json({"detail": "Supply scenario values must be whole numbers."}, 400)
+    if not 1 <= build_quantity <= 10_000_000:
+        return _json({"detail": "Target build quantity must be between 1 and 10,000,000."}, 400)
+    if not 0 <= stock_reduction <= 100 or supplier_loss < 0 or demand_growth < 0:
+        return _json({"detail": "Supply scenario stress values are outside their allowed range."}, 400)
+    raw_selections = body.get("selected_mitigations") or []
+    if not isinstance(raw_selections, list) or len(raw_selections) > 200:
+        return _json({"detail": "Selected mitigations must be a list of no more than 200 items."}, 400)
+    selections: list[dict[str, Any]] = []
+    for item in raw_selections:
+        if not isinstance(item, dict):
+            return _json({"detail": "A selected mitigation is invalid."}, 400)
+        mpn = str(item.get("mpn") or "").strip()[:160]
+        if not mpn:
+            return _json({"detail": "Each selected mitigation must identify a BOM part."}, 400)
+        clean: dict[str, Any] = {
+            "mpn": mpn,
+            "manufacturer": str(item.get("manufacturer") or "").strip()[:160],
+            "mitigation_type": str(item.get("mitigation_type") or "").strip()[:80],
+            "recommended_mpn": str(item.get("recommended_mpn") or "").strip()[:160],
+            "supplier": str(item.get("supplier") or "").strip()[:120],
+            "currency": str(item.get("currency") or "").strip()[:8],
+            "retrieved_at": str(item.get("retrieved_at") or "").strip()[:80],
+        }
+        for source_key, target_key in (
+            ("available_stock", "available_stock"),
+            ("lead_time_weeks", "lead_time_weeks"),
+            ("unit_price", "unit_price"),
+        ):
+            value = item.get(source_key)
+            if value in (None, ""):
+                clean[target_key] = None
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return _json({"detail": "Mitigation stock, lead time, and unit price must be numeric."}, 400)
+            if not math.isfinite(number) or number < 0:
+                return _json({"detail": "Mitigation numeric evidence must be zero or greater."}, 400)
+            clean[target_key] = number
+        selections.append(clean)
+    try:
+        payload = await run_in_threadpool(
+            migration_tools.supply_risk_payload,
+            workspace_id=ctx["workspace_id"],
+            analysis_id=analysis_id,
+            build_quantity=build_quantity,
+            stock_reduction_percent=stock_reduction,
+            supplier_loss=supplier_loss,
+            demand_growth_percent=demand_growth,
+            include_lifecycle_event=bool(body.get("include_lifecycle_event")),
+        )
+        if payload.get("scope") != "analysis" or not payload.get("scenario"):
+            return _json({"detail": "A saved BOM analysis is required."}, 400)
+        scenario = payload.get("scenario") if isinstance(payload.get("scenario"), dict) else {}
+        scenario_rows = [row for row in scenario.get("rows") or [] if isinstance(row, dict)]
+        procurement_payload = await run_in_threadpool(
+            migration_tools.procurement_payload,
+            workspace_id=ctx["workspace_id"],
+            analysis_id=analysis_id,
+        )
+        procurement_parts = [
+            row for row in procurement_payload.get("parts") or [] if isinstance(row, dict)
+        ] if isinstance(procurement_payload, dict) else []
+        procurement_by_part = {
+            (
+                str(row.get("mpn") or "").strip().casefold(),
+                str(row.get("manufacturer") or "").strip().casefold(),
+            ): row
+            for row in procurement_parts
+        }
+        part_keys = {
+            (str(row.get("Part Number") or "").strip().casefold(), str(row.get("Manufacturer") or "").strip().casefold())
+            for row in scenario_rows
+        }
+        if any((item["mpn"].casefold(), item["manufacturer"].casefold()) not in part_keys for item in selections):
+            return _json({"detail": "A selected mitigation is not part of this saved BOM analysis."}, 409)
+        selected_by_part = {
+            (item["mpn"].casefold(), item["manufacturer"].casefold()): item
+            for item in selections
+        }
+
+        def supplier_key(value: Any) -> str:
+            normalized = "".join(character for character in str(value or "").casefold() if character.isalnum())
+            if "digikey" in normalized:
+                return "digikey"
+            if "mouser" in normalized:
+                return "mouser"
+            if "newark" in normalized or "farnell" in normalized:
+                return "newark"
+            return normalized
+
+        known_capacities: list[int] = []
+        for row in scenario_rows:
+            row_key = (
+                str(row.get("Part Number") or "").strip().casefold(),
+                str(row.get("Manufacturer") or "").strip().casefold(),
+            )
+            selected = selected_by_part.get(row_key)
+            available = row.get("Scenario Stock")
+            try:
+                available_stock = float(available) if available is not None else None
+            except (TypeError, ValueError, OverflowError):
+                available_stock = None
+            if str(body.get("stress_test") or "") == "primary-outage":
+                procurement_part = procurement_by_part.get(row_key)
+                primary_supplier = supplier_key((procurement_part or {}).get("supplier"))
+                original_stock = row.get("Original Stock")
+                try:
+                    original_stock_value = float(original_stock) if original_stock is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    original_stock_value = None
+                offers = (procurement_part or {}).get("supplier_offers") or []
+                if isinstance(offers, list) and primary_supplier and original_stock_value is not None:
+                    primary_offer = next((offer for offer in offers if isinstance(offer, dict)
+                        and supplier_key(offer.get("supplier") or offer.get("distributor")) == primary_supplier
+                        and offer.get("is_current") is True
+                        and offer.get("stock_verified") is True
+                        and offer.get("stock") is not None), None)
+                    if primary_offer:
+                        try:
+                            available_stock = max(0.0, original_stock_value - float(primary_offer.get("stock")))
+                            row["Scenario Stock"] = available_stock
+                        except (TypeError, ValueError, OverflowError):
+                            pass
+            if selected and selected.get("available_stock") is not None:
+                mitigation_stock = float(selected["available_stock"])
+                if selected.get("mitigation_type") == "approved-alternate":
+                    available_stock = (available_stock or 0) + mitigation_stock
+                else:
+                    available_stock = max(available_stock or 0, mitigation_stock)
+            try:
+                quantity_per_build = float(row.get("Quantity per Build") or 0)
+            except (TypeError, ValueError, OverflowError):
+                quantity_per_build = 0
+            if available_stock is not None and quantity_per_build > 0:
+                known_capacities.append(max(0, int(available_stock // quantity_per_build)))
+        export_context = {
+            "analysis_label": payload.get("analysis_label"),
+            "filename": payload.get("filename"),
+            "bom_name": payload.get("bom_name"),
+            "build_quantity": build_quantity,
+            "stress_test": body.get("stress_test") or "baseline",
+            "lead_time_horizon": body.get("lead_time_horizon") or "not specified",
+            "known_buildable_units": min(known_capacities) if known_capacities else None,
+            "stock_coverage": payload.get("stock_coverage") or "unknown",
+        }
+        file_payload, media_type, filename = await run_in_threadpool(
+            supply_risk_exports.build_supply_risk_export,
+            export_format,
+            context=export_context,
+            rows=scenario_rows,
+            selected_mitigations=selections,
+        )
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found."}, 404)
+    except ValueError as exc:
+        return _json({"detail": str(exc)}, 400)
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    return Response(
+        file_payload,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 async def supply_risk_scenarios(request: Request) -> JSONResponse:
@@ -7410,6 +7606,7 @@ app = Starlette(
         Route("/tools/cost-optimization/export/{format}", cost_optimization_export, methods=["POST"]),
         Route("/tools/cost-optimization/decisions", cost_optimization_decisions, methods=["GET", "POST"]),
         Route("/tools/supply-risk", supply_risk_post, methods=["POST"]),
+        Route("/tools/supply-risk/export/{format}", supply_risk_export, methods=["POST"]),
         Route("/tools/supply-risk/scenarios", supply_risk_scenarios, methods=["GET", "POST"]),
         Route("/tools/portfolio", portfolio_get, methods=["GET"]),
         Route("/tools/portfolio/recalculate-health", portfolio_health_recalculate_post, methods=["POST"]),

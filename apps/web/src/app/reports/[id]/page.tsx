@@ -51,6 +51,13 @@ type EditableBomRow = {
   quantity: string;
 };
 
+type SupplyMitigationPlan = {
+  build_quantity?: number;
+  stress_test?: string;
+  lead_time_horizon?: string;
+  selected?: Array<Record<string, unknown>>;
+};
+
 const REPORT_TEMPLATES: Array<{
   id: GuidedReportTemplate;
   title: string;
@@ -166,6 +173,7 @@ function ReportPageInner() {
     ]),
   ];
   const requestedOpenRevision = searchParams.get("open_revision") === "1";
+  const requestedSupplyPlan = searchParams.get("supply_plan") === "1";
   const requestedCostDecisionIds = [...new Set(
     (searchParams.get("cost_decisions") || "").split(",").map((value) => value.trim()).filter(Boolean),
   )];
@@ -177,6 +185,7 @@ function ReportPageInner() {
   const [revisionDecisionRecords, setRevisionDecisionRecords] = useState<DecisionRecord[]>([]);
   const [revisionCostDecisions, setRevisionCostDecisions] = useState<CostOptimizationDecision[]>([]);
   const [revisionCostPlanMissing, setRevisionCostPlanMissing] = useState(0);
+  const [revisionSupplyPlan, setRevisionSupplyPlan] = useState<SupplyMitigationPlan | null>(null);
   const [carriedDecisionLabels, setCarriedDecisionLabels] = useState<Array<{ label: string; mpn: string }>>([]);
   const [decisionHistoryLoaded, setDecisionHistoryLoaded] = useState(false);
   const [decisionHistoryError, setDecisionHistoryError] = useState("");
@@ -487,8 +496,20 @@ function ReportPageInner() {
     setCarriedDecisionLabels([]);
     setRevisionCostDecisions([]);
     setRevisionCostPlanMissing(0);
+    setRevisionSupplyPlan(null);
     try {
       const currentId = String(report.analysis_id || report.id || "");
+      if (requestedSupplyPlan && typeof window !== "undefined") {
+        try {
+          const storedPlan = window.sessionStorage.getItem(`cadivor:supply-mitigation-plan:${currentId}`);
+          if (storedPlan) {
+            const parsed = JSON.parse(storedPlan) as SupplyMitigationPlan;
+            if (Array.isArray(parsed.selected) && parsed.selected.length) setRevisionSupplyPlan(parsed);
+          }
+        } catch {
+          setRevisionSupplyPlan(null);
+        }
+      }
       const [{ reports }, { projects }, currentDecisionPayload, costDecisionPayload] = await Promise.all([
         listReports(session.access_token),
         listProjects(session.access_token),
@@ -637,17 +658,17 @@ function ReportPageInner() {
     } catch (err) {
       setRevisionError(err instanceof Error ? err.message : "Saved BOM details could not be loaded.");
     }
-  }, [decisions, report, session]);
+  }, [decisions, report, requestedSupplyPlan, session]);
 
   useEffect(() => {
     const reportMatchesRoute = report
       && String(report.analysis_id || report.id || "") === String(params.id || "");
     if ((!requestedApplyDecisionIds.length && !requestedOpenRevision) || !session || !reportMatchesRoute || !decisionHistoryLoaded) return;
-    const requestKey = `${String(params.id || "")}:${requestedApplyDecisionIds.join(",")}:${requestedCostDecisionIds.join(",")}:${requestedOpenRevision}`;
+    const requestKey = `${String(params.id || "")}:${requestedApplyDecisionIds.join(",")}:${requestedCostDecisionIds.join(",")}:${requestedOpenRevision}:${requestedSupplyPlan}`;
     if (openedDecisionRequest.current === requestKey) return;
     openedDecisionRequest.current = requestKey;
     void openBomEditor(requestedApplyDecisionIds, requestedCostDecisionIds);
-  }, [decisionHistoryLoaded, openBomEditor, params.id, report, requestedApplyDecisionIds.join(","), requestedCostDecisionIds.join(","), requestedOpenRevision, session]);
+  }, [decisionHistoryLoaded, openBomEditor, params.id, report, requestedApplyDecisionIds.join(","), requestedCostDecisionIds.join(","), requestedOpenRevision, requestedSupplyPlan, session]);
 
   function applyDecisionCandidate(decision: DecisionRecord, candidateMpnValue?: string) {
     const currentMpn = decision.part_a.trim().toLowerCase();
@@ -1004,6 +1025,25 @@ function ReportPageInner() {
                     </article>
                   ))}</div> : null}
                   {revisionCostPlanMissing ? <div className="cv-error" role="alert">{revisionCostPlanMissing} selected cost decision{revisionCostPlanMissing === 1 ? " was" : "s were"} not available to preload. Reopen the Cost Optimization plan and try again.</div> : null}
+                </section>
+              ) : null}
+
+              {revisionSupplyPlan?.selected?.length ? (
+                <section className="cv-card pad cv-revision-cost-plan cv-revision-supply-plan" aria-label="Selected supply mitigation plan">
+                  <h3 className="cv-card-title">What-If supply mitigation plan</h3>
+                  <p className="cv-card-subtitle">These choices were recorded in the source revision's Engineering Decision history and are carried here for review. Approved alternate decisions are preloaded into the draft above; distributor choices do not change the BOM part number.</p>
+                  <div className="cv-revision-cost-plan-list">
+                    {revisionSupplyPlan.selected.map((item, index) => (
+                      <article key={`${String(item.mpn || "part")}-${index}`}>
+                        <div>
+                          <strong>{String(item.mpn || "Part")}{item.recommended_mpn && String(item.recommended_mpn).toLowerCase() !== String(item.mpn || "").toLowerCase() ? ` → ${String(item.recommended_mpn)}` : ""}</strong>
+                          <span>{String(item.supplier || item.mitigation || "Selected mitigation")} · {String(item.mitigation_type || "Supply source")}</span>
+                        </div>
+                        <strong className="cv-revision-cost-plan-savings">{item.available_stock === undefined ? "Stock n/r" : `${Number(item.available_stock || 0).toLocaleString()} units`}</strong>
+                        <small>{String(item.rationale || "Confirm the saved source evidence before release.")}</small>
+                      </article>
+                    ))}
+                  </div>
                 </section>
               ) : null}
 
