@@ -794,7 +794,6 @@ function SupplyRiskInner() {
                         part.longLead ? `Lead time ${part.leadWeeks}w` : null,
                         part.unverified ? "Stock unverified" : null,
                       ].filter(Boolean) as string[];
-                      const selectedId = selectedMitigations[part.key] || "";
                       return <tr key={part.key}>
                         <td><input type="checkbox" aria-label={`Select mitigation for ${part.mpn}`} checked={Boolean(selected)} disabled={!recommended || !simulatedInputsMatch} onChange={(event) => updateSelectedMitigation(part, event.target.checked ? recommended?.id || null : null)} /></td>
                         <td><strong>{part.mpn}</strong><small>{cleanUserText(part.manufacturer || "Manufacturer not recorded")} · {part.quantityPerBuild.toLocaleString()} per build</small></td>

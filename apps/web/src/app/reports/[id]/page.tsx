@@ -1031,7 +1031,7 @@ function ReportPageInner() {
               {revisionSupplyPlan?.selected?.length ? (
                 <section className="cv-card pad cv-revision-cost-plan cv-revision-supply-plan" aria-label="Selected supply mitigation plan">
                   <h3 className="cv-card-title">What-If supply mitigation plan</h3>
-                  <p className="cv-card-subtitle">These choices were recorded in the source revision's Engineering Decision history and are carried here for review. Approved alternate decisions are preloaded into the draft above; distributor choices do not change the BOM part number.</p>
+                  <p className="cv-card-subtitle">These choices were recorded in the source revision&apos;s Engineering Decision history and are carried here for review. Approved alternate decisions are preloaded into the draft above; distributor choices do not change the BOM part number.</p>
                   <div className="cv-revision-cost-plan-list">
                     {revisionSupplyPlan.selected.map((item, index) => (
                       <article key={`${String(item.mpn || "part")}-${index}`}>
