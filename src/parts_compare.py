@@ -2227,7 +2227,8 @@ def _public_compare_supplier_evidence(part: Mapping[str, Any]) -> dict[str, Any]
     output["supplier_offers"] = clean_rows(
         part.get("supplier_offers"),
         ("mpn", "distributor", "unit_price", "currency", "price_break_quantity",
-         "stock", "product_url", "retrieved_at", "lead_time_weeks"),
+         "minimum_order_quantity", "pack_quantity", "packaging", "stock",
+         "product_url", "retrieved_at", "lead_time_weeks"),
     )
     output["stock_evidence"] = clean_rows(
         part.get("stock_evidence"),

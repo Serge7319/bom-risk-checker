@@ -1267,7 +1267,11 @@ def build_cost_optimization(
                     and candidate_metrics["Lifecycle Guardrail"] == "Active"
                     and candidate_metrics["Compliance Guardrail"] == "RoHS / REACH verified"
                 )
-                if savings <= 0 and not replaces_lifecycle_risk:
+                # A lower unit price is relevant even when the distributor's
+                # MOQ or pack size makes the modeled invoice slightly higher.
+                # Keep that tradeoff visible instead of hiding the alternate.
+                unit_price_savings = candidate_price < baseline_price - 1e-9
+                if not unit_price_savings and not replaces_lifecycle_risk:
                     continue
                 candidate_risk_label, _candidate_risk_context = opportunity_risk(candidate_quote, candidate_purchase_qty)
                 seen_alternate_mpns.add(candidate_key)
@@ -1278,11 +1282,23 @@ def build_cost_optimization(
                         f"{current_currency} {savings:,.2f} lower invoice cost after recorded order multiples. "
                         "Refresh supplier and compliance evidence before purchase."
                     )
+                elif candidate_price < baseline_price:
+                    edr_reason = (
+                        f"Engineering decision {decision.get('id') or ''} approved {candidate_mpn} for comparison with "
+                        f"{reference['Part Number']}. The saved price is {current_currency} "
+                        f"{baseline_price - candidate_price:,.4g} lower per unit, but MOQ or pack rounding makes the "
+                        f"modeled invoice {current_currency} {abs(savings):,.2f} higher at this build quantity. "
+                        "Confirm the order multiple and current supplier quote before applying it."
+                    )
                 else:
+                    invoice_note = (
+                        f"The saved snapshot estimates a {current_currency} {abs(savings):,.2f} higher invoice"
+                        if savings < 0
+                        else "The saved snapshot estimates no invoice change"
+                    )
                     edr_reason = (
                         f"Engineering decision {decision.get('id') or ''} approved {candidate_mpn} for the obsolete or "
-                        f"end-of-life {reference['Part Number']}. The saved snapshot estimates a "
-                        f"{current_currency} {abs(savings):,.2f} higher invoice, while the alternate has Active lifecycle "
+                        f"end-of-life {reference['Part Number']}. {invoice_note}, while the alternate has Active lifecycle "
                         "and verified RoHS / REACH evidence. Review this lifecycle-mitigation cost before applying it."
                     )
                 opportunities.append({
@@ -1402,7 +1418,12 @@ def build_cost_optimization(
                     and candidate_metrics["Lifecycle Guardrail"] == "Active"
                     and candidate_metrics["Compliance Guardrail"] == "RoHS / REACH verified"
                 )
-                if savings <= 0 and not replaces_lifecycle_risk:
+                # Include an explicitly verified drop-in when its unit price
+                # improves at this build quantity, even if MOQ/pack rounding
+                # means the total invoice is not lower. The row reports that
+                # invoice delta honestly as savings or added cost.
+                unit_price_savings = candidate_price < baseline_price - 1e-9
+                if not unit_price_savings and not replaces_lifecycle_risk:
                     continue
                 seen_alternate_mpns.add(candidate_key)
                 candidate_risk_label, candidate_risk_context = opportunity_risk(

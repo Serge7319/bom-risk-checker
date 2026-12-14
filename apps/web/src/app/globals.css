@@ -9167,6 +9167,7 @@ button {
 .cv-cost-kpi-value.is-amber { color: #a96912; }
 .cv-cost-kpi-value small { color: #637991; font-size: 12px; font-weight: 720; letter-spacing: 0; }
 .cv-cost-kpi-detail { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; min-height: 18px; color: #708198; font-size: 10px; white-space: nowrap; }
+.cv-cost-unit-coverage { color: #8997a8; font-size: 9px; font-weight: 650; }
 .cv-cost-pill { display: inline-flex; flex: none; align-items: center; gap: 4px; max-width: 100%; padding: 4px 7px; border-radius: 999px; font-size: 9px; font-weight: 760; white-space: nowrap; }
 .cv-cost-pill.green { background: #e9f8f0; color: #167b56; }
 .cv-cost-pill.amber { background: #fff4df; color: #a46813; }
@@ -9191,6 +9192,8 @@ button {
 .cv-cost-table td strong { color: #2c4563; font-size: 10px; font-weight: 780; }
 .cv-cost-table td small { display: block; max-width: 260px; overflow: hidden; margin-top: 3px; color: #7b8ba0; font-size: 9px; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .cv-cost-table td .cv-cost-pill { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.cv-cost-lever-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; max-width: 240px; }
+.cv-cost-lever-badges .cv-cost-pill { max-width: 180px; }
 .cv-cost-table .cv-cost-click-row { cursor: pointer; transition: background-color .12s ease; }
 .cv-cost-table .cv-cost-click-row:hover { background: #f8fbff; }
 .cv-cost-table .cv-cost-click-row:focus-visible { outline: 2px solid #8db4f1; outline-offset: -2px; }

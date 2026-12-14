@@ -21,6 +21,7 @@ import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 
 type CostRow = Record<string, unknown>;
+type OpportunityGroup = { key: string; primary: CostRow; options: CostRow[]; levers: string[] };
 type CostTab = "all" | "price-breaks" | "alternates" | "drivers" | "unpriced";
 type CostDrawerSelection = { kind: "opportunity" | "driver" | "unpriced"; row: CostRow };
 type CostOptimizationViewCache = {
@@ -452,7 +453,7 @@ function CostOptimizationInner() {
   const userEnteredPriceCount = Number(opt.user_entered_price_count || 0);
   const coverage = componentCount ? Math.round((pricedCount / componentCount) * 100) : 0;
   const currencies = (opt.currencies || []) as string[];
-  const currency = String(opt.currency || "");
+  const currency = String(opt.currency || (currencies.length === 1 ? currencies[0] : ""));
   const partial = pricedCount < componentCount;
   const enteredTarget = Number(targetCost);
   const normalizedEnteredTarget =
@@ -469,20 +470,40 @@ function CostOptimizationInner() {
     if (mpn) query.set("part_number", String(mpn));
     return `/procurement?${query.toString()}`;
   };
-  const selectedRows = opportunities.filter((row) => selectedOpportunityIds.includes(String(row["Opportunity ID"] || "")));
-  const filteredOpportunities = [...opportunities]
-    .filter((row) => optimizeFor !== "drop-in" || (
-      String(row["Recommended Part Number"] || row["Part Number"] || "").trim().toLowerCase()
-        === String(row["Part Number"] || "").trim().toLowerCase()
-      || (row["Lever"] === "Approved EDR alternate"
-        && row["Drop-In Qualified"] === true
-        && row["Lifecycle Guardrail"] === "Active"
-        && row["Compliance Guardrail"] === "RoHS / REACH verified")
-      || (row["Lever"] === "Verified drop-in alternate"
-        && row["Drop-In Qualified"] === true
-        && row["Lifecycle Guardrail"] === "Active"
-        && row["Compliance Guardrail"] === "RoHS / REACH verified")
-    ))
+  const isPriceBreakOption = (row: CostRow) => /price.break/i.test(String(row.Lever || row.Category || ""));
+  const isDropInOption = (row: CostRow) => {
+    const original = normalizedMpn(row["Part Number"]);
+    const recommended = normalizedMpn(row["Recommended Part Number"] || row["Part Number"]);
+    const lever = String(row.Lever || "").toLowerCase();
+    return original !== recommended && (
+      lever.includes("approved edr alternate")
+      || (lever.includes("verified drop-in alternate") && row["Drop-In Qualified"] === true)
+      || (lever.includes("packaging variant") && row["Drop-In Qualified"] === true)
+    );
+  };
+  const selectedRows: CostRow[] = [];
+  const selectedPartKeys = new Set<string>();
+  for (const selectedId of selectedOpportunityIds) {
+    const row = opportunities.find((item) => String(item["Opportunity ID"] || "") === selectedId);
+    if (!row) continue;
+    const key = `${String(row["Analysis ID"] || activeAnalysisId || "")}::${normalizedMpn(row["Part Number"])}`;
+    if (selectedPartKeys.has(key)) continue;
+    selectedPartKeys.add(key);
+    selectedRows.push(row);
+  }
+  const filteredOpportunityOptions = [...opportunities]
+    .filter((row) => {
+      if (optimizeFor !== "drop-in") return true;
+      const original = normalizedMpn(row["Part Number"]);
+      const recommended = normalizedMpn(row["Recommended Part Number"] || row["Part Number"]);
+      const lever = String(row.Lever || "").toLowerCase();
+      return original === recommended
+        || lever.includes("approved edr alternate")
+        || (lever.includes("verified drop-in alternate") && row["Drop-In Qualified"] === true
+          && row["Lifecycle Guardrail"] === "Active"
+          && row["Compliance Guardrail"] === "RoHS / REACH verified")
+        || (lever.includes("packaging variant") && row["Drop-In Qualified"] === true);
+    })
     .sort((a, b) => {
       const netSavings = (row: CostRow) => {
         const id = String(row["Opportunity ID"] || "");
@@ -498,16 +519,22 @@ function CostOptimizationInner() {
       }
       return String(a["Part Number"] || "").localeCompare(String(b["Part Number"] || ""));
     });
-  const priceBreakRows = filteredOpportunities.filter((row) => /price.break/i.test(String(row.Lever || row.Category || "")));
-  const dropInRows = filteredOpportunities.filter((row) => {
-    const original = normalizedMpn(row["Part Number"]);
-    const recommended = normalizedMpn(row["Recommended Part Number"] || row["Part Number"]);
-    return String(row.Lever || "").toLowerCase().includes("approved edr alternate")
-      || (String(row.Lever || "").toLowerCase().includes("verified drop-in alternate") && row["Drop-In Qualified"] === true)
-      || String(row.Lever || "").toLowerCase().includes("packaging variant")
-      || (original !== recommended && row["Guardrail Level"] === "Clear");
-  });
-  const visibleOpportunities = activeTab === "price-breaks"
+  const opportunityGroupMap = new Map<string, OpportunityGroup>();
+  for (const row of filteredOpportunityOptions) {
+    const key = `${String(row["Analysis ID"] || activeAnalysisId || "")}::${normalizedMpn(row["Part Number"])}`;
+    const lever = String(row.Lever || row.Category || "Cost review");
+    const existing = opportunityGroupMap.get(key);
+    if (existing) {
+      existing.options.push(row);
+      if (!existing.levers.includes(lever)) existing.levers.push(lever);
+    } else {
+      opportunityGroupMap.set(key, { key, primary: row, options: [row], levers: [lever] });
+    }
+  }
+  const filteredOpportunities = [...opportunityGroupMap.values()];
+  const priceBreakRows = filteredOpportunities.filter((group) => group.options.some(isPriceBreakOption));
+  const dropInRows = filteredOpportunities.filter((group) => group.options.some(isDropInOption));
+  const visibleOpportunityGroups = activeTab === "price-breaks"
     ? priceBreakRows
     : activeTab === "alternates"
       ? dropInRows
@@ -522,24 +549,29 @@ function CostOptimizationInner() {
   }, {});
   const selectedNetSavings = selectedRows.length === 0
     ? 0
-    : selectedCurrencies.length === 1 ? selectedNetByCurrency[selectedCurrencies[0]] || 0 : null;
+    : selectedCurrencies.length === 1 && (!currency || selectedCurrencies[0] === currency.toUpperCase())
+      ? selectedNetByCurrency[selectedCurrencies[0]] || 0
+      : null;
   const selectedLeadDeltas = selectedRows
     .map((row) => Number(row["Lead Time Delta Weeks"]))
     .filter(Number.isFinite);
   const averageLeadDelta = selectedLeadDeltas.length
     ? selectedLeadDeltas.reduce((sum, value) => sum + value, 0) / selectedLeadDeltas.length
     : null;
-  const baselineRunCost = opt.production_run_cost === null || opt.production_run_cost === undefined
+  const buildQuantity = Number(opt.build_quantity || qty);
+  const pricedSubtotalsPerBuild = (opt.priced_subtotals_per_build || {}) as Record<string, unknown>;
+  const pricedSubtotalCurrencies = Object.keys(pricedSubtotalsPerBuild);
+  const baselineUnitCost = opt.current_cost_per_build === null || opt.current_cost_per_build === undefined
+    ? pricedSubtotalCurrencies.length === 1 ? Number(pricedSubtotalsPerBuild[pricedSubtotalCurrencies[0]]) : null
+    : Number(opt.current_cost_per_build);
+  const baselineRunCost = baselineUnitCost === null
     ? null
-    : Number(opt.production_run_cost);
+    : baselineUnitCost * buildQuantity;
   const projectedRunCost = baselineRunCost !== null && selectedNetSavings !== null
     ? baselineRunCost - selectedNetSavings
     : null;
-  const projectedUnitCost = projectedRunCost !== null && Number(opt.build_quantity || qty) > 0
-    ? projectedRunCost / Number(opt.build_quantity || qty)
-    : null;
-  const baselineUnitCost = baselineRunCost !== null && Number(opt.build_quantity || qty) > 0
-    ? baselineRunCost / Number(opt.build_quantity || qty)
+  const projectedUnitCost = projectedRunCost !== null && buildQuantity > 0
+    ? projectedRunCost / buildQuantity
     : null;
   const guardrailRows = selectedRows.length ? selectedRows : optimizationRows;
   const verifiedGuardrailCount = guardrailRows.filter((row) => {
@@ -580,6 +612,14 @@ function CostOptimizationInner() {
       .filter((row, index, rows) => rows.findIndex((candidate) => (
         normalizedMpn(candidate["Recommended Part Number"]) === normalizedMpn(row["Recommended Part Number"])
       )) === index)
+    : [];
+  const drawerSecondaryOpportunityRows = drawerSelection
+    ? opportunities.filter((row) => (
+      normalizedMpn(row["Part Number"]) === normalizedMpn(drawerOriginalMpn)
+      && String(row["Analysis ID"] || activeAnalysisId || "") === String(drawerSelection.row["Analysis ID"] || activeAnalysisId || "")
+      && String(row["Opportunity ID"] || "") !== String(drawerSelection.row["Opportunity ID"] || "")
+      && !drawerAlternateRows.some((alternate) => String(alternate["Opportunity ID"] || "") === String(row["Opportunity ID"] || ""))
+    ))
     : [];
   const drawerComparisonRows: CostRow[] = drawerAlternateRows.flatMap((row): CostRow[] => (
     Array.isArray(row["Candidate Comparison Evidence"])
@@ -651,18 +691,34 @@ function CostOptimizationInner() {
   function toggleOpportunity(row: CostRow, checked: boolean) {
     const id = String(row["Opportunity ID"] || "");
     const originalMpn = normalizedMpn(row["Part Number"]);
-    const originalManufacturer = normalizedMpn(row.Manufacturer);
+    const originalAnalysis = String(row["Analysis ID"] || activeAnalysisId || "");
     if (!id) return;
     setSelectedOpportunityIds((current) => {
       if (!checked) return current.filter((value) => value !== id);
       const withoutConflict = current.filter((value) => {
         const selected = opportunities.find((item) => String(item["Opportunity ID"] || "") === value);
         return !selected
-          || normalizedMpn(selected["Part Number"]) !== originalMpn
-          || normalizedMpn(selected.Manufacturer) !== originalManufacturer;
+          || String(selected["Analysis ID"] || activeAnalysisId || "") !== originalAnalysis
+          || normalizedMpn(selected["Part Number"]) !== originalMpn;
       });
       return [...withoutConflict, id];
     });
+  }
+
+  function toggleOpportunityGroup(group: OpportunityGroup, checked: boolean, preferredRow = group.primary) {
+    const primary = preferredRow;
+    if (checked) {
+      toggleOpportunity(primary, true);
+      return;
+    }
+    const analysisId = String(primary["Analysis ID"] || activeAnalysisId || "");
+    const mpn = normalizedMpn(primary["Part Number"]);
+    setSelectedOpportunityIds((current) => current.filter((id) => {
+      const selected = opportunities.find((row) => String(row["Opportunity ID"] || "") === id);
+      return !selected
+        || String(selected["Analysis ID"] || activeAnalysisId || "") !== analysisId
+        || normalizedMpn(selected["Part Number"]) !== mpn;
+    }));
   }
 
   function openCostDrawer(kind: CostDrawerSelection["kind"], row: CostRow) {
@@ -874,10 +930,17 @@ function CostOptimizationInner() {
                 ) : null}
               </strong>
               <div className="cv-cost-kpi-detail">
-                Unit Cost: {projectedUnitCost === null ? "—" : formatMoney(projectedUnitCost, currency)} vs. {baselineUnitCost === null ? "—" : formatMoney(baselineUnitCost, currency)} baseline
+                {partial ? "Priced-line unit cost: " : "Unit Cost: "}{projectedUnitCost === null ? "—" : formatMoney(projectedUnitCost, currency)} vs. {baselineUnitCost === null ? "—" : formatMoney(baselineUnitCost, currency)} baseline
+                {partial ? <span className="cv-cost-unit-coverage">{pricedCount}/{componentCount} BOM lines priced</span> : null}
                 {normalizedEnteredTarget !== null && projectedUnitCost !== null ? (
-                  <span className={`cv-cost-pill ${projectedUnitCost <= normalizedEnteredTarget ? "green" : "amber"}`}>
-                    {projectedUnitCost <= normalizedEnteredTarget ? "On Target" : `${formatMoney(projectedUnitCost - normalizedEnteredTarget, currency)} over target`}
+                  <span className={`cv-cost-pill ${partial || projectedUnitCost > normalizedEnteredTarget ? "amber" : "green"}`}>
+                    {partial
+                      ? projectedUnitCost <= normalizedEnteredTarget
+                        ? "Below target · partial"
+                        : `${formatMoney(projectedUnitCost - normalizedEnteredTarget, currency)} over · partial`
+                      : projectedUnitCost <= normalizedEnteredTarget
+                        ? "On Target"
+                        : `${formatMoney(projectedUnitCost - normalizedEnteredTarget, currency)} over target`}
                   </span>
                 ) : null}
               </div>
@@ -972,10 +1035,25 @@ function CostOptimizationInner() {
                   </tr>;
                 })}</tbody>
               </table></div> : <EmptyState icon="cost" title="No unpriced lines" body="Every BOM line has a saved price applicable at this build quantity." />
-            ) : visibleOpportunities.length ? (
+            ) : visibleOpportunityGroups.length ? (
               <div className="cv-cost-table-wrap"><table className="cv-cost-table">
                 <thead><tr><th>Select</th><th>Original part</th><th>Lever</th><th>Recommended option</th><th>Current → optimized cost</th><th>Added cost</th><th>Net savings</th><th>Guardrails</th><th>Inspect</th></tr></thead>
-                <tbody>{visibleOpportunities.map((row, index) => {
+                <tbody>{visibleOpportunityGroups.map((group, index) => {
+                  const selectedForGroup = selectedRows.find((selected) => (
+                    String(selected["Analysis ID"] || activeAnalysisId || "") === String(group.primary["Analysis ID"] || activeAnalysisId || "")
+                    && normalizedMpn(selected["Part Number"]) === normalizedMpn(group.primary["Part Number"])
+                  ));
+                  const categoryOption = activeTab === "price-breaks"
+                    ? group.options.find(isPriceBreakOption)
+                    : activeTab === "alternates"
+                      ? group.options.find(isDropInOption)
+                      : null;
+                  const selectedMatchesView = selectedForGroup && (
+                    activeTab === "all"
+                    || (activeTab === "price-breaks" && isPriceBreakOption(selectedForGroup))
+                    || (activeTab === "alternates" && isDropInOption(selectedForGroup))
+                  );
+                  const row = (selectedMatchesView ? selectedForGroup : null) || categoryOption || group.primary;
                   const mpn = String(row["Part Number"] || "");
                   const recommendedMpn = String(row["Recommended Part Number"] || mpn);
                   const opportunityId = String(row["Opportunity ID"] || "");
@@ -983,11 +1061,15 @@ function CostOptimizationInner() {
                   const alreadyRecorded = decisions.some((decision) => costDecisionKey(String(decision.opportunity_id || ""), decision.adjustment_costs) === costDecisionKey(opportunityId, adjustment));
                   const netAfterAdjustment = Number(row["Estimated Run Savings"] || 0) - adjustment;
                   const extraQty = Number(row["Extra Quantity"] || 0);
-                  return <tr key={opportunityId || `${mpn}-${String(row.Category)}-${index}`} className="cv-cost-click-row" tabIndex={0} onClick={() => openCostDrawer("opportunity", row)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openCostDrawer("opportunity", row); } }}>
-                    <td><input type="checkbox" aria-label={`Select savings option for ${mpn}`} checked={selectedOpportunityIds.includes(opportunityId)} onClick={(event) => event.stopPropagation()} onChange={(event) => toggleOpportunity(row, event.target.checked)} /></td>
+                  const groupSelected = selectedRows.some((selected) => (
+                    String(selected["Analysis ID"] || activeAnalysisId || "") === String(row["Analysis ID"] || activeAnalysisId || "")
+                    && normalizedMpn(selected["Part Number"]) === normalizedMpn(mpn)
+                  ));
+                  return <tr key={group.key || opportunityId || `${mpn}-${String(row.Category)}-${index}`} className="cv-cost-click-row" tabIndex={0} onClick={() => openCostDrawer("opportunity", row)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openCostDrawer("opportunity", row); } }}>
+                    <td><input type="checkbox" aria-label={`Select savings option for ${mpn}`} checked={groupSelected} onClick={(event) => event.stopPropagation()} onChange={(event) => toggleOpportunityGroup(group, event.target.checked, row)} /></td>
                     <td><strong>{mpn}</strong><small>{cleanUserText(String(row.Manufacturer || "Manufacturer not recorded"))} · {Number(row["Required Order Quantity"] || 0).toLocaleString()} required</small></td>
-                    <td><span className="cv-cost-pill blue">{cleanUserText(String(row.Lever || row.Category || "Cost review"))}</span>{row["Portfolio BOM Count"] ? <small>{Number(row["Portfolio BOM Count"])} BOMs · {Number(row["Portfolio Pool Units"] || 0).toLocaleString()} pooled</small> : null}</td>
-                    <td><strong>{recommendedMpn}</strong><small>{cleanUserText(String(row["Current Supplier"] || "Current supplier"))} → {cleanUserText(String(row.Supplier || "Supplier not recorded"))}</small><small>Buy {Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0).toLocaleString()}{extraQty ? ` · ${extraQty.toLocaleString()} spare` : ""}{row["Target Pack Quantity"] ? ` · pack ${Number(row["Target Pack Quantity"]).toLocaleString()}` : ""}</small></td>
+                    <td><div className="cv-cost-lever-badges">{group.levers.map((lever) => <span key={lever} className="cv-cost-pill blue">{cleanUserText(lever)}</span>)}</div>{row["Portfolio BOM Count"] ? <small>{Number(row["Portfolio BOM Count"])} BOMs · {Number(row["Portfolio Pool Units"] || 0).toLocaleString()} pooled</small> : null}</td>
+                    <td><strong>{recommendedMpn}</strong><small>{cleanUserText(String(row["Current Supplier"] || "Current supplier"))} → {cleanUserText(String(row.Supplier || "Supplier not recorded"))}</small><small>Buy {Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0).toLocaleString()}{extraQty ? ` · ${extraQty.toLocaleString()} spare` : ""}{row["Target Pack Quantity"] ? ` · pack ${Number(row["Target Pack Quantity"]).toLocaleString()}` : ""}</small>{selectedForGroup && String(selectedForGroup["Opportunity ID"] || "") !== String(row["Opportunity ID"] || "") ? <small>Selected in plan: {cleanUserText(String(selectedForGroup.Lever || "Cost option"))} · {cleanUserText(String(selectedForGroup["Recommended Part Number"] || selectedForGroup["Part Number"] || ""))}</small> : null}</td>
                     <td>{formatMoney(row["Current Build Cost"], row.Currency)} → {formatMoney(row["Optimized Build Cost"], row.Currency)}</td>
                     <td><input type="number" aria-label={`Add one-time costs for ${mpn}`} min="0" step="0.01" value={adjustmentByOpportunity[opportunityId] || ""} placeholder="$0.00" onClick={(event) => event.stopPropagation()} onChange={(event) => setAdjustmentByOpportunity((current) => ({ ...current, [opportunityId]: event.target.value }))} /></td>
                     <td><strong className={netAfterAdjustment > 0 ? "cv-cost-positive" : "cv-cost-caution"}>{netAfterAdjustment > 0 ? `Save ${formatMoney(netAfterAdjustment, row.Currency)}` : netAfterAdjustment < 0 ? `${formatMoney(Math.abs(netAfterAdjustment), row.Currency)} added cost` : "Break-even"}</strong><small>{(Number(row["Savings Rate"] || 0) * 100).toFixed(1)}% before fees</small></td>
@@ -1057,6 +1139,31 @@ function CostOptimizationInner() {
                     </div>
                     <p className="cv-cost-drawer-note">The saved BOM snapshot may not contain a price at every break. Ask the distributor for a current quote before ordering.</p>
                   </section>
+
+                  {drawerSecondaryOpportunityRows.length ? (
+                    <section className="cv-cost-drawer-section">
+                      <div className="cv-cost-drawer-section-heading">
+                        <div><h3>Other savings options for this part</h3><p>Choose one sourcing or quantity scenario. Selecting an option replaces any other selected scenario for this MPN.</p></div>
+                      </div>
+                      <div className="cv-cost-table-wrap">
+                        <table className="cv-cost-table cv-cost-alternate-table">
+                          <thead><tr><th>Lever</th><th>Recommended option / source</th><th>Current → optimized</th><th>Net impact</th><th></th></tr></thead>
+                          <tbody>{drawerSecondaryOpportunityRows.map((row) => {
+                            const opportunityId = String(row["Opportunity ID"] || "");
+                            const isSelected = selectedOpportunityIds.includes(opportunityId);
+                            const savings = Number(row["Estimated Run Savings"] || 0) - adjustmentAmount(adjustmentByOpportunity[opportunityId]);
+                            return <tr key={opportunityId}>
+                              <td><span className="cv-cost-pill blue">{cleanUserText(String(row.Lever || row.Category || "Cost review"))}</span></td>
+                              <td><strong>{cleanUserText(String(row["Recommended Part Number"] || drawerOriginalMpn))}</strong><small>{cleanUserText(String(row.Supplier || "Supplier not recorded"))} · Buy {Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0).toLocaleString()}</small></td>
+                              <td>{formatMoney(row["Current Build Cost"], row.Currency)} → {formatMoney(row["Optimized Build Cost"], row.Currency)}</td>
+                              <td><strong className={savings > 0 ? "cv-cost-positive" : "cv-cost-caution"}>{savings > 0 ? `Save ${formatMoney(savings, row.Currency)}` : savings < 0 ? `${formatMoney(Math.abs(savings), row.Currency)} added cost` : "Break-even"}</strong></td>
+                              <td><button type="button" className={`cv-button small ${isSelected ? "secondary" : "primary"}`} aria-pressed={isSelected} disabled={!calculationMatchesInputs} onClick={() => { toggleOpportunity(row, true); setActiveTab("all"); }}>{isSelected ? "Selected" : "Select for Savings Plan"}</button></td>
+                            </tr>;
+                          })}</tbody>
+                        </table>
+                      </div>
+                    </section>
+                  ) : null}
 
                   <section className="cv-cost-drawer-section">
                     <div className="cv-cost-drawer-section-heading">
