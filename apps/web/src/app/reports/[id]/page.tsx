@@ -497,6 +497,7 @@ function ReportPageInner() {
     setRevisionCostDecisions([]);
     setRevisionCostPlanMissing(0);
     setRevisionSupplyPlan(null);
+    let supplyPlanForDraft: SupplyMitigationPlan | null = null;
     try {
       const currentId = String(report.analysis_id || report.id || "");
       if (requestedSupplyPlan && typeof window !== "undefined") {
@@ -504,7 +505,10 @@ function ReportPageInner() {
           const storedPlan = window.sessionStorage.getItem(`cadivor:supply-mitigation-plan:${currentId}`);
           if (storedPlan) {
             const parsed = JSON.parse(storedPlan) as SupplyMitigationPlan;
-            if (Array.isArray(parsed.selected) && parsed.selected.length) setRevisionSupplyPlan(parsed);
+            if (Array.isArray(parsed.selected) && parsed.selected.length) {
+              supplyPlanForDraft = parsed;
+              setRevisionSupplyPlan(parsed);
+            }
           }
         } catch {
           setRevisionSupplyPlan(null);
@@ -534,6 +538,20 @@ function ReportPageInner() {
         (project) => String(project.id || "") === String(report.project_id || ""),
       )?.name;
       let initialRows = editableRows(report.parts || []);
+      const proposedAlternateRows = (supplyPlanForDraft?.selected || []).filter((item) =>
+        String(item.mitigation_type || "") === "live-alternate"
+        && String(item.mpn || "").trim()
+        && String(item.recommended_mpn || "").trim()
+        && String(item.recommended_mpn).trim().toLowerCase() !== String(item.mpn).trim().toLowerCase(),
+      );
+      for (const item of proposedAlternateRows) {
+        const original = String(item.mpn || "").trim().toLowerCase();
+        const replacement = String(item.recommended_mpn || "").trim();
+        if (initialRows.some((row) => row.mpn.trim().toLowerCase() === replacement.toLowerCase())) continue;
+        initialRows = initialRows.map((row) => row.mpn.trim().toLowerCase() !== original
+          ? row
+          : { ...row, mpn: replacement, manufacturer: String(item.recommended_manufacturer || "").trim() || row.manufacturer });
+      }
       const requestedIds = (Array.isArray(applyDecisionIds) ? applyDecisionIds : applyDecisionIds ? [applyDecisionIds] : [])
         .map((value) => String(value || "").trim())
         .filter(Boolean);
@@ -1031,7 +1049,7 @@ function ReportPageInner() {
               {revisionSupplyPlan?.selected?.length ? (
                 <section className="cv-card pad cv-revision-cost-plan cv-revision-supply-plan" aria-label="Selected supply mitigation plan">
                   <h3 className="cv-card-title">What-If supply mitigation plan</h3>
-                  <p className="cv-card-subtitle">These choices were recorded in the source revision&apos;s Engineering Decision history and are carried here for review. Approved alternate decisions are preloaded into the draft above; distributor choices do not change the BOM part number.</p>
+                  <p className="cv-card-subtitle">These choices were recorded in the source revision&apos;s Engineering Decision history and are carried here for review. Previously approved alternates are preloaded; selected live drop-in candidates are prefilled as draft changes and still require engineering approval before release. Distributor and manual stock choices do not change the BOM part number.</p>
                   <div className="cv-revision-cost-plan-list">
                     {revisionSupplyPlan.selected.map((item, index) => (
                       <article key={`${String(item.mpn || "part")}-${index}`}>

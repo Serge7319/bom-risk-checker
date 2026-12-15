@@ -3049,7 +3049,9 @@ def _quote_number(value: Any, label: str, *, positive: bool = True, integer: boo
     return int(number) if integer else number
 
 
-def _normalized_price_breaks(body: dict[str, Any]) -> list[dict[str, Any]]:
+def _normalized_price_breaks(
+    body: dict[str, Any], *, allow_zero_price: bool = False
+) -> list[dict[str, Any]]:
     raw_breaks = body.get("price_breaks")
     if raw_breaks is None:
         unit_price = body.get("unit_price")
@@ -3065,7 +3067,11 @@ def _normalized_price_breaks(body: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(raw, dict):
             raise ValueError(f"Price break {index} is invalid.")
         quantity = _quote_number(raw.get("quantity"), f"Price break {index} quantity", integer=True)
-        price = _quote_number(raw.get("unit_price"), f"Price break {index} unit price")
+        price = _quote_number(
+            raw.get("unit_price"),
+            f"Price break {index} unit price",
+            positive=not allow_zero_price,
+        )
         if quantity is None or price is None:
             raise ValueError(f"Enter both quantity and unit price for price break {index}.")
         if quantity in seen_quantities:
@@ -3157,7 +3163,8 @@ def _prepare_procurement_quote_record(
     if currency and not re.fullmatch(r"[A-Z]{3}", currency):
         raise ValueError("Currency must be a three-letter code such as USD.")
 
-    price_breaks = _normalized_price_breaks(body)
+    stock_override = body.get("stock_override") is True
+    price_breaks = _normalized_price_breaks(body, allow_zero_price=stock_override)
     if price_breaks and not currency:
         raise ValueError("Choose a currency for the quoted prices.")
     minimum_order_quantity = _quote_number(
@@ -3190,6 +3197,8 @@ def _prepare_procurement_quote_record(
         requested_part.get("Manufacturer") or requested_part.get("manufacturer") or ""
     ).strip()
     exact_mpn = offered_mpn.casefold() == canonical_mpn.casefold()
+    if stock_override and (not exact_mpn or stock is None or stock <= 0):
+        raise ValueError("On-hand or broker inventory must be recorded against the exact BOM MPN with a positive available quantity.")
     exact_manufacturer = bool(canonical_manufacturer) and (
         offered_manufacturer.casefold() == canonical_manufacturer.casefold()
     )
@@ -3225,7 +3234,12 @@ def _prepare_procurement_quote_record(
         "source_url": source_url,
         "notes": notes,
         "recorded_by": str(ctx.get("user_id") or ""),
-        "evidence_kind": "user_entered_supplier_quote",
+        "evidence_kind": (
+            "user_entered_inventory_override"
+            if stock_override
+            else "user_entered_supplier_quote"
+        ),
+        "stock_override": stock_override,
     }
 
 
@@ -3650,6 +3664,255 @@ async def supply_risk_post(request: Request) -> JSONResponse:
         )
     except WorkspaceAccessError:
         return _json({"detail": "Report not found"}, 404)
+
+
+async def supply_risk_refresh_post(request: Request) -> JSONResponse:
+    """Refresh exact BOM stock and candidate evidence through configured suppliers."""
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Refresh payload must be an object."}, 400)
+    analysis_id = str(body.get("analysis_id") or "").strip()
+    raw_parts = body.get("parts")
+    if not analysis_id or not isinstance(raw_parts, list) or not raw_parts or len(raw_parts) > 100:
+        return _json({"detail": "Select a saved BOM and between one and 100 parts to refresh."}, 400)
+    try:
+        report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
+    except WorkspaceAccessError:
+        report = None
+    if not report:
+        return _json({"detail": "Report not found."}, 404)
+
+    def normalized_mpn(value: Any) -> str:
+        from src.normalizer import normalize_part_number
+
+        return normalize_part_number(str(value or "").strip())
+
+    report_parts = [row for row in report.get("parts") or [] if isinstance(row, dict)]
+    requested: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw in raw_parts:
+        if not isinstance(raw, dict):
+            continue
+        mpn = str(raw.get("mpn") or "").strip()
+        manufacturer = str(raw.get("manufacturer") or "").strip()
+        if not mpn:
+            continue
+        match = next((row for row in report_parts
+            if normalized_mpn(row.get("MPN") or row.get("mpn") or row.get("Part Number")) == normalized_mpn(mpn)
+            and (not manufacturer or str(row.get("Manufacturer") or row.get("manufacturer") or "").strip().casefold() == manufacturer.casefold())), None)
+        if not match:
+            return _json({"detail": f"{mpn} is not in the selected saved BOM."}, 400)
+        canonical_mpn = str(match.get("MPN") or match.get("mpn") or match.get("Part Number") or mpn).strip()
+        canonical_manufacturer = str(match.get("Manufacturer") or match.get("manufacturer") or manufacturer).strip()
+        identity = (normalized_mpn(canonical_mpn), canonical_manufacturer.casefold())
+        if identity in seen:
+            continue
+        seen.add(identity)
+        requested.append({
+            "mpn": canonical_mpn,
+            "manufacturer": canonical_manufacturer,
+            "description": str(match.get("Description") or match.get("description") or ""),
+            "category": str(match.get("Category") or match.get("category") or match.get("component_type") or ""),
+            "quantity": match.get("quantity_per_parent") or match.get("Quantity per Parent") or match.get("Quantity") or match.get("quantity") or 1,
+            "quantity_per_parent": match.get("quantity_per_parent") or match.get("Quantity per Parent") or match.get("Quantity") or match.get("quantity") or 1,
+            "effective_quantity": match.get("effective_quantity") or match.get("Effective Quantity") or match.get("quantity_per_parent") or match.get("Quantity per Parent") or match.get("Quantity") or match.get("quantity") or 1,
+            "parent_mpn": match.get("Parent MPN") or match.get("parent_mpn") or "",
+            "line_type": match.get("Line Type") or match.get("line_type") or "part",
+            "source_row": match,
+        })
+
+    from apps.api.legacy_supplier_workflow import (
+        _part_analysis,
+        _part_data_for_row,
+        configured_supplier_count,
+        production_analysis_enabled,
+    )
+    enabled = bool(production_analysis_enabled() and configured_supplier_count() > 0)
+    if not enabled:
+        return _json({
+            "ok": True,
+            "analysis_id": analysis_id,
+            "live_lookup_enabled": False,
+            "configured_supplier_count": configured_supplier_count(),
+            "refreshed_count": 0,
+            "parts": [],
+            "gap": "Live supplier refresh is unavailable in this environment. Add warehouse or broker stock as a clearly labeled planning input.",
+        })
+
+    def refresh_one(row: dict[str, Any]) -> dict[str, Any]:
+        from src.normalizer import normalize_part_number
+
+        mpn = row["mpn"]
+        manufacturer = row["manufacturer"]
+        lookup_row = {key: value for key, value in row.items() if key != "source_row"}
+        exact = _part_data_for_row(lookup_row)
+        analysis = _part_analysis(lookup_row, part_data=exact, search_alternatives=True)
+        exact_identity_verified = bool(exact.get("supplier_data_verified"))
+        supplier_results = exact.get("all_supplier_results") if isinstance(exact.get("all_supplier_results"), list) else []
+        offers: list[dict[str, Any]] = []
+        for item in supplier_results:
+            if not isinstance(item, dict):
+                continue
+            source = str(item.get("source") or "").strip()
+            source_key = re.sub(r"[^a-z0-9]", "", source.casefold())
+            if not any(name in source_key for name in ("digikey", "mouser", "newark", "element14", "farnell")):
+                continue
+            if str(item.get("provider_status") or "").casefold() not in {"available", "ok"}:
+                continue
+            if normalized_mpn(item.get("manufacturer_part_number") or item.get("mpn")) != normalized_mpn(mpn):
+                continue
+            returned_manufacturer = str(item.get("manufacturer") or "").strip()
+            if manufacturer and returned_manufacturer:
+                from apps.api.manufacturer_identity import manufacturers_match
+                if not manufacturers_match(manufacturer, returned_manufacturer, mpn=mpn):
+                    continue
+            if not exact_identity_verified:
+                continue
+            stock_value = item.get("stock_total")
+            try:
+                stock = int(float(stock_value)) if stock_value not in (None, "") else None
+            except (TypeError, ValueError, OverflowError):
+                stock = None
+            if stock is None:
+                continue
+            price_value = item.get("unit_price")
+            try:
+                price = float(price_value) if price_value not in (None, "") else None
+                if price is not None and (not math.isfinite(price) or price <= 0):
+                    price = None
+            except (TypeError, ValueError, OverflowError):
+                price = None
+            lead_value = item.get("lead_time_weeks")
+            try:
+                lead = float(lead_value) if lead_value not in (None, "") else None
+                if lead is not None and (not math.isfinite(lead) or lead < 0):
+                    lead = None
+            except (TypeError, ValueError, OverflowError):
+                lead = None
+            offers.append({
+                "supplier": source,
+                "offered_mpn": str(item.get("manufacturer_part_number") or mpn),
+                "manufacturer": returned_manufacturer,
+                "stock": stock,
+                "unit_price": price,
+                "currency": str(item.get("unit_price_currency") or item.get("currency") or "USD"),
+                "lead_time_weeks": lead,
+                "product_url": str(item.get("product_detail_url") or item.get("source_url") or ""),
+                "retrieved_at": str(item.get("retrieved_at") or exact.get("retrieved_at") or datetime.now(timezone.utc).isoformat()),
+                "is_current": True,
+                "stock_verified": True,
+                "evidence_class": "live-authorized-supplier",
+            })
+
+        raw_alternates = analysis.get("Alternate Candidates") or analysis.get("alternate_candidates") or []
+        alternates: list[dict[str, Any]] = []
+        if isinstance(raw_alternates, list):
+            for candidate in raw_alternates:
+                if not isinstance(candidate, dict):
+                    continue
+                compliance = candidate.get("compliance_evidence") if isinstance(candidate.get("compliance_evidence"), dict) else {}
+                rohs = compliance.get("rohs") if isinstance(compliance.get("rohs"), dict) else {}
+                field_sources = candidate.get("field_sources") if isinstance(candidate.get("field_sources"), dict) else {}
+                rohs_source_class = str(
+                    rohs.get("evidence_class")
+                    or field_sources.get("rohs_status")
+                    or field_sources.get("rohs")
+                    or ""
+                )
+                alternates.append({
+                    "mpn": str(candidate.get("mpn") or candidate.get("Alternative Part") or "").strip(),
+                    "manufacturer": str(candidate.get("manufacturer") or candidate.get("Manufacturer") or "").strip(),
+                    "description": str(candidate.get("description") or ""),
+                    "source": str(candidate.get("source") or candidate.get("Evidence Source") or candidate.get("Supplier") or ""),
+                    "source_identity_verified": bool(candidate.get("source_identity_verified")),
+                    "drop_in_verified": bool(candidate.get("drop_in_verified")),
+                    "lifecycle_status": str(candidate.get("lifecycle_status") or candidate.get("Lifecycle") or "Unknown"),
+                    "lifecycle_conflict": bool(candidate.get("lifecycle_conflict")),
+                    "stock": candidate.get("stock"),
+                    "stock_verified": bool(candidate.get("source_identity_verified") and candidate.get("stock") is not None),
+                    "unit_price": candidate.get("unit_price"),
+                    "currency": str(candidate.get("currency") or "USD"),
+                    "lead_time_weeks": candidate.get("lead_time_weeks"),
+                    "rohs_status": str(candidate.get("rohs_status") or ""),
+                    "rohs_evidence_class": rohs_source_class,
+                    "compliance_evidence": compliance,
+                    "field_sources": field_sources,
+                    "product_url": str(candidate.get("product_url") or ""),
+                    "datasheet_url": str(candidate.get("datasheet_url") or ""),
+                    "retrieved_at": str(candidate.get("retrieved_at") or exact.get("retrieved_at") or datetime.now(timezone.utc).isoformat()),
+                })
+        provider_health = exact.get("provider_health") if isinstance(exact.get("provider_health"), dict) else {}
+        return {
+            "mpn": mpn,
+            "manufacturer": manufacturer,
+            "stock_total": exact.get("total_market_stock"),
+            "stock_verified": bool(exact_identity_verified and exact.get("stock_data_complete") and offers),
+            "supplier_data_verified": exact_identity_verified,
+            "stock_data_complete": bool(exact.get("stock_data_complete")),
+            "supplier_count": exact.get("supplier_count"),
+            "lifecycle_status": str(exact.get("lifecycle_status") or "Unknown"),
+            "unit_price": exact.get("unit_price"),
+            "currency": str(exact.get("unit_price_currency") or exact.get("currency") or "USD"),
+            "lead_time_weeks": exact.get("lead_time_weeks"),
+            "rohs_status": str(exact.get("rohs_status") or ""),
+            "compliance_evidence": exact.get("compliance_evidence") if isinstance(exact.get("compliance_evidence"), dict) else {},
+            "offers": offers,
+            "alternates": alternates,
+            "provider_health": {
+                "summary_message": str(provider_health.get("summary_message") or ""),
+                "configured_count": provider_health.get("configured_count"),
+                "successful_count": provider_health.get("successful_count"),
+                "failed_count": provider_health.get("failed_count"),
+            },
+            "retrieved_at": str(exact.get("retrieved_at") or datetime.now(timezone.utc).isoformat()),
+        }
+
+    def refresh_batch() -> list[dict[str, Any]]:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        if not requested:
+            return []
+        results: list[dict[str, Any] | None] = [None] * len(requested)
+        with ThreadPoolExecutor(max_workers=min(5, len(requested)), thread_name_prefix="supply-risk-refresh") as executor:
+            futures = {executor.submit(refresh_one, row): index for index, row in enumerate(requested)}
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    results[index] = future.result()
+                except Exception as exc:  # noqa: BLE001 - keep other BOM lines usable
+                    row = requested[index]
+                    results[index] = {
+                        "mpn": row["mpn"],
+                        "manufacturer": row["manufacturer"],
+                        "offers": [],
+                        "alternates": [],
+                        "stock_verified": False,
+                        "supplier_data_verified": False,
+                        "error": str(exc)[:240] or "Supplier lookup failed for this part.",
+                    }
+        return [item for item in results if item is not None]
+
+    try:
+        refreshed = await run_in_threadpool(refresh_batch)
+    except Exception as exc:  # noqa: BLE001
+        logging.exception("supply_risk_live_refresh_failed")
+        return _json({"detail": str(exc)[:240] or "Live supplier refresh failed."}, 502)
+    return _json({
+        "ok": True,
+        "analysis_id": analysis_id,
+        "live_lookup_enabled": True,
+        "configured_supplier_count": configured_supplier_count(),
+        "requested_count": len(requested),
+        "refreshed_count": sum(1 for item in refreshed if item.get("stock_verified")),
+        "parts": refreshed,
+        "gap": None if any(item.get("stock_verified") or item.get("alternates") for item in refreshed) else "Configured suppliers returned no verified stock or qualified alternate options for these lines.",
+    })
 
 
 async def supply_risk_export(request: Request) -> Response:
@@ -7606,6 +7869,7 @@ app = Starlette(
         Route("/tools/cost-optimization/export/{format}", cost_optimization_export, methods=["POST"]),
         Route("/tools/cost-optimization/decisions", cost_optimization_decisions, methods=["GET", "POST"]),
         Route("/tools/supply-risk", supply_risk_post, methods=["POST"]),
+        Route("/tools/supply-risk/refresh", supply_risk_refresh_post, methods=["POST"]),
         Route("/tools/supply-risk/export/{format}", supply_risk_export, methods=["POST"]),
         Route("/tools/supply-risk/scenarios", supply_risk_scenarios, methods=["GET", "POST"]),
         Route("/tools/portfolio", portfolio_get, methods=["GET"]),

@@ -1527,6 +1527,7 @@ export type ProcurementQuoteInput = {
   price_date?: string;
   source_url?: string;
   notes?: string;
+  stock_override?: boolean;
 };
 
 export async function createProcurementQuote(token: string, payload: ProcurementQuoteInput) {
@@ -1700,6 +1701,29 @@ export async function runSupplyRisk(
   body: Record<string, unknown>,
 ) {
   return apiJson<Record<string, unknown>>("/tools/supply-risk", {
+    method: "POST",
+    token,
+    body: JSON.stringify(body),
+  });
+}
+
+export async function refreshSupplyRiskEvidence(
+  token: string,
+  body: {
+    analysis_id: string;
+    parts: Array<{ mpn: string; manufacturer?: string; category?: string; description?: string }>;
+  },
+) {
+  return apiJson<{
+    ok: boolean;
+    analysis_id: string;
+    live_lookup_enabled: boolean;
+    configured_supplier_count?: number;
+    requested_count?: number;
+    refreshed_count?: number;
+    parts: Array<Record<string, unknown>>;
+    gap?: string | null;
+  }>("/tools/supply-risk/refresh", {
     method: "POST",
     token,
     body: JSON.stringify(body),
