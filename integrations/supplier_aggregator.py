@@ -854,8 +854,7 @@ def get_first_exact_supplier_result(part_number: str, request_id: str = "") -> d
         executor.shutdown(wait=not returned_early, cancel_futures=returned_early)
 
 
-@cache_data(ttl=300, show_spinner=False)
-def get_best_part_data(
+def _get_best_part_data_uncached(
     part_number: str,
     manufacturer: str = "",
     *,
@@ -1519,6 +1518,35 @@ def get_best_part_data(
         best_result.setdefault(field_name, "")
 
     return best_result
+
+
+@cache_data(ttl=300, show_spinner=False)
+def get_best_part_data(
+    part_number: str,
+    manufacturer: str = "",
+    *,
+    supplier_retry_limit: int | None = None,
+) -> dict:
+    """Return cached supplier evidence for routine report and workspace reads."""
+    return _get_best_part_data_uncached(
+        part_number,
+        manufacturer,
+        supplier_retry_limit=supplier_retry_limit,
+    )
+
+
+def refresh_best_part_data(
+    part_number: str,
+    manufacturer: str = "",
+    *,
+    supplier_retry_limit: int | None = None,
+) -> dict:
+    """Bypass the normal five-minute cache for an explicit live refresh."""
+    return _get_best_part_data_uncached(
+        part_number,
+        manufacturer,
+        supplier_retry_limit=supplier_retry_limit,
+    )
 
 
 def _provider_configured(secret_name: str) -> bool:

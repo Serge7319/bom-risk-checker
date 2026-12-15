@@ -426,6 +426,67 @@ class PostgresWorkspaceStore:
                 payload = json.loads(payload)
             return dict(payload)
 
+    def save_supply_risk_live_evidence(
+        self,
+        analysis_id: str,
+        *,
+        workspace_id: str,
+        evidence_by_part: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Persist explicitly refreshed supplier snapshots on the saved report."""
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT workspace_id FROM migration_reports WHERE id = %s",
+                (analysis_id,),
+            ).fetchone()
+            if not row:
+                return None
+            if row["workspace_id"] != wid:
+                raise WorkspaceAccessError(
+                    f"analysis {analysis_id} is not in workspace {wid}"
+                )
+            now = _now()
+            result = conn.execute(
+                """
+                UPDATE migration_reports
+                SET payload = jsonb_set(
+                      jsonb_set(
+                        payload,
+                        '{supply_risk_live_evidence}',
+                        COALESCE(payload->'supply_risk_live_evidence', '{}'::jsonb) || %s::jsonb,
+                        true
+                      ),
+                      '{supply_risk_live_evidence_updated_at}',
+                      to_jsonb(%s::text),
+                      true
+                    ),
+                    updated_at = NOW()
+                WHERE id = %s AND workspace_id = %s
+                RETURNING payload->'supply_risk_live_evidence' AS live_evidence
+                """,
+                (
+                    json.dumps(json_safe(evidence_by_part), allow_nan=False),
+                    now,
+                    analysis_id,
+                    wid,
+                ),
+            )
+            updated = result.fetchone()
+            if not updated:
+                raise WorkspaceAccessError(
+                    f"analysis {analysis_id} could not be updated for workspace {wid}"
+                )
+            conn.execute(
+                "UPDATE migration_analyses SET updated_at = NOW() WHERE id = %s AND workspace_id = %s",
+                (analysis_id, wid),
+            )
+            conn.commit()
+            saved = updated.get("live_evidence") or {}
+            if isinstance(saved, str):
+                saved = json.loads(saved)
+            return dict(saved)
+
     def update_analysis_health(
         self,
         analysis_id: str,

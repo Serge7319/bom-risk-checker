@@ -343,6 +343,34 @@ class WorkspaceStore:
                 )
             return dict(report)
 
+    def save_supply_risk_live_evidence(
+        self,
+        analysis_id: str,
+        *,
+        workspace_id: str,
+        evidence_by_part: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Persist explicitly refreshed supplier snapshots on the saved report."""
+        wid = self._require_workspace(workspace_id)
+        with _LOCK:
+            self.load()
+            report = self._data["reports"].get(str(analysis_id or ""))
+            if not report:
+                return None
+            if report.get("workspace_id") != wid:
+                raise WorkspaceAccessError(
+                    f"analysis {analysis_id} is not in workspace {wid}"
+                )
+            saved = dict(report.get("supply_risk_live_evidence") or {})
+            saved.update(json_safe(evidence_by_part))
+            report["supply_risk_live_evidence"] = saved
+            report["supply_risk_live_evidence_updated_at"] = _now()
+            analysis = self._data["analyses"].get(str(analysis_id or ""))
+            if analysis is not None:
+                analysis["updated_at"] = _now()
+            self.save()
+            return dict(saved)
+
     def update_analysis_health(
         self,
         analysis_id: str,

@@ -107,9 +107,11 @@ def _is_distributor_label(value: Any) -> bool:
     }
 
 
-def _part_data_for_row(row: Mapping[str, Any]) -> dict[str, Any]:
+def _part_data_for_row(
+    row: Mapping[str, Any], *, force_refresh: bool = False
+) -> dict[str, Any]:
     from src.bom_parser import bom_metadata_text
-    from integrations.supplier_aggregator import get_best_part_data
+    from integrations.supplier_aggregator import get_best_part_data, refresh_best_part_data
 
     mpn = str(row.get("mpn") or row.get("mpn_normalized") or "").strip()
     uploaded_manufacturer = bom_metadata_text(
@@ -132,7 +134,8 @@ def _part_data_for_row(row: Mapping[str, Any]) -> dict[str, Any]:
             lookup_kwargs["manufacturer"] = uploaded_manufacturer
         if supports_retry_limit:
             lookup_kwargs["supplier_retry_limit"] = 0
-        result = get_best_part_data(mpn, **lookup_kwargs)
+        lookup = refresh_best_part_data if force_refresh else get_best_part_data
+        result = lookup(mpn, **lookup_kwargs)
     except Exception:
         result = {
             "mpn": mpn,
@@ -179,10 +182,11 @@ def _part_analysis(
     *,
     part_data: Mapping[str, Any] | None = None,
     search_alternatives: bool = True,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     from integrations.provider_health import unverified_supplier_reason_replacements
     from integrations.stock_coercion import stock_evidence_note
-    from src.alternative_engine import suggest_alternatives_v2
+    from src.alternative_engine import refresh_suggest_alternatives_v2, suggest_alternatives_v2
     from src.alternate_candidate_evidence import normalize_candidate_evidence
     from src.risk_engine import calculate_risk
 
@@ -192,7 +196,8 @@ def _part_analysis(
     requested_manufacturer = str(part.get("bom_manufacturer") or "").strip()
     if search_alternatives:
         try:
-            alternatives = suggest_alternatives_v2(
+            search = refresh_suggest_alternatives_v2 if force_refresh else suggest_alternatives_v2
+            alternatives = search(
                 normalized,
                 original_manufacturer=requested_manufacturer,
                 include_family_search=False,

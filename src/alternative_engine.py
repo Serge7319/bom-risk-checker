@@ -1690,8 +1690,7 @@ def apply_supplier_enrichment_to_candidate(
     return enriched
 
 
-@cache_data(ttl=300, show_spinner=False)
-def suggest_alternatives_v2(
+def _suggest_alternatives_v2_uncached(
     original_part_number: str,
     *,
     original_manufacturer: str = "",
@@ -1956,6 +1955,43 @@ def suggest_alternatives_v2(
 
     finalized = apply_classification_result_cap(sorted_candidates)
     return prepare_candidates_for_session_and_cache(finalized)
+
+
+@cache_data(ttl=300, show_spinner=False)
+def suggest_alternatives_v2(
+    original_part_number: str,
+    *,
+    original_manufacturer: str = "",
+    include_family_search: bool = True,
+    original_data: Mapping[str, Any] | None = None,
+    supplier_retry_limit: int | None = None,
+) -> list:
+    """Return cached alternatives for routine workspace reads."""
+    return _suggest_alternatives_v2_uncached(
+        original_part_number,
+        original_manufacturer=original_manufacturer,
+        include_family_search=include_family_search,
+        original_data=original_data,
+        supplier_retry_limit=supplier_retry_limit,
+    )
+
+
+def refresh_suggest_alternatives_v2(
+    original_part_number: str,
+    *,
+    original_manufacturer: str = "",
+    include_family_search: bool = True,
+    original_data: Mapping[str, Any] | None = None,
+    supplier_retry_limit: int | None = None,
+) -> list:
+    """Bypass the normal five-minute cache for a live alternate refresh."""
+    return _suggest_alternatives_v2_uncached(
+        original_part_number,
+        original_manufacturer=original_manufacturer,
+        include_family_search=include_family_search,
+        original_data=original_data,
+        supplier_retry_limit=supplier_retry_limit,
+    )
 
 def rank_alternatives(alternative_part_numbers: list) -> pd.DataFrame:
     """

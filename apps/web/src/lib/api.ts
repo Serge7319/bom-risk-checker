@@ -1720,7 +1720,9 @@ export async function refreshSupplyRiskEvidence(
     live_lookup_enabled: boolean;
     configured_supplier_count?: number;
     requested_count?: number;
+    processed_count?: number;
     refreshed_count?: number;
+    persisted_count?: number;
     parts: Array<Record<string, unknown>>;
     gap?: string | null;
   }>("/tools/supply-risk/refresh", {
