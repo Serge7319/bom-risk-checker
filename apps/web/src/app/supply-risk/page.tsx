@@ -219,6 +219,7 @@ function SupplyRiskInner() {
   const [refreshProgress, setRefreshProgress] = useState({ completed: 0, total: 0 });
   const [refreshMessage, setRefreshMessage] = useState("");
   const [refreshError, setRefreshError] = useState("");
+  const [autoSelectionMessage, setAutoSelectionMessage] = useState("");
   const [savingManualStock, setSavingManualStock] = useState(false);
   const [manualStockMessage, setManualStockMessage] = useState("");
   const [manualStockDraft, setManualStockDraft] = useState({ quantity: "", unitCost: "", leadWeeks: "0", sourceNote: "" });
@@ -404,7 +405,7 @@ function SupplyRiskInner() {
         || candidate.lifecycle_conflict === true
         || !/active|in production/i.test(lifecycle)
         || !rohs.verified
-        || stock === null || stock < requiredUnits
+        || stock === null || stock <= 0
         || lead === null || lead > horizon
         || stockEvidenceIsStale(candidate.retrieved_at)) continue;
       mitigations.push({
@@ -510,7 +511,8 @@ function SupplyRiskInner() {
     setRefreshing(true);
     setRefreshProgress({ completed: 0, total: uniqueParts.length });
     setRefreshError("");
-    setRefreshMessage(`Hydrating live supplier stock: 0 / ${uniqueParts.length} parts (0%)…`);
+    setAutoSelectionMessage("");
+    setRefreshMessage(`Refreshing live supplier stock: 0 / ${uniqueParts.length} parts (0%)…`);
     try {
       let refreshedCount = 0;
       let alternateCandidateCount = 0;
@@ -532,6 +534,8 @@ function SupplyRiskInner() {
                 manufacturer: part.manufacturer,
                 category: String(part.row.Category || part.row["Component Type"] || ""),
                 description: String(part.row.Description || ""),
+                required_units: part.quantityPerBuild * buildQty,
+                lead_time_horizon_weeks: leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16,
               })),
             });
             setLiveEvidenceByKey((current) => {
@@ -555,16 +559,16 @@ function SupplyRiskInner() {
             const percent = uniqueParts.length ? Math.round((processedCount / uniqueParts.length) * 100) : 100;
             setRefreshProgress({ completed: processedCount, total: uniqueParts.length });
             setRefreshMessage(liveEnabled
-              ? `Hydrating live supplier stock: ${processedCount} / ${uniqueParts.length} parts (${percent}%) · checking eligible drop-in alternates…`
+              ? `Refreshing live supplier stock: ${processedCount} / ${uniqueParts.length} parts (${percent}%) · checking eligible drop-in alternates…`
               : "Live supplier lookup is not configured for this environment.");
           } catch (err) {
             refreshFailure ||= err instanceof Error ? err.message : "One supplier refresh batch failed.";
           }
         }
       };
-      await Promise.all(Array.from({ length: Math.min(2, batches.length) }, () => refreshWorker()));
+      await Promise.all(Array.from({ length: Math.min(5, batches.length) }, () => refreshWorker()));
       setRefreshMessage(liveEnabled
-        ? `${refreshedCount} of ${uniqueParts.length} parts returned verified exact-MPN stock. Refresh results are saved to this BOM report; only evidence-qualified offers and alternates can be selected.${refreshedCount === 0 && alternateCandidateCount === 0 && gap ? ` ${gap}` : ""}`
+        ? `${refreshedCount} of ${uniqueParts.length} parts returned a verified exact-MPN stock reading. Refresh results are saved to this BOM report; only evidence-qualified offers and alternates can be selected.${refreshedCount === 0 && alternateCandidateCount === 0 && gap ? ` ${gap}` : ""}`
         : gap || "Live supplier lookups are not configured; add warehouse or broker stock in Inspect & Compare.");
       if (refreshFailure) setRefreshError(`${refreshFailure} Some parts may need another refresh.`);
     } catch (err) {
@@ -573,7 +577,7 @@ function SupplyRiskInner() {
     } finally {
       setRefreshing(false);
     }
-  }, [session, selectedAnalysisId, parts, refreshing]);
+  }, [session, selectedAnalysisId, parts, refreshing, buildQty, leadHorizon]);
 
   useEffect(() => {
     if (!data || busy || !selectedAnalysisId || !parts.length || autoRefreshAttempted.current.has(selectedAnalysisId)) return;
@@ -708,14 +712,6 @@ function SupplyRiskInner() {
   const supplierLossForCurrent = stressTest === "baseline" ? 0 : 1;
   const simulatedInputsMatch = Number((data?.parameters as Row | undefined)?.build_quantity) === buildQty
     && Number((data?.parameters as Row | undefined)?.supplier_loss) === supplierLossForCurrent;
-  const readinessTargets = evaluatedParts.filter((part) => part.shortfall || part.lifecycleRisk || part.unverified);
-  const canSimulateFullBuildReadiness = readinessTargets.length > 0 && evaluatedParts.every((part) => {
-    if (!part.shortfall && !part.lifecycleRisk && !part.unverified) return true;
-    return part.mitigations.some((option) => effectiveStock(part, option.id) !== null
-      && (effectiveStock(part, option.id) || 0) >= part.required
-      && !option.manual);
-  });
-
   async function simulate(event?: FormEvent) {
     event?.preventDefault();
     if (!selectedAnalysisId) return;
@@ -786,30 +782,37 @@ function SupplyRiskInner() {
     }
   }
 
-  function selectAllRecommended() {
-    setSelectedMitigations((current) => {
-      const next = { ...current };
-      for (const part of evaluatedParts) {
-        if (!part.shortfall && !part.lifecycleRisk && !part.singleSource && !part.longLead) continue;
-        if (part.mitigations.length) next[part.key] = part.mitigations[0].id;
-      }
-      return next;
-    });
-  }
+  function autoSelectMitigationsToReachTarget() {
+    const next = { ...selectedMitigations };
+    for (const part of evaluatedParts) {
+      const currentStock = effectiveStock(part, next[part.key]);
+      const currentCapacity = currentStock === null ? 0 : Math.floor(currentStock / part.quantityPerBuild);
+      if (currentCapacity >= buildQty) continue;
 
-  function simulateFullBuildReadiness() {
-    setSelectedMitigations((current) => {
-      const next = { ...current };
-      for (const part of readinessTargets) {
-        const fullCoverageOption = part.mitigations.find((option) =>
-          !option.manual
-          && effectiveStock(part, option.id) !== null
-          && (effectiveStock(part, option.id) || 0) >= part.required,
-        );
-        if (fullCoverageOption) next[part.key] = fullCoverageOption.id;
-      }
-      return next;
+      const bestOption = part.mitigations
+        .map((option) => ({ option, stock: effectiveStock(part, option.id) }))
+        .filter((candidate) => candidate.stock !== null && candidate.stock > (currentStock ?? 0))
+        .sort((a, b) => {
+          const capacityDelta = Math.floor((b.stock || 0) / part.quantityPerBuild)
+            - Math.floor((a.stock || 0) / part.quantityPerBuild);
+          if (capacityDelta) return capacityDelta;
+          const leadA = a.option.leadWeeks ?? Number.POSITIVE_INFINITY;
+          const leadB = b.option.leadWeeks ?? Number.POSITIVE_INFINITY;
+          return leadA - leadB;
+        })[0];
+      if (bestOption) next[part.key] = bestOption.option.id;
+    }
+
+    const capacities = evaluatedParts.map((part) => {
+      const stock = effectiveStock(part, next[part.key]);
+      return stock === null ? 0 : Math.floor(stock / part.quantityPerBuild);
     });
+    const resultingBuilds = capacities.length ? Math.min(...capacities) : 0;
+    const newlySelected = Object.keys(next).filter((key) => next[key] && next[key] !== selectedMitigations[key]).length;
+    setSelectedMitigations(next);
+    setAutoSelectionMessage(resultingBuilds >= buildQty
+      ? `Selected ${newlySelected} mitigation${newlySelected === 1 ? "" : "s"}. The scenario now supports the full ${buildQty.toLocaleString()}-build target; review evidence and guardrails before applying.`
+      : `Selected ${newlySelected} available mitigation${newlySelected === 1 ? "" : "s"}. Current options support up to ${resultingBuilds.toLocaleString()} of ${buildQty.toLocaleString()} builds; use Inspect & Compare to enter warehouse or broker stock for remaining bottlenecks.`);
   }
 
   async function applyMitigationsToRevision() {
@@ -961,6 +964,7 @@ function SupplyRiskInner() {
               setProcurementData(null);
               setLiveEvidenceByKey({});
               setUserQuotes([]);
+              setAutoSelectionMessage("");
               setRefreshMessage("");
               setRefreshError("");
               setDecisionRecords([]);
@@ -997,7 +1001,7 @@ function SupplyRiskInner() {
             </select>
           </div>
           <button className="cv-button primary" type="submit" disabled={busy || !selectedAnalysisId}>{busy ? "Simulating…" : "Simulate"}</button>
-          <button className="cv-button small secondary" type="button" disabled={refreshing || busy || !selectedAnalysisId || !parts.length} onClick={() => void refreshLiveEvidence(parts.filter((part) => part.refreshRequired).length ? parts.filter((part) => part.refreshRequired) : parts)}>{refreshing ? "Refreshing live evidence…" : "Refresh Live Quotes & Stock"}</button>
+          <button className="cv-button small secondary" type="button" disabled={refreshing || busy || !selectedAnalysisId || !parts.length} onClick={() => void refreshLiveEvidence(parts.filter((part) => part.refreshRequired).length ? parts.filter((part) => part.refreshRequired) : parts)}>{refreshing ? `Refreshing ${refreshProgress.completed} / ${refreshProgress.total} parts…` : "Refresh Live Quotes & Stock"}</button>
         </form>
         <div className="cv-cost-context cv-supply-context">
           <strong className="cv-cost-context-label">{analysisLabel(selectedAnalysis)}</strong>
@@ -1063,17 +1067,14 @@ function SupplyRiskInner() {
                       <button type="button" disabled={!selectedAnalysisId || exporting !== null || !simulatedInputsMatch} onClick={() => void exportReadinessPlan("pdf")}>{exporting === "pdf" ? "Preparing PDF…" : "Download PDF"}</button>
                     </div>
                   </details>
+                  <button type="button" className="cv-button small secondary" onClick={autoSelectMitigationsToReachTarget} disabled={!selectedAnalysisId || !simulatedInputsMatch || refreshing || busy || isReady} title="Selects the highest-capacity recorded option for each remaining bottleneck. It reports any shortfall that still needs warehouse or broker stock.">Auto-Select Mitigations (Reach 100%)</button>
                   <button type="button" className="cv-button primary" onClick={() => void applyMitigationsToRevision()} disabled={!selectedCount || applying || !selectedAnalysisId || !simulatedInputsMatch}>{applying ? "Preparing revision…" : `Apply Mitigations to New Revision (${selectedCount}) →`}</button>
                 </div>
               </div>
+              {autoSelectionMessage ? <div className="cv-cost-inline-note" role="status">{autoSelectionMessage}</div> : null}
               <div className="cv-cost-tabs" role="tablist" aria-label="Supply risk component categories">
                 {tabs.map((tab) => <button key={tab.id} type="button" role="tab" aria-selected={activeTab === tab.id} className={activeTab === tab.id ? "active" : ""} onClick={() => setActiveTab(tab.id)}>{tab.label} ({tab.count})</button>)}
               </div>
-              {simulatedInputsMatch && buildsSupported < buildQty && canSimulateFullBuildReadiness
-                ? <button type="button" className="cv-button small secondary cv-supply-select-all" onClick={simulateFullBuildReadiness}>Simulate Full Build Readiness</button>
-                : simulatedInputsMatch && buildsSupported < buildQty && evaluatedParts.some((part) => (part.shortfall || part.lifecycleRisk || part.singleSource || part.longLead) && part.mitigations.length)
-                  ? <button type="button" className="cv-button small secondary cv-supply-select-all" onClick={selectAllRecommended}>Select All Recommended Mitigations</button>
-                  : null}
 
               {visibleRows.length ? (
                 <div className="cv-cost-table-wrap cv-supply-table-wrap">
@@ -1103,7 +1104,7 @@ function SupplyRiskInner() {
                         <td><strong>{part.mpn}</strong><small>{cleanUserText(part.manufacturer || "Manufacturer not recorded")} · {part.quantityPerBuild.toLocaleString()} per build</small></td>
                         <td><div className="cv-supply-badges">{riskBadges.length ? riskBadges.map((badge) => <span key={badge} className={`cv-cost-pill ${badge === "Stock unverified" || badge === "Obsolete / EOL" ? "amber" : "blue"}`}>{badge}</span>) : <span className="cv-cost-pill green">No active trigger</span>}</div></td>
                         <td><strong>Req: {required.toLocaleString()}</strong><small>Avail: {available === null ? "Not recorded" : available.toLocaleString()} · {part.shortage === null ? "Shortfall unknown" : `Short ${part.shortage.toLocaleString()}`}</small></td>
-                        <td><strong>{selected?.label || recommended?.label || "No supplier option found"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} within horizon` : "Add on-hand or broker stock to model a mitigation"}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : !recommended ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Add stock / broker quote</button> : null}</td>
+                        <td><strong>{selected?.label || recommended?.label || "No supplier option found"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} within horizon` : "Add on-hand or broker stock to model a mitigation"}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : null}{!selected && (part.shortfall || part.lifecycleRisk || part.unverified || !recommended) ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Enter Warehouse / Broker Stock</button> : null}</td>
                         <td>{part.leadWeeks === null ? "Not recorded" : selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${part.leadWeeks}w → ${selected.leadWeeks}w` : `${part.leadWeeks} weeks`}<small>{selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${selected.supplier} snapshot` : "Saved analysis"}</small></td>
                         <td><strong className={delta === null ? "" : delta <= 0 ? "cv-cost-positive" : "cv-cost-caution"}>{delta === null ? "Not recorded" : `${delta >= 0 ? "+" : "−"}${formatMoney(Math.abs(delta), part.currency)}`}</strong><small>at target build qty</small></td>
                         <td><span className={`cv-cost-pill ${part.unverified || part.lifecycleRisk || selected?.manual ? "amber" : "green"}`}>{part.lifecycleRisk ? part.lifecycle : selected?.manual ? "User-entered · verify" : part.unverified ? "Needs verification" : "Recorded"}</span><small>{part.sourceCount === null ? "Source count unknown" : `${part.sourceCount} source${part.sourceCount === 1 ? "" : "s"}`} · {cleanUserText(selected?.manual ? "manual stock is not verified" : part.stockEvidenceStatus)}</small></td>

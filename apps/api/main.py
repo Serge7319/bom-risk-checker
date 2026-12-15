@@ -3719,6 +3719,14 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         if identity in seen:
             continue
         seen.add(identity)
+        try:
+            required_units = max(0, int(float(raw.get("required_units") or 0)))
+        except (TypeError, ValueError, OverflowError):
+            required_units = 0
+        try:
+            lead_time_horizon_weeks = max(0.0, min(52.0, float(raw.get("lead_time_horizon_weeks", 16))))
+        except (TypeError, ValueError, OverflowError):
+            lead_time_horizon_weeks = 16.0
         requested.append({
             "mpn": canonical_mpn,
             "manufacturer": canonical_manufacturer,
@@ -3729,6 +3737,8 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             "effective_quantity": match.get("effective_quantity") or match.get("Effective Quantity") or match.get("quantity_per_parent") or match.get("Quantity per Parent") or match.get("Quantity") or match.get("quantity") or 1,
             "parent_mpn": match.get("Parent MPN") or match.get("parent_mpn") or "",
             "line_type": match.get("Line Type") or match.get("line_type") or "part",
+            "required_units": required_units,
+            "lead_time_horizon_weeks": lead_time_horizon_weeks,
             "source_row": match,
         })
 
@@ -3760,12 +3770,39 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         # alternate-search caches; otherwise a just-finished BOM analysis can
         # replay its original missing-stock result here.
         exact = _part_data_for_row(lookup_row, force_refresh=True)
+        try:
+            exact_stock = exact.get("total_market_stock")
+            if exact_stock is None:
+                exact_stock = exact.get("stock_total")
+            exact_stock = float(exact_stock) if exact_stock not in (None, "") else None
+        except (TypeError, ValueError, OverflowError):
+            exact_stock = None
+        if exact_stock is not None and not math.isfinite(exact_stock):
+            exact_stock = None
+        lifecycle_value = str(exact.get("lifecycle_status") or "Unknown")
+        lifecycle_risk = bool(re.search(r"obsolete|eol|nrnd|not recommended", lifecycle_value, re.I))
+        lead_time = exact.get("lead_time_weeks")
+        try:
+            lead_time = float(lead_time) if lead_time not in (None, "") else None
+        except (TypeError, ValueError, OverflowError):
+            lead_time = None
+        if lead_time is not None and not math.isfinite(lead_time):
+            lead_time = None
+        needs_alternates = (
+            exact_stock is None
+            or exact_stock < float(row.get("required_units") or 0)
+            or lifecycle_risk
+            or (lead_time is not None and lead_time > float(row.get("lead_time_horizon_weeks") or 0))
+        )
         analysis = _part_analysis(
             lookup_row,
             part_data=exact,
-            search_alternatives=True,
-            force_refresh=True,
+            search_alternatives=needs_alternates,
+            force_refresh=needs_alternates,
         )
+        # Overall supplier health is intentionally stricter than an individual
+        # stock observation: a Newark timeout must not erase a verified exact
+        # listing from DigiKey or Mouser. Validate each offer independently.
         exact_identity_verified = bool(exact.get("supplier_data_verified"))
         supplier_results = exact.get("all_supplier_results") if isinstance(exact.get("all_supplier_results"), list) else []
         offers: list[dict[str, Any]] = []
@@ -3781,12 +3818,12 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             if normalized_mpn(item.get("manufacturer_part_number") or item.get("mpn")) != normalized_mpn(mpn):
                 continue
             returned_manufacturer = str(item.get("manufacturer") or "").strip()
+            if manufacturer and not returned_manufacturer:
+                continue
             if manufacturer and returned_manufacturer:
                 from apps.api.manufacturer_identity import manufacturers_match
                 if not manufacturers_match(manufacturer, returned_manufacturer, mpn=mpn):
                     continue
-            if not exact_identity_verified:
-                continue
             stock_value = item.get("stock_total")
             try:
                 stock = int(float(stock_value)) if stock_value not in (None, "") else None
@@ -3812,7 +3849,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                 "supplier": source,
                 "offered_mpn": str(item.get("manufacturer_part_number") or mpn),
                 "manufacturer": returned_manufacturer,
-                "stock": stock,
+                "stock": max(0, stock),
                 "unit_price": price,
                 "currency": str(item.get("unit_price_currency") or item.get("currency") or "USD"),
                 "lead_time_weeks": lead,
@@ -3845,14 +3882,14 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     "source": str(candidate.get("source") or candidate.get("Evidence Source") or candidate.get("Supplier") or ""),
                     "source_identity_verified": bool(candidate.get("source_identity_verified")),
                     "drop_in_verified": bool(candidate.get("drop_in_verified")),
-                    "lifecycle_status": str(candidate.get("lifecycle_status") or candidate.get("Lifecycle") or "Unknown"),
+                    "lifecycle_status": str(candidate.get("lifecycle_status") or candidate.get("lifecycle") or candidate.get("Lifecycle") or "Unknown"),
                     "lifecycle_conflict": bool(candidate.get("lifecycle_conflict")),
                     "stock": candidate.get("stock"),
                     "stock_verified": bool(candidate.get("source_identity_verified") and candidate.get("stock") is not None),
                     "unit_price": candidate.get("unit_price"),
                     "currency": str(candidate.get("currency") or "USD"),
                     "lead_time_weeks": candidate.get("lead_time_weeks"),
-                    "rohs_status": str(candidate.get("rohs_status") or ""),
+                    "rohs_status": str(candidate.get("rohs_status") or rohs.get("reported_value") or rohs.get("status") or ""),
                     "rohs_evidence_class": rohs_source_class,
                     "compliance_evidence": compliance,
                     "field_sources": field_sources,
@@ -3861,9 +3898,12 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     "retrieved_at": str(candidate.get("retrieved_at") or exact.get("retrieved_at") or datetime.now(timezone.utc).isoformat()),
                 })
         provider_health = exact.get("provider_health") if isinstance(exact.get("provider_health"), dict) else {}
-        stock_total = exact.get("total_market_stock")
-        if stock_total is None and offers:
-            stock_total = sum(int(offer["stock"]) for offer in offers)
+        # Sum the independently identity-matched source rows. The aggregator's
+        # combined completeness flag can be false when one configured provider
+        # is unavailable, even though other exact supplier stocks are usable.
+        stock_total = sum(int(offer["stock"]) for offer in offers) if offers else None
+        if stock_total is None and exact_identity_verified:
+            stock_total = exact.get("total_market_stock")
         unit_price = exact.get("unit_price")
         try:
             unit_price = float(unit_price) if unit_price not in (None, "") else None
@@ -3878,10 +3918,16 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             # A verified reading from one exact supplier is usable stock
             # evidence. `stock_data_complete` separately reports whether all
             # returned exact listings included a stock quantity.
-            "stock_verified": bool(exact_identity_verified and offers),
+            "stock_verified": bool(offers or (exact_identity_verified and stock_total is not None)),
             "supplier_data_verified": exact_identity_verified,
             "stock_data_complete": bool(exact.get("stock_data_complete")),
-            "supplier_count": exact.get("supplier_count"),
+            "supplier_count": (
+                len({
+                    re.sub(r"[^a-z0-9]", "", str(offer.get("supplier") or "").casefold())
+                    for offer in offers
+                })
+                or exact.get("supplier_count")
+            ),
             "lifecycle_status": str(exact.get("lifecycle_status") or "Unknown"),
             "unit_price": unit_price,
             "currency": str(exact.get("unit_price_currency") or exact.get("currency") or "USD"),

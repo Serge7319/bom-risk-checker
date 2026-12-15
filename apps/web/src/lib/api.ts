@@ -1711,7 +1711,14 @@ export async function refreshSupplyRiskEvidence(
   token: string,
   body: {
     analysis_id: string;
-    parts: Array<{ mpn: string; manufacturer?: string; category?: string; description?: string }>;
+    parts: Array<{
+      mpn: string;
+      manufacturer?: string;
+      category?: string;
+      description?: string;
+      required_units?: number;
+      lead_time_horizon_weeks?: number;
+    }>;
   },
 ) {
   return apiJson<{
