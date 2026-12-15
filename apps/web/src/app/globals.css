@@ -9114,6 +9114,103 @@ button {
 .cv-qualification-retry{margin:0 0 10px}
 @media(max-width:680px){.cv-qualification-milestones{grid-template-columns:1fr}.cv-qualification-progress-meta{gap:8px}}
 
+/* Procurement Advisor follows the saved report and Cost Optimization workbench system. */
+.cv-procurement-page .cv-page-header { align-items: center; margin-bottom: 14px; }
+.cv-procurement-page .cv-header-actions { gap: 8px; }
+.cv-procurement-page .cv-header-actions .cv-button,
+.cv-procurement-page .cv-header-actions a { min-height: 36px; padding: 7px 11px; font-size: 11px; }
+.cv-procurement-page .cv-cost-toolbar .cv-field { flex: 1 1 150px; min-width: 135px; display: grid; gap: 5px; }
+.cv-procurement-page .cv-cost-toolbar .cv-field:first-child { flex: 1.6 1 260px; min-width: 220px; }
+.cv-procurement-page .cv-cost-toolbar .cv-procurement-build-field { flex: .75 1 150px; min-width: 130px; }
+.cv-procurement-page .cv-cost-toolbar .cv-procurement-priority-field { flex: 1.3 1 220px; min-width: 190px; }
+.cv-procurement-page .cv-cost-toolbar .cv-field > span { color: #667990; font-size: 9px; font-weight: 760; white-space: nowrap; }
+.cv-procurement-page .cv-cost-toolbar .cv-field input,
+.cv-procurement-page .cv-cost-toolbar .cv-field select { width: 100%; min-width: 0; min-height: 36px; height: 36px; padding: 7px 9px; border: 1px solid #dbe3ed; border-radius: 8px; background: #fff; color: #253d5a; font: inherit; font-size: 11px; }
+.cv-procurement-hidden-file { display: none; }
+.cv-procurement-page .cv-procurement-import-button { min-height: 36px; height: 36px; padding: 7px 11px; font-size: 10px; white-space: nowrap; }
+.cv-procurement-page .cv-cost-toolbar > .cv-button.primary { min-height: 36px; height: 36px; padding: 7px 13px; font-size: 10px; white-space: nowrap; }
+.cv-procurement-page .cv-cost-context { margin-bottom: 18px; }
+.cv-procurement-filter { flex: 0 1 290px; min-width: 180px; min-height: 34px; margin-left: auto; padding: 7px 10px; border: 1px solid #dbe3ed; border-radius: 8px; background: #fff; color: #2c4563; font: inherit; font-size: 10px; }
+.cv-procurement-buy-table { min-width: 1440px; }
+.cv-procurement-buy-table th:nth-child(1) { min-width: 58px; }
+.cv-procurement-buy-table th:nth-child(2) { min-width: 170px; }
+.cv-procurement-buy-table th:nth-child(3) { min-width: 150px; }
+.cv-procurement-buy-table th:nth-child(4) { min-width: 120px; }
+.cv-procurement-buy-table th:nth-child(5) { min-width: 160px; }
+.cv-procurement-buy-table th:nth-child(6) { min-width: 170px; }
+.cv-procurement-buy-table th:nth-child(7) { min-width: 150px; }
+.cv-procurement-buy-table th:nth-child(8) { min-width: 140px; }
+.cv-procurement-buy-table th:nth-child(9) { min-width: 175px; }
+.cv-procurement-buy-table td { vertical-align: middle; }
+.cv-procurement-buy-table td:first-child input { width: 15px; height: 15px; accent-color: #2869e8; }
+.cv-procurement-buy-table td:nth-child(2) strong,
+.cv-procurement-buy-table td:nth-child(2) small { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.cv-procurement-buy-table td:nth-child(2) small,
+.cv-procurement-buy-table td:nth-child(3) small,
+.cv-procurement-buy-table td:nth-child(4) small,
+.cv-procurement-buy-table td:nth-child(5) small,
+.cv-procurement-buy-table td:nth-child(6) small,
+.cv-procurement-buy-table td:nth-child(7) small,
+.cv-procurement-buy-table td:nth-child(8) small { display: block; max-width: 230px; margin-top: 4px; overflow: hidden; color: #7b8ba0; font-size: 9px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.cv-procurement-buy-table .cv-cost-row-actions-inner { justify-content: flex-start; }
+.cv-procurement-buy-table .cv-cost-row-actions .cv-button { font-size: 9px; }
+.cv-procurement-import-panel { margin: 0 0 14px; }
+.cv-procurement-import-panel .cv-cost-workbench-head { margin-bottom: 10px; }
+.cv-procurement-import-panel .cv-price-import-fields { margin: 10px 0; }
+.cv-procurement-drawer-overlay { z-index: 1210; }
+.cv-bento-drawer.cv-procurement-drawer { width: min(680px, 96vw); min-width: 0; background: #f8fafc; }
+.cv-procurement-drawer .cv-bento-drawer-head { padding: 20px 24px 16px; }
+.cv-procurement-drawer .cv-bento-drawer-head h2 { margin-top: 4px; font-size: 21px; }
+.cv-procurement-drawer .cv-bento-drawer-head p { font-size: 10px; }
+.cv-procurement-drawer .cv-cost-drawer-body { gap: 13px; padding: 15px 18px 24px; }
+.cv-procurement-drawer .cv-cost-drawer-section { padding: 14px; }
+.cv-procurement-drawer .cv-cost-drawer-section-heading { align-items: center; }
+.cv-procurement-drawer-quantity { display: flex; align-items: center; justify-content: flex-end; gap: 9px; margin: 0 0 9px; color: #61758e; font-size: 9px; font-weight: 760; }
+.cv-procurement-drawer-quantity input { width: 112px; min-height: 32px; padding: 6px 8px; border: 1px solid #dbe3ed; border-radius: 8px; color: #253d5a; font: inherit; font-size: 10px; }
+.cv-procurement-offer-table-wrap { max-height: 420px; }
+.cv-procurement-offer-table { min-width: 820px; }
+.cv-procurement-offer-table th,
+.cv-procurement-offer-table td { padding: 8px 9px; font-size: 9px; }
+.cv-procurement-offer-table td small { display: block; max-width: 145px; margin-top: 3px; color: #78899e; font-size: 8px; line-height: 1.3; white-space: normal; }
+.cv-procurement-offer-table td a { display: inline-block; margin-top: 4px; color: #2455a6; font-size: 8px; font-weight: 760; white-space: nowrap; }
+.cv-procurement-offer-table .cv-button { min-height: 29px; padding: 5px 7px; font-size: 8px; white-space: nowrap; }
+.cv-procurement-quote-accordion summary { color: #304c6b; font-size: 11px; font-weight: 780; cursor: pointer; }
+.cv-procurement-quote-accordion > p { margin: 8px 0 12px; color: #75869b; font-size: 9px; line-height: 1.45; }
+.cv-procurement-custom-quote { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.cv-procurement-custom-quote label { display: grid; gap: 5px; min-width: 0; color: #647890; font-size: 9px; font-weight: 730; }
+.cv-procurement-custom-quote input,
+.cv-procurement-custom-quote textarea { width: 100%; min-width: 0; min-height: 34px; padding: 7px 9px; border: 1px solid #dbe3ed; border-radius: 8px; background: #fff; color: #283f5c; font: inherit; font-size: 10px; }
+.cv-procurement-custom-quote textarea { resize: vertical; }
+.cv-procurement-quote-wide { grid-column: 1 / -1; }
+.cv-procurement-quote-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 3px; }
+
+@media (max-width: 1180px) {
+  .cv-procurement-page .cv-cost-toolbar { flex-wrap: wrap; }
+  .cv-procurement-page .cv-cost-toolbar .cv-field:first-child { flex-basis: 260px; }
+  .cv-procurement-page .cv-procurement-priority-field { flex-basis: 210px; }
+  .cv-procurement-page .cv-cost-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .cv-procurement-page .cv-cost-kpi:last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  .cv-procurement-page .cv-cost-toolbar { align-items: stretch; gap: 9px; padding: 12px 12px 20px !important; }
+  .cv-procurement-page .cv-cost-toolbar .cv-field,
+  .cv-procurement-page .cv-cost-toolbar .cv-field:first-child,
+  .cv-procurement-page .cv-cost-toolbar .cv-procurement-build-field,
+  .cv-procurement-page .cv-cost-toolbar .cv-procurement-priority-field { flex-basis: 100%; min-width: 100%; }
+  .cv-procurement-page .cv-cost-toolbar > .cv-button { width: 100%; }
+  .cv-procurement-page .cv-cost-kpis { grid-template-columns: minmax(0, 1fr); }
+  .cv-procurement-page .cv-cost-kpi:last-child { grid-column: auto; }
+  .cv-procurement-page .cv-cost-kpi { min-height: auto; padding: 16px; }
+  .cv-procurement-page .cv-cost-kpi-value { font-size: 24px; white-space: normal; }
+  .cv-procurement-page .cv-cost-kpi-detail { flex-wrap: wrap; white-space: normal; }
+  .cv-procurement-page .cv-cost-context { align-items: stretch; }
+  .cv-procurement-filter { flex-basis: 100%; margin-left: 0; }
+  .cv-procurement-drawer .cv-bento-drawer-head { padding: 16px; }
+  .cv-procurement-drawer .cv-cost-drawer-body { padding: 12px 12px 20px; }
+  .cv-procurement-custom-quote { grid-template-columns: minmax(0, 1fr); }
+  .cv-procurement-quote-wide { grid-column: auto; }
+}
+
 /* Cost Optimization uses the compact report workspace surface and drawer. */
 .cv-main:has(.cv-cost-page) {
   max-width: none;
