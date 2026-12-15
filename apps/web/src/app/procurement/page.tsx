@@ -155,6 +155,15 @@ function normalizedPartNumber(value: unknown): string {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+function procurementVendorLabel(value: unknown): string {
+  const label = String(value || "").trim();
+  const key = label.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (key.includes("digikey")) return "DigiKey";
+  if (key.includes("mouser")) return "Mouser";
+  if (key.includes("newark") || key.includes("farnell") || key.includes("element14")) return "Newark";
+  return label || "Other";
+}
+
 function formatProcurementMoney(value: number | null | undefined, currency: unknown, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "Price not provided";
   const code = String(currency || "").trim().toUpperCase();
@@ -910,6 +919,28 @@ function ProcurementPageInner() {
   const multiSourcedPercent = procurementLines.length
     ? Math.round(procurementLines.filter((line) => new Set(line.verifiedOptions.map((offer) => offer.supplier.toLowerCase())).size >= 2).length / procurementLines.length * 100)
     : 0;
+  const buyPlanVendorSplit = useMemo(() => {
+    const counts = new Map<string, number>([["DigiKey", 0], ["Mouser", 0], ["Newark", 0]]);
+    const selected = new Set(selectedBuyKeys);
+    for (const line of procurementLines) {
+      if (!selected.has(line.key) || !line.selectedOffer?.supplier) continue;
+      const supplier = procurementVendorLabel(line.selectedOffer.supplier);
+      counts.set(supplier, (counts.get(supplier) || 0) + 1);
+    }
+    const preferredOrder = ["DigiKey", "Mouser", "Newark"];
+    return [...counts.entries()]
+      .sort(([left], [right]) => {
+        const leftIndex = preferredOrder.indexOf(left);
+        const rightIndex = preferredOrder.indexOf(right);
+        if (leftIndex >= 0 || rightIndex >= 0) {
+          if (leftIndex < 0) return 1;
+          if (rightIndex < 0) return -1;
+          return leftIndex - rightIndex;
+        }
+        return left.localeCompare(right);
+      })
+      .map(([supplier, count]) => `${count} ${supplier}`);
+  }, [procurementLines, selectedBuyKeys]);
   const longestLeadTime = procurementLines.reduce((longest, line) => Math.max(longest, line.selectedOffer?.leadTimeWeeks ?? optionalNumber(line.part.lead_time_weeks) ?? 0), 0);
   const readyPoTotal = readyLines.reduce((sum, line) => sum + (line.selectedOffer?.extendedPrice || 0), 0);
   const readyCurrencies = Array.from(new Set(readyLines.map((line) => line.selectedOffer?.currency).filter(Boolean)));
@@ -1426,6 +1457,9 @@ function ProcurementPageInner() {
                 <span>Longest lead time: {longestLeadTime ? longestLeadTime + " weeks" : "Not reported"}</span>
                 <span className="cv-cost-pill blue">{procurementLines.filter((line) => line.verifiedOptions.length).length} lines with verified offers</span>
               </div>
+              <div className="cv-procurement-vendor-split" title={"Buy Plan Split: " + buyPlanVendorSplit.join(" · ")}>
+                <strong>Buy Plan Split:</strong> {buyPlanVendorSplit.join(" · ")}
+              </div>
             </article>
           </section>
 
@@ -1472,7 +1506,7 @@ function ProcurementPageInner() {
                   <thead>
                     <tr>
                       <th>Select</th><th>Part</th><th>Lifecycle / Risk</th><th>Required order qty</th>
-                      <th>Recommended vendor</th><th>Price / line total</th><th>Stock / lead time</th><th>Evidence</th><th>Actions</th>
+                      <th>Recommended vendor</th><th>Price / line total</th><th>Stock / lead time</th><th>Evidence</th><th className="cv-procurement-sticky-actions">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1527,7 +1561,7 @@ function ProcurementPageInner() {
                             <span className={"cv-cost-pill " + (offer?.verified ? "green" : "amber")}>{offer?.verified ? "Current exact offer" : "Needs confirmation"}</span>
                             <small>{offer?.quoteReference ? "Quote " + cleanUserText(offer.quoteReference) : display(part.price_source, "Source not recorded")}</small>
                           </td>
-                          <td className="cv-cost-row-actions">
+                          <td className="cv-cost-row-actions cv-procurement-sticky-actions">
                             <div className="cv-cost-row-actions-inner">
                               <button type="button" className="cv-button small secondary" onClick={() => openOffersDrawer(part)}>View Offers / Record Quote</button>
                             </div>

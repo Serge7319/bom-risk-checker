@@ -9142,6 +9142,8 @@ button {
 .cv-procurement-buy-table th:nth-child(8) { min-width: 140px; }
 .cv-procurement-buy-table th:nth-child(9) { min-width: 175px; }
 .cv-procurement-buy-table td { vertical-align: middle; }
+.cv-procurement-buy-table thead .cv-procurement-sticky-actions { position: sticky; right: 0; z-index: 3; min-width: 190px; border-left: 1px solid #e2e8f0; background: #f7f9fc; box-shadow: -9px 0 12px -11px rgba(15, 23, 42, .35); }
+.cv-procurement-buy-table tbody .cv-procurement-sticky-actions { position: sticky; right: 0; z-index: 2; min-width: 190px; border-left: 1px solid #e2e8f0; background: #fff; box-shadow: -9px 0 12px -11px rgba(15, 23, 42, .28); }
 .cv-procurement-buy-table td:first-child input { width: 15px; height: 15px; accent-color: #2869e8; }
 .cv-procurement-buy-table td:nth-child(2) strong,
 .cv-procurement-buy-table td:nth-child(2) small { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
@@ -9154,6 +9156,8 @@ button {
 .cv-procurement-buy-table td:nth-child(8) small { display: block; max-width: 230px; margin-top: 4px; overflow: hidden; color: #7b8ba0; font-size: 9px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .cv-procurement-buy-table .cv-cost-row-actions-inner { justify-content: flex-start; }
 .cv-procurement-buy-table .cv-cost-row-actions .cv-button { font-size: 9px; }
+.cv-procurement-vendor-split { overflow: hidden; margin-top: 9px; color: #61758e; font-size: 10px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.cv-procurement-vendor-split strong { color: #435a75; font-weight: 750; }
 .cv-procurement-import-panel { margin: 0 0 14px; }
 .cv-procurement-import-panel .cv-cost-workbench-head { margin-bottom: 10px; }
 .cv-procurement-import-panel .cv-price-import-fields { margin: 10px 0; }
