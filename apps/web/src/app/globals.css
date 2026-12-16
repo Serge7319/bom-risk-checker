@@ -9453,3 +9453,14 @@ button {
   .cv-revision-cost-plan-list article { grid-template-columns: minmax(0, 1fr); }
   .cv-revision-cost-plan-list article small { grid-column: auto; }
 }
+
+.cv-buying-strategies { margin: 0 0 20px; scroll-margin-top: 20px; }
+.cv-buying-strategy-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+.cv-buying-strategy-grid .cv-cost-kpi { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.cv-buying-strategy-grid p, .cv-buying-strategy-grid small { margin: 0; color: #475569; font-size: 13px; }
+.cv-buying-strategy-grid button { margin-top: auto; }
+@media (max-width: 850px) { .cv-buying-strategy-grid { grid-template-columns: 1fr; } }
+
+.cv-supply-plan-summary { padding: 14px 16px; margin: 12px 0; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; color: #334155; }
+.cv-supply-plan-summary p { margin: 6px 0; font-size: 13px; }
+.cv-supply-plan-summary small { color: #64748b; }

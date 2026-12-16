@@ -2128,6 +2128,9 @@ def procurement_payload(*, workspace_id: str, analysis_id: str | None = None) ->
         for part in report.get("parts") or []
         if isinstance(part, dict)
     ]
+    from apps.api.supply_evidence import apply_live_supply_evidence
+    apply_live_supply_evidence(raw_parts, report.get("supply_risk_live_evidence") or {})
+
     # Reuse the established Procurement Advisor rules over the exact saved
     # report rows. Synthetic preview values remain visible as estimates, but
     # are excluded from purchasing recommendations.
@@ -2433,6 +2436,8 @@ def procurement_payload(*, workspace_id: str, analysis_id: str | None = None) ->
                 "stock_evidence": stock_field.get("sources") or [],
                 "evidence_class": evidence_class,
                 "supplier_offers": offers,
+                "lifecycle_conflict": bool(first_value(part, "lifecycle_conflict", "Lifecycle Conflict", default=False)),
+                "lifecycle_status": first_value(part, "lifecycle_status", "Lifecycle Status", "Lifecycle", default="Unknown"),
                 "offer_count": len(offers),
                 "coverage": coverage,
                 "evidence": evidence,

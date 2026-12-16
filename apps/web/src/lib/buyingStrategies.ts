@@ -1,0 +1,134 @@
+export type BuyingStrategy = "low-cost" | "fastest" | "resilient" | "single-po";
+
+export type BasketOffer = {
+  supplier: string;
+  currency: string;
+  extendedPrice: number | null;
+  purchaseQuantity: number;
+  stock: number | null;
+  stockVerified: boolean;
+  leadTimeWeeks: number | null;
+  leadTimeVerified: boolean;
+  verified: boolean;
+};
+
+export type BasketLine = { key: string; eligible: boolean; options: BasketOffer[] };
+export type BasketPlan = {
+  strategy: BuyingStrategy;
+  offers: Map<string, BasketOffer>;
+  ready: number;
+  suppliers: number;
+  totals: Record<string, number>;
+  maxLead: number | null;
+  leadComplete: boolean;
+  backedUp: number;
+  consolidationExact: boolean;
+};
+
+export function usableOffer(offer: BasketOffer) {
+  return Boolean(offer.verified && offer.stockVerified && offer.stock !== null
+    && offer.stock >= offer.purchaseQuantity && offer.purchaseQuantity > 0
+    && offer.currency && offer.extendedPrice !== null && offer.extendedPrice > 0);
+}
+
+const supplierKey = (offer: BasketOffer) => offer.supplier.trim().toLowerCase();
+const lead = (offer: BasketOffer) => offer.leadTimeVerified ? offer.leadTimeWeeks ?? Infinity : Infinity;
+
+// Currencies are never added or compared as equivalent. Prefer the currency
+// covering the most eligible lines, then compare offers within that currency.
+export function buildBuyingPlan(lines: BasketLine[], strategy: BuyingStrategy): BasketPlan {
+  const candidates = lines.map(line => ({
+    key: line.key,
+    options: line.eligible ? line.options.filter(usableOffer) : [],
+  }));
+  const currencyCounts = new Map<string, number>();
+  for (const line of candidates) {
+    for (const currency of new Set(line.options.map(o => o.currency))) {
+      currencyCounts.set(currency, (currencyCounts.get(currency) || 0) + 1);
+    }
+  }
+  const currency = [...currencyCounts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
+  // Keep lines with only another currency visible, but do not rank unlike
+  // monetary amounts against one another.
+  const rows = candidates;
+  const costOrder = (a: BasketOffer, b: BasketOffer) => {
+    if (a.currency !== b.currency) {
+      if (a.currency === currency) return -1;
+      if (b.currency === currency) return 1;
+      return a.currency.localeCompare(b.currency);
+    }
+    return (a.extendedPrice ?? Infinity) - (b.extendedPrice ?? Infinity)
+      || lead(a) - lead(b) || supplierKey(a).localeCompare(supplierKey(b));
+  };
+  const supplierNames = [...new Set(rows.flatMap(row => row.options.map(supplierKey)))].sort();
+  let allowed: Set<string> | null = null;
+  const exact = supplierNames.length <= 12;
+  if (strategy === "single-po" && supplierNames.length) {
+    // Cover the most lines first, then minimize supplier count and price.
+    // Enumerate subsets for typical distributor baskets. For larger sets use
+    // greedy set cover and mark the result as approximate.
+    const score = (set: Set<string>) => {
+      let covered = 0, cost = 0;
+      for (const row of rows) {
+        const best = row.options.filter(o => set.has(supplierKey(o))).sort(costOrder)[0];
+        if (best) { covered++; if (best.currency === currency) cost += best.extendedPrice || 0; }
+      }
+      return { covered, cost };
+    };
+    if (exact) {
+      let best = { covered: -1, count: Infinity, cost: Infinity };
+      for (let mask = 1; mask < (1 << supplierNames.length); mask++) {
+        const set = new Set(supplierNames.filter((_, i) => mask & (1 << i)));
+        const s = score(set);
+        if (s.covered > best.covered || (s.covered === best.covered
+          && (set.size < best.count || (set.size === best.count && s.cost < best.cost)))) {
+          best = { ...s, count: set.size }; allowed = set;
+        }
+      }
+    } else {
+      allowed = new Set<string>();
+      const uncovered = new Set(rows.filter(r => r.options.length).map(r => r.key));
+      while (uncovered.size) {
+        const ranking = supplierNames.filter(s => !allowed!.has(s)).map(s => ({
+          s, count: rows.filter(r => uncovered.has(r.key) && r.options.some(o => supplierKey(o) === s)).length,
+        })).sort((a, b) => b.count - a.count || a.s.localeCompare(b.s));
+        if (!ranking[0]?.count) break;
+        allowed.add(ranking[0].s);
+        for (const r of rows) if (r.options.some(o => supplierKey(o) === ranking[0].s)) uncovered.delete(r.key);
+      }
+    }
+  }
+  const offers = new Map<string, BasketOffer>();
+  const assigned = new Map<string, number>();
+  for (const row of rows) {
+    const options = row.options.filter(o => !allowed || allowed.has(supplierKey(o)));
+    options.sort((a, b) => {
+      if (strategy === "fastest") {
+        const delta = lead(a) - lead(b);
+        if (delta && !Number.isNaN(delta)) return delta;
+      }
+      if (strategy === "resilient") {
+        // All offers here have enough stock. Spread the primary basket across
+        // sources while retaining other eligible vendors as backup options.
+        const delta = (assigned.get(supplierKey(a)) || 0) - (assigned.get(supplierKey(b)) || 0);
+        if (delta) return delta;
+      }
+      return costOrder(a, b);
+    });
+    if (options[0]) {
+      offers.set(row.key, options[0]);
+      const s = supplierKey(options[0]);
+      assigned.set(s, (assigned.get(s) || 0) + 1);
+    }
+  }
+  const totals: Record<string, number> = {};
+  let maxLead: number | null = null, leadComplete = true;
+  for (const offer of offers.values()) {
+    totals[offer.currency] = (totals[offer.currency] || 0) + (offer.extendedPrice || 0);
+    if (!offer.leadTimeVerified || offer.leadTimeWeeks === null) leadComplete = false;
+    else maxLead = Math.max(maxLead ?? 0, offer.leadTimeWeeks);
+  }
+  return { strategy, offers, ready: offers.size, suppliers: assigned.size, totals, maxLead, leadComplete,
+    backedUp: rows.filter(r => new Set(r.options.map(supplierKey)).size >= 2).length,
+    consolidationExact: exact };
+}

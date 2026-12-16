@@ -3769,7 +3769,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         # Explicit refreshes must bypass the regular five-minute lookup and
         # alternate-search caches; otherwise a just-finished BOM analysis can
         # replay its original missing-stock result here.
-        exact = _part_data_for_row(lookup_row, force_refresh=True)
+        exact = _part_data_for_row(lookup_row, force_refresh=True, supplier_retry_limit=2)
         try:
             exact_stock = exact.get("total_market_stock")
             if exact_stock is None:
@@ -3845,8 +3845,18 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     lead = None
             except (TypeError, ValueError, OverflowError):
                 lead = None
+            from src.saved_bom_cost import price_breaks_from_payload
+            breaks = price_breaks_from_payload(
+                item.get("price_breaks") or [],
+                currency=str(item.get("unit_price_currency") or item.get("currency") or ""),
+            )
             offers.append({
                 "supplier": source,
+                "price_breaks": [
+                    {"quantity": b.get("price_break_quantity"), "unit_price": b.get("unit_price"),
+                     "currency": b.get("currency")}
+                    for b in breaks if b.get("price_break_quantity") and b.get("unit_price")
+                ],
                 "offered_mpn": str(item.get("manufacturer_part_number") or mpn),
                 "manufacturer": returned_manufacturer,
                 "stock": max(0, stock),
@@ -3929,6 +3939,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                 or exact.get("supplier_count")
             ),
             "lifecycle_status": str(exact.get("lifecycle_status") or "Unknown"),
+            "lifecycle_conflict": bool(exact.get("lifecycle_conflict")),
             "unit_price": unit_price,
             "currency": str(exact.get("unit_price_currency") or exact.get("currency") or "USD"),
             "lead_time_weeks": exact.get("lead_time_weeks"),

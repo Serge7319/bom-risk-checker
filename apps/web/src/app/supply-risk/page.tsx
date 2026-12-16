@@ -595,9 +595,11 @@ function SupplyRiskInner() {
 
   const effectiveStock = useCallback((part: SupplyPart, optionId = selectedMitigations[part.key]): number | null => {
     const mitigation = part.mitigations.find((item) => item.id === optionId);
-    if (!mitigation) return part.baseStock;
-    if (mitigation.kind === "approved-alternate") return (part.baseStock ?? 0) + mitigation.stock;
-    if (mitigation.kind === "live-alternate") return (part.baseStock ?? 0) + mitigation.stock;
+    if (!mitigation) return /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle) ? 0 : part.baseStock;
+    if (mitigation.kind === "approved-alternate" || mitigation.kind === "live-alternate") {
+      return /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle)
+        ? mitigation.stock : (part.baseStock ?? 0) + mitigation.stock;
+    }
     if (mitigation.kind === "manual-stock") return (part.baseStock ?? 0) + mitigation.stock;
     // The scenario stock can already aggregate sources. Use the larger verified
     // source pool rather than summing it and risking double-counting inventory.
@@ -633,6 +635,17 @@ function SupplyRiskInner() {
     };
   }), [parts, buildQty, selectedMitigations, effectiveStock]);
 
+  // Keep the baseline blocker set stable while selections change so progress
+  // remains visible even when another component still caps the whole build.
+  const blockers = evaluatedParts.filter(part => part.baseStock === null
+    || !partByKey.get(part.key)?.stockVerified || Math.floor(part.baseStock / part.quantityPerBuild) < buildQty || part.lifecycleRisk);
+  const resolvedBlockers = blockers.filter(part => part.available !== null
+    && part.available >= part.required && !part.unverified
+    && (!part.lifecycleRisk || part.selected?.kind === "live-alternate" || part.selected?.kind === "approved-alternate"));
+  const rankedBlockers = [...blockers].sort((a, b) =>
+    (a.available === null ? -1 : Math.floor(a.available / a.quantityPerBuild))
+    - (b.available === null ? -1 : Math.floor(b.available / b.quantityPerBuild)));
+  const remainingBlockers = rankedBlockers.filter(part => !resolvedBlockers.some(r => r.key === part.key));
   const selectedAnalysis = reports.find((row) => String(row.id || "") === selectedAnalysisId) || {};
   const knownCapacities = evaluatedParts.filter((part) => part.available !== null)
     .map((part) => Math.floor((part.available || 0) / part.quantityPerBuild));
@@ -654,13 +667,17 @@ function SupplyRiskInner() {
     if (part.effectiveLeadWeeks === null) return worst;
     return worst === null ? part.effectiveLeadWeeks : Math.max(worst, part.effectiveLeadWeeks);
   }, null);
+  const planLeadComplete = evaluatedParts.every(part => part.effectiveLeadWeeks !== null);
+  const planStart = remainingBlockers.length ? "Not established until blockers are resolved"
+    : !planLeadComplete ? "Lead-time evidence incomplete"
+    : worstLead === null || worstLead === 0 ? "In stock / immediate" : `Approximately ${worstLead} weeks after ordering`;
   const selectedCostDelta = selectedParts.length
     ? selectedParts.every(({ part, option }) => option.unitPrice !== null && part.unitPrice !== null && option.currency === part.currency)
       ? selectedParts.reduce((total, { part, option }) => total + ((option.unitPrice || 0) - (part.unitPrice || 0)) * part.quantityPerBuild * buildQty, 0)
       : null
     : 0;
   const selectedMitigationCount = selectedParts.length;
-  const isReady = buildsSupported >= buildQty && evidenceComplete;
+  const isReady = buildsSupported >= buildQty && evidenceComplete && !remainingBlockers.length;
   const percentSupported = buildQty > 0 ? Math.min(100, Math.round((buildsSupported / buildQty) * 100)) : 0;
   const activePart = drawerPartKey ? partByKey.get(drawerPartKey) || null : null;
   const drawerPart = activePart ? evaluatedParts.find((part) => part.key === activePart.key) : null;
@@ -696,7 +713,9 @@ function SupplyRiskInner() {
     });
   }
   const visibleRows = useMemo(() => {
-    if (activeTab === "shortfall") return evaluatedParts.filter((part) => part.shortfall || part.lifecycleRisk || part.singleSource || part.longLead || part.unverified);
+    if (activeTab === "shortfall") return evaluatedParts.filter((part) => part.shortfall || part.lifecycleRisk || part.singleSource || part.longLead || part.unverified)
+      .sort((a, b) => (a.available === null ? -1 : Math.floor(a.available / a.quantityPerBuild))
+        - (b.available === null ? -1 : Math.floor(b.available / b.quantityPerBuild)));
     if (activeTab === "single-source") return evaluatedParts.filter((part) => part.singleSource);
     if (activeTab === "long-lead") return evaluatedParts.filter((part) => part.longLead);
     if (activeTab === "covered") return evaluatedParts.filter((part) => part.fullyCovered && !part.shortfall);
@@ -787,18 +806,22 @@ function SupplyRiskInner() {
     for (const part of evaluatedParts) {
       const currentStock = effectiveStock(part, next[part.key]);
       const currentCapacity = currentStock === null ? 0 : Math.floor(currentStock / part.quantityPerBuild);
-      if (currentCapacity >= buildQty) continue;
+      if (currentCapacity >= buildQty && !part.lifecycleRisk && !part.unverified) continue;
 
       const bestOption = part.mitigations
+        .filter(option => !option.manual && !stockEvidenceIsStale(option.retrievedAt)
+          && (!part.lifecycleRisk || option.kind === "live-alternate" || option.kind === "approved-alternate"))
         .map((option) => ({ option, stock: effectiveStock(part, option.id) }))
-        .filter((candidate) => candidate.stock !== null && candidate.stock > (currentStock ?? 0))
+        .filter((candidate) => candidate.stock !== null
+          && (candidate.stock > (currentStock ?? 0) || (part.lifecycleRisk && candidate.stock > 0)))
         .sort((a, b) => {
-          const capacityDelta = Math.floor((b.stock || 0) / part.quantityPerBuild)
-            - Math.floor((a.stock || 0) / part.quantityPerBuild);
-          if (capacityDelta) return capacityDelta;
+          const aCapacity = Math.min(buildQty, Math.floor((a.stock || 0) / part.quantityPerBuild));
+          const bCapacity = Math.min(buildQty, Math.floor((b.stock || 0) / part.quantityPerBuild));
+          if (aCapacity !== bCapacity) return bCapacity - aCapacity;
           const leadA = a.option.leadWeeks ?? Number.POSITIVE_INFINITY;
           const leadB = b.option.leadWeeks ?? Number.POSITIVE_INFINITY;
-          return leadA - leadB;
+          if (leadA !== leadB) return leadA - leadB;
+          return (a.option.unitPrice ?? Infinity) - (b.option.unitPrice ?? Infinity);
         })[0];
       if (bestOption) next[part.key] = bestOption.option.id;
     }
@@ -807,12 +830,19 @@ function SupplyRiskInner() {
       const stock = effectiveStock(part, next[part.key]);
       return stock === null ? 0 : Math.floor(stock / part.quantityPerBuild);
     });
+    const unresolved = evaluatedParts.filter(part => {
+      const option = part.mitigations.find(item => item.id === next[part.key]);
+      const stock = effectiveStock(part, next[part.key]);
+      return stock === null || stock < part.required
+        || (part.lifecycleRisk && option?.kind !== "live-alternate" && option?.kind !== "approved-alternate")
+        || (part.unverified && !option);
+    });
     const resultingBuilds = capacities.length ? Math.min(...capacities) : 0;
     const newlySelected = Object.keys(next).filter((key) => next[key] && next[key] !== selectedMitigations[key]).length;
     setSelectedMitigations(next);
-    setAutoSelectionMessage(resultingBuilds >= buildQty
+    setAutoSelectionMessage(resultingBuilds >= buildQty && !unresolved.length
       ? `Selected ${newlySelected} mitigation${newlySelected === 1 ? "" : "s"}. The scenario now supports the full ${buildQty.toLocaleString()}-build target; review evidence and guardrails before applying.`
-      : `Selected ${newlySelected} available mitigation${newlySelected === 1 ? "" : "s"}. Current options support up to ${resultingBuilds.toLocaleString()} of ${buildQty.toLocaleString()} builds; use Inspect & Compare to enter warehouse or broker stock for remaining bottlenecks.`);
+      : `Selected ${newlySelected} available mitigation${newlySelected === 1 ? "" : "s"}. Current options support up to ${resultingBuilds.toLocaleString()} of ${buildQty.toLocaleString()} builds; ${unresolved.length} blockers remain. Use Inspect & Compare to review alternatives or enter warehouse or broker stock.`);
   }
 
   async function applyMitigationsToRevision() {
@@ -954,6 +984,7 @@ function SupplyRiskInner() {
           actions={selectedAnalysisId ? <PrimaryLink href={`/reports/${encodeURIComponent(selectedAnalysisId)}`}>Open selected report</PrimaryLink> : null}
         />
 
+        <div className="cv-cost-inline-note"><a href={`/procurement?analysis_id=${encodeURIComponent(selectedAnalysisId)}#compare-buying-plans`}>Compare 3 Buying Plans →</a></div>
         <form className="cv-cost-toolbar cv-card pad" onSubmit={simulate}>
           <div className="cv-field">
             <label htmlFor="supply-analysis">BOM Analysis</label>
@@ -982,11 +1013,11 @@ function SupplyRiskInner() {
           </div>
           <div className="cv-field">
             <label htmlFor="supply-build">Target Build Qty</label>
-            <input id="supply-build" type="number" min={1} max={10000000} step={1} value={buildQty} onChange={(event) => setBuildQty(Math.max(1, Number(event.target.value) || 1))} />
+            <input id="supply-build" type="number" min={1} max={10000000} step={1} value={buildQty} onChange={(event) => { setBuildQty(Math.max(1, Number(event.target.value) || 1)); setAutoSelectionMessage(""); }} />
           </div>
           <div className="cv-field">
             <label htmlFor="supply-horizon">Lead-Time Horizon</label>
-            <select id="supply-horizon" value={leadHorizon} onChange={(event) => { setLeadHorizon(event.target.value as LeadHorizon); setSelectedMitigations({}); }}>
+            <select id="supply-horizon" value={leadHorizon} onChange={(event) => { setLeadHorizon(event.target.value as LeadHorizon); setSelectedMitigations({}); setAutoSelectionMessage(""); }}>
               <option value="immediate">Immediate / In-Stock Only</option>
               <option value="8-weeks">Within 8 Weeks</option>
               <option value="16-weeks">Within 16 Weeks</option>
@@ -994,7 +1025,7 @@ function SupplyRiskInner() {
           </div>
           <div className="cv-field">
             <label htmlFor="supply-stress">Scenario Stress Test</label>
-            <select id="supply-stress" value={stressTest} onChange={(event) => { setStressTest(event.target.value as StressTest); setSelectedMitigations({}); }}>
+            <select id="supply-stress" value={stressTest} onChange={(event) => { setStressTest(event.target.value as StressTest); setSelectedMitigations({}); setAutoSelectionMessage(""); }}>
               <option value="baseline">Baseline Authorized Stock</option>
               <option value="primary-outage">Primary Distributor Outage</option>
               <option value="single-source-failure">Single-Source Failure</option>
@@ -1029,12 +1060,13 @@ function SupplyRiskInner() {
                   {knownPartCount ? <>{buildsSupported.toLocaleString()} of {buildQty.toLocaleString()} builds <small>({percentSupported}%)</small></> : "Unknown"}
                 </div>
                 <div className="cv-cost-kpi-detail"><span className={`cv-cost-pill ${isReady ? "green" : "amber"}`}>{isReady ? "Build Ready" : buildsSupported >= buildQty ? "Needs verification" : `Blocked by ${Math.max(shortfallParts.length, 1)} part${Math.max(shortfallParts.length, 1) === 1 ? "" : "s"}`}</span><span>{unverifiedPartCount ? `${unverifiedPartCount} part${unverifiedPartCount === 1 ? "" : "s"} unverified` : "Verified stock across all lines"}</span>{extraCapacity ? <span>{extraCapacity.toLocaleString()} extra builds possible</span> : null}</div>
+                <div className="cv-cost-kpi-detail"><strong>{resolvedBlockers.length} of {blockers.length} production blockers resolved</strong></div>
                 <div className="cv-supply-max-build-callout">
                   <strong>Max buildable units today: {maxBuildableUnitsToday === null ? "Unknown" : maxBuildableUnitsToday.toLocaleString()}</strong>
                   <span>{maxBuildableUnitsToday === null
                     ? `Refresh or enter stock for ${unknownPartCount} line${unknownPartCount === 1 ? "" : "s"} to calculate complete-BOM capacity.`
                     : maxBuildableIsVerified
-                      ? `You can build ${maxBuildableUnitsToday.toLocaleString()} units today with current verified stock.${buildsSupported < buildQty ? ` Mitigating ${shortfallParts.length} bottleneck part${shortfallParts.length === 1 ? "" : "s"} unlocks your ${buildQty.toLocaleString()}-unit target.` : ""}`
+                      ? `You can build ${maxBuildableUnitsToday.toLocaleString()} units today with current verified stock.${buildsSupported < buildQty ? ` Review the remaining blockers to reach the target.` : ""}`
                       : `Current entries support a planning ceiling of ${maxBuildableUnitsToday.toLocaleString()} units; verify ${unverifiedPartCount} line${unverifiedPartCount === 1 ? "" : "s"} before treating it as buildable.`}</span>
                 </div>
                 <div className="cv-supply-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentSupported} aria-label="Supported build percentage"><span style={{ width: `${percentSupported}%` }} /></div>
@@ -1072,6 +1104,12 @@ function SupplyRiskInner() {
                 </div>
               </div>
               {autoSelectionMessage ? <div className="cv-cost-inline-note" role="status">{autoSelectionMessage}</div> : null}
+              <section className="cv-supply-plan-summary" aria-label="Mitigation plan summary">
+                <strong>Mitigation plan summary</strong>
+                <p>Top remaining blockers: {remainingBlockers.slice(0, 5).map(part => part.mpn).join(", ") || "None in the current scenario"}.</p>
+                <p>Added build cost: {selectedCostDelta === null ? "Not fully priced" : formatMoney(selectedCostDelta)} · Full-batch start estimate: {planStart}.</p>
+                <small>Planning estimate assumes selected options can be qualified and purchased. Unknown stock or lead times can delay production.</small>
+              </section>
               <div className="cv-cost-tabs" role="tablist" aria-label="Supply risk component categories">
                 {tabs.map((tab) => <button key={tab.id} type="button" role="tab" aria-selected={activeTab === tab.id} className={activeTab === tab.id ? "active" : ""} onClick={() => setActiveTab(tab.id)}>{tab.label} ({tab.count})</button>)}
               </div>

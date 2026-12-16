@@ -108,7 +108,7 @@ def _is_distributor_label(value: Any) -> bool:
 
 
 def _part_data_for_row(
-    row: Mapping[str, Any], *, force_refresh: bool = False
+    row: Mapping[str, Any], *, force_refresh: bool = False, supplier_retry_limit: int = 0
 ) -> dict[str, Any]:
     from src.bom_parser import bom_metadata_text
     from integrations.supplier_aggregator import get_best_part_data, refresh_best_part_data
@@ -133,7 +133,7 @@ def _part_data_for_row(
         if uploaded_manufacturer:
             lookup_kwargs["manufacturer"] = uploaded_manufacturer
         if supports_retry_limit:
-            lookup_kwargs["supplier_retry_limit"] = 0
+            lookup_kwargs["supplier_retry_limit"] = supplier_retry_limit
         lookup = refresh_best_part_data if force_refresh else get_best_part_data
         result = lookup(mpn, **lookup_kwargs)
     except Exception:

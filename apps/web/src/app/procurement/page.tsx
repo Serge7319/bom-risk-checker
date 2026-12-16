@@ -17,6 +17,7 @@ import {
   type ProcurementQuote,
 } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
+import { buildBuyingPlan, usableOffer, type BuyingStrategy } from "@/lib/buyingStrategies";
 import { PAGE_META } from "@/lib/routes";
 import { readLastAnalysis, useRequireSession } from "@/lib/session";
 
@@ -832,67 +833,25 @@ function ProcurementPageInner() {
       return { key, part, requiredPerBuild, requiredOrderQuantity, options, lifecycle, obsolete, hasQuote };
     });
 
-    const supplierLineCoverage = new Map<string, number>();
-    for (const draft of drafts) {
-      const distinct = new Set(draft.options.filter((offer) => offer.verified).map((offer) => offer.supplier.toLowerCase()));
-      for (const supplier of distinct) supplierLineCoverage.set(supplier, (supplierLineCoverage.get(supplier) || 0) + 1);
-    }
+    const basket = buildBuyingPlan(drafts.map(draft => ({
+      key: draft.key,
+      eligible: !draft.obsolete && !draft.part.lifecycle_conflict && draft.requiredOrderQuantity !== null,
+      options: draft.options,
+    })), (["lowest-cost", "fastest", "single-po", "resilient"].includes(sourcingPriority)
+      ? sourcingPriority === "lowest-cost" ? "low-cost" : sourcingPriority : "low-cost") as BuyingStrategy);
 
-    return drafts.map((draft) => {
-      const preferredSupplier = preferredSupplierByPart[draft.key]?.toLowerCase();
-      const options = [...draft.options].sort((a, b) => {
-        if (preferredSupplier) {
-          const preferredDelta = Number(b.supplier.toLowerCase() === preferredSupplier) - Number(a.supplier.toLowerCase() === preferredSupplier);
-          if (preferredDelta) return preferredDelta;
-        }
-        if (sourcingPriority === "fastest") {
-          const aInStock = a.verified && a.stockVerified && a.stock !== null && a.stock >= a.purchaseQuantity;
-          const bInStock = b.verified && b.stockVerified && b.stock !== null && b.stock >= b.purchaseQuantity;
-          if (aInStock !== bInStock) return Number(bInStock) - Number(aInStock);
-          const aLead = a.leadTimeWeeks ?? Number.POSITIVE_INFINITY;
-          const bLead = b.leadTimeWeeks ?? Number.POSITIVE_INFINITY;
-          if (aLead !== bLead) return aLead - bLead;
-        }
-        if (sourcingPriority === "single-po") {
-          const aCoverage = supplierLineCoverage.get(a.supplier.toLowerCase()) || 0;
-          const bCoverage = supplierLineCoverage.get(b.supplier.toLowerCase()) || 0;
-          if (aCoverage !== bCoverage) return bCoverage - aCoverage;
-        }
-        if (a.verified !== b.verified) return Number(b.verified) - Number(a.verified);
-        if (a.currency === b.currency && a.extendedPrice !== b.extendedPrice) {
-          return (a.extendedPrice ?? Number.POSITIVE_INFINITY) - (b.extendedPrice ?? Number.POSITIVE_INFINITY);
-        }
-        return a.supplier.localeCompare(b.supplier);
-      });
-      const selectedOffer = options[0] || null;
-      const leadTime = selectedOffer?.leadTimeWeeks ?? optionalNumber(draft.part.lead_time_weeks);
-      const sufficientStock = Boolean(
-        selectedOffer?.verified
-        && selectedOffer.stockVerified
-        && selectedOffer.stock !== null
-        && selectedOffer.stock >= selectedOffer.purchaseQuantity,
-      );
-      const ready = Boolean(
-        !draft.obsolete
-        && draft.requiredOrderQuantity !== null
-        && selectedOffer?.verified
-        && sufficientStock
-        && selectedOffer.currency
-        && selectedOffer.unitPrice > 0,
-      );
-      const needsAction = !ready;
+    return drafts.map((draft): ProcurementLine => {
+      const preferred = preferredSupplierByPart[draft.key]?.toLowerCase();
+      const manual = preferred ? draft.options.find(o => o.supplier.toLowerCase() === preferred && usableOffer(o)) : null;
+      const selectedOffer = (manual || basket.offers.get(draft.key) || draft.options[0] || null) as BuyingOffer | null;
+      const ready = Boolean(!draft.obsolete && !draft.part.lifecycle_conflict
+        && draft.requiredOrderQuantity !== null && selectedOffer && usableOffer(selectedOffer));
       return {
-        key: draft.key,
-        part: draft.part,
-        requiredPerBuild: draft.requiredPerBuild,
-        requiredOrderQuantity: draft.requiredOrderQuantity,
-        options,
-        selectedOffer,
-        verifiedOptions: options.filter((offer) => offer.verified),
-        ready,
-        obsolete: draft.obsolete,
-        needsAction,
-        longLead: leadTime !== null && leadTime > 12,
+        key: draft.key, part: draft.part, requiredPerBuild: draft.requiredPerBuild,
+        requiredOrderQuantity: draft.requiredOrderQuantity, options: draft.options,
+        selectedOffer, verifiedOptions: draft.options.filter(o => o.verified),
+        ready, obsolete: draft.obsolete, needsAction: !ready,
+        longLead: selectedOffer?.leadTimeWeeks != null && selectedOffer.leadTimeWeeks > 12,
         hasQuote: draft.hasQuote,
       };
     });
@@ -911,6 +870,34 @@ function ProcurementPageInner() {
       return true;
     });
   }, [activeTab, filter, procurementLines]);
+
+  const planChoices: Array<{ strategy: BuyingStrategy; label: string; description: string }> = [
+    { strategy: "low-cost", label: "Low-Cost Plan", description: "Lowest recorded extended prices" },
+    { strategy: "fastest", label: "Fastest-Delivery Plan", description: "Shortest verified lead times" },
+    { strategy: "resilient", label: "Supply-Resilient Plan", description: "Spreads purchases across eligible sources" },
+  ];
+  const strategyPlans = useMemo(() => {
+    const lines = procurementLines.map(line => ({
+      key: line.key, eligible: !line.obsolete && !line.part.lifecycle_conflict && line.requiredOrderQuantity !== null,
+      options: line.options,
+    }));
+    return Object.fromEntries((["low-cost", "fastest", "resilient"] as BuyingStrategy[])
+      .map(strategy => [strategy, buildBuyingPlan(lines, strategy)])) as Record<BuyingStrategy, ReturnType<typeof buildBuyingPlan>>;
+  }, [procurementLines]);
+  const autoPlanScope = useRef("");
+  useEffect(() => {
+    if (!procurementLines.length) return;
+    const scope = [activeAnalysisId, buildCount, sourcingPriority].join(":");
+    if (autoPlanScope.current === scope) return;
+    autoPlanScope.current = scope;
+    setSelectedBuyKeys(procurementLines.filter(line => line.ready).map(line => line.key));
+    setBuyPlanMessage("Buy plan recalculated for the current quantity and sourcing priority.");
+  }, [activeAnalysisId, buildCount, sourcingPriority, procurementLines]);
+
+  function changeStrategy(strategy: BuyingStrategy) {
+    setPreferredSupplierByPart({});
+    setSourcingPriority(strategy === "low-cost" ? "lowest-cost" : strategy);
+  }
 
   const readyLines = procurementLines.filter((line) => line.ready);
   const actionLines = procurementLines.filter((line) => line.needsAction);
@@ -1391,7 +1378,7 @@ function ProcurementPageInner() {
                 step="1"
                 list="procurement-build-quantities"
                 value={orderBuilds}
-                onChange={(event) => setOrderBuilds(event.target.value)}
+                onChange={(event) => { setPreferredSupplierByPart({}); setOrderBuilds(event.target.value); }}
                 aria-label="Order quantity in builds"
               />
               <datalist id="procurement-build-quantities">
@@ -1400,10 +1387,11 @@ function ProcurementPageInner() {
             </label>
             <label className="cv-field cv-procurement-priority-field">
               <span>Sourcing Priority</span>
-              <select value={sourcingPriority} onChange={(event) => setSourcingPriority(event.target.value)} aria-label="Sourcing priority">
+              <select value={sourcingPriority} onChange={(event) => { setPreferredSupplierByPart({}); setSourcingPriority(event.target.value); }} aria-label="Sourcing priority">
                 <option value="lowest-cost">Lowest Landed Cost</option>
                 <option value="fastest">Fastest Delivery / In-Stock</option>
                 <option value="single-po">Single-PO Consolidation</option>
+                <option value="resilient">Supply-Resilient</option>
               </select>
             </label>
             <input
@@ -1463,6 +1451,27 @@ function ProcurementPageInner() {
             </article>
           </section>
 
+          <section id="compare-buying-plans" className="cv-card pad cv-buying-strategies" aria-label="Compare three buying plans">
+            <div className="cv-cost-workbench-head"><div><h2>Compare 3 Buying Plans</h2>
+              <p>Compare eligible saved offers for {buildCount.toLocaleString()} builds. Totals cover ready lines only; confirm current quotes before ordering.</p></div></div>
+            <div className="cv-buying-strategy-grid">{planChoices.map(({ strategy, label, description }) => {
+              const plan = strategyPlans[strategy];
+              const total = Object.entries(plan.totals).map(([currency, amount]) => formatProcurementMoney(amount, currency)).join(" + ") || "No priced lines";
+              return <article className="cv-cost-kpi" key={strategy}>
+                <span className="cv-cost-kpi-label">{label}</span>
+                <strong className="cv-cost-kpi-value">{total}</strong>
+                <div className="cv-cost-kpi-detail"><span>{plan.suppliers} suppliers</span><span>{plan.ready}/{procurementLines.length} lines ready</span></div>
+                <p>Max lead: {plan.leadComplete && plan.maxLead !== null ? plan.maxLead + " weeks" : "Not fully verified"} · {plan.backedUp} lines with backup sources</p>
+                <small>{description}. {strategy === "resilient" ? "Allocation uses available exact-part offers." : ""}</small>
+                <button type="button" className="cv-button small secondary" disabled={!plan.ready} onClick={() => {
+                  changeStrategy(strategy);
+                  setSelectedBuyKeys([...plan.offers.keys()]);
+                  setBuyPlanMessage(label + " loaded. Review supplier terms before exporting.");
+                  document.getElementById("procurement-buy-plan")?.scrollIntoView({ behavior: "smooth" });
+                }}>Load This Plan</button>
+              </article>;
+            })}</div>
+          </section>
           {buyPlanMessage ? <div className="cv-cost-inline-note" role="status">{buyPlanMessage}</div> : null}
           {exportMessage ? <div className="cv-cost-inline-note" role="status">{exportMessage}</div> : null}
 

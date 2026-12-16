@@ -823,8 +823,8 @@ function CostOptimizationInner() {
         <PageHeader
           meta={PAGE_META.cost}
           actions={
-            <PrimaryLink href={activeAnalysisId ? `/procurement?analysis_id=${encodeURIComponent(activeAnalysisId)}` : "/procurement"}>
-              Review sourcing
+            <PrimaryLink href={activeAnalysisId ? `/procurement?analysis_id=${encodeURIComponent(activeAnalysisId)}#compare-buying-plans` : "/procurement#compare-buying-plans"}>
+              Compare buying plans
             </PrimaryLink>
           }
         />
