@@ -410,6 +410,9 @@ def test_portfolio_load_uses_thin_fields_and_filters_the_selected_period():
     )[0]
 
     assert '.select("*")' not in block
-    assert 'select("part_number,mpn,created_at")' in block
+    # Alerts use part_number and created_at. The part projection is built
+    # separately from the analysis_parts columns, which contain mpn.
+    assert 'select("part_number,created_at")' in block
+    assert '"analysis_id,mpn,manufacturer,' in block
     assert 'query.in_("analysis_id", relevant_analysis_ids)' in block
     assert '"supplier_offers"' not in block

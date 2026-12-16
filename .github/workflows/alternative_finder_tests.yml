@@ -64,6 +64,11 @@ jobs:
       - name: Lint Next.js web app
         run: npm run lint --prefix apps/web
 
+      - name: Test buying strategies and EDR eligibility
+        run: node --experimental-strip-types --test apps/web/tests/buyingStrategies.test.mjs apps/web/tests/edrBuyingEvidence.test.mjs
+      - name: Test portfolio query and shared supply evidence
+        run: python -m pytest tests/test_live_portfolio_and_supply_scenarios.py tests/test_shared_supply_evidence.py tests/test_edr_buying_evidence.py -q
+
       - name: Build Next.js web app
         run: npm run build --prefix apps/web
 

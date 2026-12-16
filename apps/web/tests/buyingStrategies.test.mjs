@@ -36,3 +36,27 @@ test("unknown lead times remain unknown and currencies are not mixed", () => {
   assert.equal(plan.totals.USD, 5);
   assert.equal(plan.totals.EUR, 8);
 });
+
+test("an obsolete original becomes ready through a stocked approved EDR alternate", () => {
+  const alternate = offer("DigiKey", 12, 2, {
+    isApprovedAlternate: true, approvedAlternateMpn: "ALT-1", approvedDecisionId: "edr-1",
+  });
+  for (const strategy of ["low-cost", "fastest", "resilient", "single-po"]) {
+    const plan = buildBuyingPlan([{ key: "OBSOLETE-1", eligible: false, options: [
+      offer("Mouser", 1, 1), alternate,
+    ] }], strategy);
+    assert.equal(plan.ready, 1);
+    assert.equal(plan.offers.get("OBSOLETE-1").approvedAlternateMpn, "ALT-1");
+    assert.equal(plan.totals.USD, 12);
+  }
+});
+
+test("risk override permits the original only with usable stock and price", () => {
+  const original = offer("DigiKey", 10, 2);
+  assert.equal(buildBuyingPlan([{ key: "A", eligible: false, options: [original] }], "resilient").ready, 0);
+  assert.equal(buildBuyingPlan([{ key: "A", eligible: false, riskOverride: true, options: [original] }], "resilient").ready, 1);
+  assert.equal(buildBuyingPlan([{ key: "A", eligible: false, riskOverride: true,
+    options: [{ ...original, stockVerified: false }] }], "resilient").ready, 0);
+  assert.equal(buildBuyingPlan([{ key: "A", eligible: false,
+    options: [{ ...original, isApprovedAlternate: true, approvedAlternateMpn: "ALT" }] }], "resilient").ready, 0);
+});

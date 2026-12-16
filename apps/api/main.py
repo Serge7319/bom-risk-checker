@@ -4358,6 +4358,47 @@ async def supplier_lookup_post(request: Request) -> JSONResponse:
     return _json(result)
 
 
+async def edr_buying_evidence_post(request: Request) -> JSONResponse:
+    """Refresh offers only for approved candidates in a visible saved BOM."""
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Invalid request"}, 400)
+    analysis_id = str(body.get("analysis_id") or "").strip()
+    ids = body.get("decision_ids")
+    if not analysis_id or not isinstance(ids, list) or not 1 <= len(ids) <= 100 or any(not isinstance(i, str) for i in ids):
+        return _json({"detail": "A saved BOM and up to 100 decision IDs are required."}, 400)
+    try:
+        report = await run_in_threadpool(_get_visible_report, analysis_id, workspace_id=ctx["workspace_id"])
+    except WorkspaceAccessError:
+        report = None
+    if not report:
+        return _json({"detail": "Report not found."}, 404)
+
+    def refresh():
+        from apps.api.edr_buying_evidence import refresh_approved_evidence
+        from integrations.supplier_aggregator import get_best_part_data
+        from src.parts_compare import _public_compare_supplier_evidence
+
+        selected = set(ids)
+        records = get_store().list_decision_records(workspace_id=ctx["workspace_id"], analysis_id=analysis_id)
+        revision = str(report.get("revision") or "")
+        scoped = [r for r in records if str(r.get("id") or r.get("decision_id") or "") in selected
+                  and str(r.get("analysis_id") or "") == analysis_id
+                  and (not r.get("revision") or str(r["revision"]) == revision)]
+        return refresh_approved_evidence(
+            scoped, lambda mpn, maker: get_best_part_data(mpn, manufacturer=maker, supplier_retry_limit=0),
+            _public_compare_supplier_evidence,
+        )
+
+    return _json({"ok": True, "evidence": await run_in_threadpool(refresh)})
+
+
 async def find_replacement_post(request: Request) -> JSONResponse:
     ctx, denied = await _auth_context_async(request)
     if denied or not ctx:
@@ -7981,6 +8022,7 @@ app = Starlette(
         Route("/tools/portfolio/recalculate-health", portfolio_health_recalculate_post, methods=["POST"]),
         Route("/tools/detailed-risk", detailed_risk_get, methods=["GET"]),
         Route("/tools/supplier-lookup", supplier_lookup_post, methods=["POST"]),
+        Route("/tools/procurement/approved-alternate-evidence", edr_buying_evidence_post, methods=["POST"]),
         Route("/tools/find-replacement", find_replacement_post, methods=["POST"]),
         Route("/tools/ask-cadivor", ask_cadivor_post, methods=["POST"]),
         Route("/tools/monitoring/preferences", monitoring_preferences_get, methods=["GET"]),

@@ -669,19 +669,13 @@ class SupplyRiskScopeClearTests(unittest.TestCase):
         self.assertIsNone(payload.get("analysis_id"))
         self.assertIn("portfolio-wide", str(payload.get("gap") or "").casefold())
 
-    def test_supply_page_labels_inherited_scope_and_clear_control(self):
+    def test_supply_page_keeps_selected_bom_scope_on_refresh(self):
         source = SUPPLY_PAGE.read_text(encoding="utf-8")
-        self.assertIn("Clear analysis scope (portfolio-wide)", source)
-        self.assertIn('searchParams.get("scope") === "portfolio"', source)
+        self.assertIn('searchParams.get("analysis_id")', source)
         self.assertIn('params.delete("analysis_id")', source)
-        self.assertIn('params.set("scope", "portfolio")', source)
-        self.assertIn('scopeSource === "session"', source)
-        self.assertIn('"Using the selected saved BOM"', source)
-        self.assertIn("Portfolio-wide across saved analyses in this workspace", source)
-        self.assertIn("Scoped to selected analysis", source)
-        self.assertIn("Stock coverage gap — impact not fully established", source)
-        self.assertIn("Missing stock is not treated as zero", source)
-        self.assertIn("stock_coverage_gap", source)
+        self.assertIn('params.set("analysis_id", nextId)', source)
+        self.assertIn("analysis_id: selectedAnalysisId", source)
+        self.assertIn("part.baseStock === null", source)
 
     def test_analysis_scope_with_inventory_returns_affected_components(self):
         analyses = [

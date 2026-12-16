@@ -13,11 +13,14 @@ import {
   createProcurementQuotesBulk,
   fetchProcurement,
   listProcurementQuotes,
+  listDecisionRecords,
+  fetchApprovedBuyingEvidence,
   listReports,
   type ProcurementQuote,
 } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
-import { buildBuyingPlan, usableOffer, type BuyingStrategy } from "@/lib/buyingStrategies";
+import { buildBuyingPlan, canUseBuyingOffer, type BuyingStrategy } from "@/lib/buyingStrategies";
+import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { PAGE_META } from "@/lib/routes";
 import { readLastAnalysis, useRequireSession } from "@/lib/session";
 
@@ -102,6 +105,10 @@ type BuyingOffer = {
   sourceUrl: string;
   quoteReference: string;
   priceBreakQuantity: number | null;
+  isApprovedAlternate?: boolean;
+  approvedAlternateMpn?: string;
+  approvedAlternateManufacturer?: string;
+  approvedDecisionId?: string;
 };
 type ProcurementLine = {
   key: string;
@@ -113,6 +120,8 @@ type ProcurementLine = {
   verifiedOptions: BuyingOffer[];
   ready: boolean;
   obsolete: boolean;
+  eligible: boolean;
+  riskOverride: boolean;
   needsAction: boolean;
   longLead: boolean;
   hasQuote: boolean;
@@ -452,6 +461,12 @@ function ProcurementPageInner() {
   const [selectedPartKey, setSelectedPartKey] = useState("");
   const [comparisonQuantity, setComparisonQuantity] = useState("");
   const [savedQuotes, setSavedQuotes] = useState<ProcurementQuote[]>([]);
+  const [edrEvidence, setEdrEvidence] = useState<{ analysisId: string; records: BuyingDecision[]; error: string }>({
+    analysisId: "", records: [], error: "",
+  });
+  const [refreshedEdr, setRefreshedEdr] = useState<{
+    analysisId: string; evidence?: RefreshedEdrEvidence; error: string;
+  }>({ analysisId: "", error: "" });
   const [quoteForm, setQuoteForm] = useState<QuoteFormState>(() => emptyQuoteForm());
   const [quoteSaving, setQuoteSaving] = useState(false);
   const [quoteError, setQuoteError] = useState("");
@@ -703,6 +718,48 @@ function ProcurementPageInner() {
     setExportMessage("");
   }, [activeAnalysisId]);
 
+  useEffect(() => {
+    if (!session || !activeAnalysisId) {
+      setEdrEvidence({ analysisId: "", records: [], error: "" });
+      return;
+    }
+    let active = true;
+    const analysisId = activeAnalysisId;
+    listDecisionRecords(session.access_token, analysisId)
+      .then(({ records }) => {
+        if (active) setEdrEvidence({ analysisId, records: records || [], error: "" });
+      })
+      .catch(() => {
+        if (active) setEdrEvidence({ analysisId, records: [], error: "Engineering decisions could not be loaded. Approved alternates and overrides may be missing." });
+      });
+    return () => { active = false; };
+  }, [session, activeAnalysisId]);
+
+  useEffect(() => {
+    const analysisId = edrEvidence.analysisId;
+    if (!session || !analysisId || analysisId !== activeAnalysisId) return;
+    const ids = edrEvidence.records
+      .filter(record => (record.decision || record.decision_type) === "approve_alternate")
+      .map(record => String(record.id || record.decision_id || "")).filter(Boolean);
+    if (!ids.length) return;
+    let active = true;
+    const refresh = async () => {
+      const evidence: RefreshedEdrEvidence = {};
+      try {
+        for (let i = 0; i < ids.length; i += 100) {
+          const result = await fetchApprovedBuyingEvidence(session.access_token, analysisId, ids.slice(i, i + 100));
+          Object.assign(evidence, result.evidence);
+          if (!active) return;
+        }
+        if (active) setRefreshedEdr({ analysisId, evidence, error: "" });
+      } catch {
+        if (active) setRefreshedEdr({ analysisId, error: "Approved alternate stock could not be refreshed. Recent saved evidence may still be available." });
+      }
+    };
+    void refresh();
+    return () => { active = false; };
+  }, [session, activeAnalysisId, edrEvidence]);
+
   const procurementLines: ProcurementLine[] = useMemo(() => {
     const drafts = allParts.map((part) => {
       const key = partKey(part);
@@ -829,33 +886,44 @@ function ProcurementPageInner() {
       }
       const lifecycle = String(part.lifecycle || part.lifecycle_status || "");
       const obsolete = /obsolete|eol|end.of.life|nrnd|not recommended/i.test(lifecycle);
+      const scope = {
+        analysisId: activeAnalysisId,
+        revision: String(data?.revision || ""),
+        mpn: requestedMpn,
+        manufacturer: requestedManufacturer,
+      };
+      const records = edrEvidence.analysisId === activeAnalysisId ? edrEvidence.records : [];
+      const riskOverride = hasScopedRiskOverride(records, scope);
+      options.push(...approvedEdrOffers(records, scope, requiredOrderQuantity, Date.now(),
+        refreshedEdr.analysisId === activeAnalysisId ? refreshedEdr.evidence : undefined));
+      const eligible = !obsolete && !part.lifecycle_conflict;
       const hasQuote = matchingQuotes.length > 0;
-      return { key, part, requiredPerBuild, requiredOrderQuantity, options, lifecycle, obsolete, hasQuote };
+      return { key, part, requiredPerBuild, requiredOrderQuantity, options, lifecycle, obsolete, eligible, riskOverride, hasQuote };
     });
 
     const basket = buildBuyingPlan(drafts.map(draft => ({
       key: draft.key,
-      eligible: !draft.obsolete && !draft.part.lifecycle_conflict && draft.requiredOrderQuantity !== null,
+      eligible: draft.eligible,
+      riskOverride: draft.riskOverride,
       options: draft.options,
     })), (["lowest-cost", "fastest", "single-po", "resilient"].includes(sourcingPriority)
       ? sourcingPriority === "lowest-cost" ? "low-cost" : sourcingPriority : "low-cost") as BuyingStrategy);
 
     return drafts.map((draft): ProcurementLine => {
       const preferred = preferredSupplierByPart[draft.key]?.toLowerCase();
-      const manual = preferred ? draft.options.find(o => o.supplier.toLowerCase() === preferred && usableOffer(o)) : null;
+      const manual = preferred ? draft.options.find(o => o.supplier.toLowerCase() === preferred && canUseBuyingOffer(draft, o)) : null;
       const selectedOffer = (manual || basket.offers.get(draft.key) || draft.options[0] || null) as BuyingOffer | null;
-      const ready = Boolean(!draft.obsolete && !draft.part.lifecycle_conflict
-        && draft.requiredOrderQuantity !== null && selectedOffer && usableOffer(selectedOffer));
+      const ready = Boolean(draft.requiredOrderQuantity !== null && selectedOffer && canUseBuyingOffer(draft, selectedOffer));
       return {
         key: draft.key, part: draft.part, requiredPerBuild: draft.requiredPerBuild,
         requiredOrderQuantity: draft.requiredOrderQuantity, options: draft.options,
         selectedOffer, verifiedOptions: draft.options.filter(o => o.verified),
-        ready, obsolete: draft.obsolete, needsAction: !ready,
+        ready, obsolete: draft.obsolete, eligible: draft.eligible, riskOverride: draft.riskOverride, needsAction: !ready,
         longLead: selectedOffer?.leadTimeWeeks != null && selectedOffer.leadTimeWeeks > 12,
         hasQuote: draft.hasQuote,
       };
     });
-  }, [allParts, buildCount, preferredSupplierByPart, savedQuotes, sourcingPriority]);
+  }, [allParts, buildCount, preferredSupplierByPart, savedQuotes, sourcingPriority, activeAnalysisId, data?.revision, edrEvidence, refreshedEdr]);
 
   const visibleProcurementLines = useMemo(() => {
     const query = filter.trim().toLowerCase();
@@ -878,7 +946,7 @@ function ProcurementPageInner() {
   ];
   const strategyPlans = useMemo(() => {
     const lines = procurementLines.map(line => ({
-      key: line.key, eligible: !line.obsolete && !line.part.lifecycle_conflict && line.requiredOrderQuantity !== null,
+      key: line.key, eligible: line.eligible, riskOverride: line.riskOverride,
       options: line.options,
     }));
     return Object.fromEntries((["low-cost", "fastest", "resilient"] as BuyingStrategy[])
@@ -887,12 +955,12 @@ function ProcurementPageInner() {
   const autoPlanScope = useRef("");
   useEffect(() => {
     if (!procurementLines.length) return;
-    const scope = [activeAnalysisId, buildCount, sourcingPriority].join(":");
+    const scope = [activeAnalysisId, buildCount, sourcingPriority, edrEvidence.analysisId].join(":");
     if (autoPlanScope.current === scope) return;
     autoPlanScope.current = scope;
     setSelectedBuyKeys(procurementLines.filter(line => line.ready).map(line => line.key));
     setBuyPlanMessage("Buy plan recalculated for the current quantity and sourcing priority.");
-  }, [activeAnalysisId, buildCount, sourcingPriority, procurementLines]);
+  }, [activeAnalysisId, buildCount, sourcingPriority, procurementLines, edrEvidence.analysisId]);
 
   function changeStrategy(strategy: BuyingStrategy) {
     setPreferredSupplierByPart({});
@@ -1143,12 +1211,14 @@ function ProcurementPageInner() {
       .sort((a, b) => (a.selectedOffer?.supplier || "").localeCompare(b.selectedOffer?.supplier || ""));
     downloadProcurementCsv(
       "cadivor-distributor-po-sheet.csv",
-      ["Supplier", "Part Number", "Manufacturer", "Description", "Order Quantity", "Unit Price", "Extended Total", "Currency", "Stock Snapshot", "Lead Time (Weeks)", "Quote Reference", "Source"],
+      ["Supplier", "Part Number", "Manufacturer", "Description", "Order Quantity", "Unit Price", "Extended Total", "Currency", "Stock Snapshot", "Lead Time (Weeks)", "Quote Reference", "Source", "Original BOM MPN", "EDR ID"],
       lines.map((line) => {
         const offer = line.selectedOffer!;
-        return [offer.supplier, line.part.mpn || line.part.MPN, line.part.manufacturer, line.part.description,
+        return [offer.supplier, offer.approvedAlternateMpn || line.part.mpn || line.part.MPN,
+          offer.approvedAlternateManufacturer || line.part.manufacturer, line.part.description,
           offer.purchaseQuantity, offer.unitPrice, offer.extendedPrice, offer.currency, offer.stock,
-          offer.leadTimeWeeks, offer.quoteReference, offer.source];
+          offer.leadTimeWeeks, offer.quoteReference, offer.source, line.part.mpn || line.part.MPN,
+          offer.approvedDecisionId || ""];
       }),
     );
     if (lines.length) setExportMessage(`${lines.length} ready line${lines.length === 1 ? "" : "s"} exported and grouped by supplier in the CSV.`);
@@ -1412,7 +1482,9 @@ function ProcurementPageInner() {
 
           <div className="cv-cost-context" data-testid="procurement-context">
             <span className="cv-cost-context-label">{contextLabel || "Selected saved BOM"}</span>
-            <span data-testid="procurement-evidence-summary">{sourcingBadge || procurementLines.length + " BOM lines"}</span>
+            <span data-testid="procurement-evidence-summary">{sourcingBadge ? (
+              <>{sourcingBadge}</>
+            ) : <>{procurementLines.length} BOM lines</>}</span>
             <input
               className="cv-procurement-filter"
               value={filter}
@@ -1462,7 +1534,7 @@ function ProcurementPageInner() {
                 <strong className="cv-cost-kpi-value">{total}</strong>
                 <div className="cv-cost-kpi-detail"><span>{plan.suppliers} suppliers</span><span>{plan.ready}/{procurementLines.length} lines ready</span></div>
                 <p>Max lead: {plan.leadComplete && plan.maxLead !== null ? plan.maxLead + " weeks" : "Not fully verified"} · {plan.backedUp} lines with backup sources</p>
-                <small>{description}. {strategy === "resilient" ? "Allocation uses available exact-part offers." : ""}</small>
+                <small>{description}. Includes eligible, scoped EDR alternates.</small>
                 <button type="button" className="cv-button small secondary" disabled={!plan.ready} onClick={() => {
                   changeStrategy(strategy);
                   setSelectedBuyKeys([...plan.offers.keys()]);
@@ -1472,6 +1544,8 @@ function ProcurementPageInner() {
               </article>;
             })}</div>
           </section>
+          {edrEvidence.analysisId === activeAnalysisId && edrEvidence.error ? <div className="cv-cost-inline-note" role="status">{edrEvidence.error}</div> : null}
+          {refreshedEdr.analysisId === activeAnalysisId && refreshedEdr.error ? <div className="cv-cost-inline-note" role="status">{refreshedEdr.error}</div> : null}
           {buyPlanMessage ? <div className="cv-cost-inline-note" role="status">{buyPlanMessage}</div> : null}
           {exportMessage ? <div className="cv-cost-inline-note" role="status">{exportMessage}</div> : null}
 
@@ -1526,7 +1600,7 @@ function ProcurementPageInner() {
                       const selected = selectedBuyKeys.includes(key);
                       const risk = display(part.risk_level, "Needs verification");
                       const stockStatus = offer?.stockVerified ? "Verified stock" : "Stock needs confirmation";
-                      const offerStatus = line.ready ? "Ready to order" : line.obsolete ? "Lifecycle review" : offer?.verified ? "Action required" : offer ? "Quote needs review" : "RFQ / price needed";
+                      const offerStatus = line.ready ? "Ready to order" : !line.eligible && !line.riskOverride ? "Lifecycle review" : offer?.verified ? "Action required" : offer ? "Quote needs review" : "RFQ / price needed";
                       return (
                         <tr key={key}>
                           <td>
@@ -1538,7 +1612,8 @@ function ProcurementPageInner() {
                             {part.description ? <small>{cleanUserText(String(part.description))}</small> : null}
                           </td>
                           <td>
-                            <span className={"cv-cost-pill " + (line.obsolete ? "amber" : line.ready ? "green" : "blue")}>{line.obsolete ? "Obsolete / EOL" : offerStatus}</span>
+                            <span className={"cv-cost-pill " + (line.ready ? "green" : line.obsolete ? "amber" : "blue")}>{offerStatus}</span>
+                            {line.riskOverride && !line.eligible ? <small>EDR risk override</small> : null}
                             <small>{display(part.lifecycle || part.lifecycle_status, "Lifecycle not reported")} · {risk}</small>
                           </td>
                           <td>
@@ -1547,8 +1622,10 @@ function ProcurementPageInner() {
                             {offer && offer.purchaseQuantity > (line.requiredOrderQuantity || 0) ? <small>MOQ / pack rounds to {offer.purchaseQuantity.toLocaleString()}</small> : null}
                           </td>
                           <td>
-                            <strong>{offer ? (offer.verified ? "Best Offer: " : "Recorded Quote: ") + cleanUserText(offer.supplier) : "Supplier quote needed"}</strong>
-                            <small>{offer?.source || "No exact-part offer is saved"}</small>
+                            {offer?.isApprovedAlternate
+                              ? <span className="cv-cost-pill green">Approved Alt: {cleanUserText(offer.approvedAlternateMpn || "")} · {cleanUserText(offer.supplier)}</span>
+                              : <strong>{offer ? (offer.verified ? "Best Offer: " : "Recorded Quote: ") + cleanUserText(offer.supplier) : "Supplier quote needed"}</strong>}
+                            <small>{offer?.source || "No eligible offer is saved"}</small>
                             {preferredSupplierByPart[key] ? <small>Preferred for this buy plan</small> : null}
                           </td>
                           <td>
@@ -1765,7 +1842,7 @@ function ProcurementPageInner() {
                                   <td><strong>{price === null ? "No tier for qty" : formatProcurementMoney(price, row.currency, 4) + " / ea"}</strong><small>{tier ? "From " + tier.quantity.toLocaleString() + "+ units" : row.unitPrice !== null ? "Price tier not recorded" : "Price not reported"}</small></td>
                                   <td><strong>{price === null ? "—" : formatProcurementMoney(price * purchaseQuantity, row.currency)}</strong><small>{purchaseQuantity.toLocaleString()} pcs incl. MOQ / pack</small></td>
                                   <td>{row.stock === null ? "Not reported" : row.stock.toLocaleString()}<small>{row.stock === null ? "Confirm with supplier" : row.stock >= purchaseQuantity ? "Covers this order" : "Below requested quantity"}</small></td>
-                                  <td>{row.leadTimeWeeks === null ? "Not reported" : row.leadTimeWeeks + " weeks"}<small>{row.sourceTime ? "Snapshot: " + row.sourceTime : "Date not reported"}</small></td>
+                                  <td>{row.leadTimeWeeks === null ? "Not reported" : row.leadTimeWeeks + " weeks"}<small>{row.sourceTime ? "Retrieved: " + row.sourceTime : "Date not reported"}</small></td>
                                   <td><small>{row.minimumOrderQuantity === null ? "MOQ not reported" : "MOQ " + row.minimumOrderQuantity.toLocaleString()}{row.packQuantity === null ? "" : " · pack " + row.packQuantity.toLocaleString()}</small>{row.sourceUrl.startsWith("https://") || row.sourceUrl.startsWith("http://") ? <a href={row.sourceUrl} target="_blank" rel="noreferrer">Supplier listing</a> : <small>Source link not recorded</small>}</td>
                                   <td><button type="button" className="cv-button small secondary" disabled={!selectable} onClick={() => selectPreferredVendor(row.supplier)}>{preferredSupplierByPart[partKey(selectedPart || offersDialogPart)]?.toLowerCase() === row.supplier.toLowerCase() ? "Preferred ✓" : "Select Preferred Vendor"}</button></td>
                                 </tr>

@@ -10,9 +10,19 @@ export type BasketOffer = {
   leadTimeWeeks: number | null;
   leadTimeVerified: boolean;
   verified: boolean;
+  isApprovedAlternate?: boolean;
+  approvedAlternateMpn?: string;
+  approvedAlternateManufacturer?: string;
+  approvedDecisionId?: string;
 };
 
-export type BasketLine = { key: string; eligible: boolean; options: BasketOffer[] };
+export type BasketLine = {
+  key: string;
+  /** Whether the original part is eligible without an engineering override. */
+  eligible: boolean;
+  riskOverride?: boolean;
+  options: BasketOffer[];
+};
 export type BasketPlan = {
   strategy: BuyingStrategy;
   offers: Map<string, BasketOffer>;
@@ -31,6 +41,16 @@ export function usableOffer(offer: BasketOffer) {
     && offer.currency && offer.extendedPrice !== null && offer.extendedPrice > 0);
 }
 
+/** A blocked original can be replaced by a scoped approved alternate, or
+ * retained under an explicit risk override. Neither bypasses stock/price checks. */
+export function canUseBuyingOffer(line: Pick<BasketLine, "eligible" | "riskOverride">, offer: BasketOffer) {
+  const approved = offer.isApprovedAlternate === true
+    && Boolean(offer.approvedAlternateMpn?.trim() && offer.approvedDecisionId?.trim());
+  const validIdentity = !offer.isApprovedAlternate || approved;
+  return validIdentity && (line.eligible || approved || (line.riskOverride === true && !offer.isApprovedAlternate))
+    && usableOffer(offer);
+}
+
 const supplierKey = (offer: BasketOffer) => offer.supplier.trim().toLowerCase();
 const lead = (offer: BasketOffer) => offer.leadTimeVerified ? offer.leadTimeWeeks ?? Infinity : Infinity;
 
@@ -39,7 +59,7 @@ const lead = (offer: BasketOffer) => offer.leadTimeVerified ? offer.leadTimeWeek
 export function buildBuyingPlan(lines: BasketLine[], strategy: BuyingStrategy): BasketPlan {
   const candidates = lines.map(line => ({
     key: line.key,
-    options: line.eligible ? line.options.filter(usableOffer) : [],
+    options: line.options.filter(offer => canUseBuyingOffer(line, offer)),
   }));
   const currencyCounts = new Map<string, number>();
   for (const line of candidates) {

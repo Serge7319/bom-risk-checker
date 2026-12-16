@@ -186,7 +186,6 @@ def _part_analysis(
 ) -> dict[str, Any]:
     from integrations.provider_health import unverified_supplier_reason_replacements
     from integrations.stock_coercion import stock_evidence_note
-    from src.alternative_engine import refresh_suggest_alternatives_v2, suggest_alternatives_v2
     from src.alternate_candidate_evidence import normalize_candidate_evidence
     from src.risk_engine import calculate_risk
 
@@ -196,7 +195,10 @@ def _part_analysis(
     requested_manufacturer = str(part.get("bom_manufacturer") or "").strip()
     if search_alternatives:
         try:
-            search = refresh_suggest_alternatives_v2 if force_refresh else suggest_alternatives_v2
+            if force_refresh:
+                from src.alternative_engine import refresh_suggest_alternatives_v2 as search
+            else:
+                from src.alternative_engine import suggest_alternatives_v2 as search
             alternatives = search(
                 normalized,
                 original_manufacturer=requested_manufacturer,

@@ -1175,6 +1175,13 @@ export async function listDecisionRecords(token: string, analysisId?: string) {
   );
 }
 
+export async function fetchApprovedBuyingEvidence(token: string, analysisId: string, decisionIds: string[]) {
+  return apiJson<{ ok: boolean; evidence: Record<string, Record<string, Record<string, unknown>>> }>(
+    "/tools/procurement/approved-alternate-evidence",
+    { token, method: "POST", body: JSON.stringify({ analysis_id: analysisId, decision_ids: decisionIds }) },
+  );
+}
+
 export async function createDecisionRecordShare(token: string, decisionRecordId: string) {
   return apiJson<{ ok: boolean; token: string; expires_at: string }>(
     "/decision-records/share",
