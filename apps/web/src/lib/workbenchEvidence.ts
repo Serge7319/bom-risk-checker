@@ -1,0 +1,51 @@
+export function formatLeadWeeks(weeks: number | null | undefined): string {
+  return weeks == null || !Number.isFinite(weeks) ? "Not reported" :
+    `${Number(weeks.toFixed(1)).toLocaleString("en-US", { maximumFractionDigits: 1 })} weeks`;
+}
+
+export function formatPlanMoney(amount: number | null | undefined, currency: string): string {
+  if (amount == null || !Number.isFinite(amount)) return "Price not provided";
+  const code = /^[A-Z]{3}$/.test(currency) ? currency : "USD";
+  return `${code} ${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export type OfferEvidence = {
+  exact: boolean; price: number | null; currency: string; priceVerified: boolean;
+  stock: number | null; stockVerified: boolean; purchaseQuantity: number; expired: boolean;
+};
+
+export function offerEvidenceState(offer: OfferEvidence): "executable" | "quote-only" | "unavailable" {
+  if (!offer.exact || !offer.priceVerified || !offer.currency || offer.price == null ||
+      offer.price <= 0 || offer.expired || offer.purchaseQuantity <= 0) return "quote-only";
+  if (offer.stockVerified && offer.stock === 0) return "unavailable";
+  if (!offer.stockVerified || offer.stock == null || offer.stock < offer.purchaseQuantity) return "quote-only";
+  return "executable";
+}
+
+export type CapacityLine = {
+  available: number | null; quantityPerBuild: number; verified: boolean;
+  lifecycleRisk: boolean; replacement: boolean;
+};
+
+// Unknown stock and unresolved lifecycle risks cannot establish a verified
+// whole-BOM capacity, even if the selected line has ample inventory.
+export function verifiedScenarioCapacity(lines: CapacityLine[], target: number): number {
+  if (!lines.length || target <= 0 || lines.some(line => !line.verified ||
+    line.available === null || line.quantityPerBuild <= 0 || (line.lifecycleRisk && !line.replacement))) return 0;
+  return Math.max(0, Math.min(target, ...lines.map(line =>
+    Math.floor((line.available ?? 0) / line.quantityPerBuild))));
+}
+
+export function mitigationRationale(input: {
+  mpn: string; original: string; target: number; supported: number;
+  stock: number; required: number; scenario: string; manual: boolean;
+}): string {
+  const { mpn, original, target, supported, stock, required, scenario, manual } = input;
+  const shortage = Math.max(0, required - stock);
+  const coverage = supported >= target
+    ? `The current whole-BOM scenario supports ${target.toLocaleString("en-US")} of ${target.toLocaleString("en-US")} builds.`
+    : `The current whole-BOM scenario supports ${supported.toLocaleString("en-US")} of ${target.toLocaleString("en-US")} builds based on verified evidence.`;
+  return `Supply continuity review for ${original}: selected ${mpn} under ${scenario}. ${coverage} This option records ${stock.toLocaleString("en-US")} units against ${required.toLocaleString("en-US")} required; the option alone is ${shortage.toLocaleString("en-US")} units short.` +
+    (manual ? " Stock is user-entered and has not been independently verified." : "") +
+    " This hold is for review and does not approve an alternate or authorize a purchase. Confirm stock, fit and commercial terms before release.";
+}

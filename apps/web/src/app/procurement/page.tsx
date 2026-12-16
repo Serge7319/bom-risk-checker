@@ -1,5 +1,6 @@
 "use client";
 
+import { formatLeadWeeks, formatPlanMoney, offerEvidenceState } from "@/lib/workbenchEvidence";
 import { Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -82,6 +83,7 @@ type ComparisonRow = {
   packQuantity: number | null;
   leadTimeWeeks: number | null;
   stock: number | null;
+  stockVerified: boolean;
   validUntil: string;
   sourceUrl: string;
   sourceTime: string;
@@ -177,7 +179,18 @@ function procurementVendorLabel(value: unknown): string {
 function formatProcurementMoney(value: number | null | undefined, currency: unknown, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "Price not provided";
   const code = String(currency || "").trim().toUpperCase();
-  return `${code ? `${code} ` : ""}${value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, 4) })}`;
+  if (digits === 2) return formatPlanMoney(value, code);
+  return `${code ? `${code} ` : ""}${value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+}
+
+function comparisonEvidenceState(row: ComparisonRow, quantity: number, price: number | null) {
+  const validQuantity = Number.isSafeInteger(quantity) && quantity > 0;
+  const purchaseQuantity = validQuantity ? procurementPurchaseQuantity(quantity, row.minimumOrderQuantity, row.packQuantity) : 0;
+  return offerEvidenceState({
+    exact: row.exactPart, price, currency: row.currency, priceVerified: row.canPriceCompare,
+    stock: row.stock, stockVerified: row.stockVerified, purchaseQuantity,
+    expired: Boolean(row.validUntil && row.validUntil < new Date().toISOString().slice(0, 10)),
+  });
 }
 
 function procurementPriceBreaks(offer: Record<string, unknown>): Array<{ quantity: number; unitPrice: number }> {
@@ -821,14 +834,13 @@ function ProcurementPageInner() {
         const unitPrice = tier?.unitPrice ?? (!priceBreaks.length ? reportedPrice : null);
         if (unitPrice === null || unitPrice <= 0 || !String(offer.currency || "").trim()) continue;
         const offerEvidenceClass = String(offer.evidence_class || "").trim().toLowerCase();
-        const hasLiveSupplierEvidence = offerEvidenceClass === "live-authorized-supplier"
-          || offerEvidenceClass.startsWith("live-")
-          || partHasLiveSupplierEvidence;
+        const hasLiveSupplierEvidence = offerEvidenceClass
+          ? offerEvidenceClass.startsWith("live-") : partHasLiveSupplierEvidence;
         const currentSnapshot = offer.is_current === true;
         const verifiedPrice = offer.price_verified === true || ((currentSnapshot || hasLiveSupplierEvidence) && unitPrice !== null);
         const stock = optionalNumber(offer.stock);
         const leadTimeWeeks = optionalNumber(offer.lead_time_weeks);
-        const stockVerified = offer.stock_verified === true || (hasLiveSupplierEvidence && stock !== null);
+        const stockVerified = offer.stock_verified === true || (offer.stock_verified !== false && hasLiveSupplierEvidence && stock !== null);
         const leadTimeVerified = offer.lead_time_verified === true || (hasLiveSupplierEvidence && leadTimeWeeks !== null);
         options.push({
           supplier,
@@ -1036,7 +1048,7 @@ function ProcurementPageInner() {
         const offeredMpn = String(offer.offered_mpn || offer.mpn || offer.part_number || targetMpn).trim();
         const offeredManufacturer = String(offer.offered_manufacturer || offer.manufacturer || targetManufacturer).trim();
         const offerEvidenceClass = String(offer.evidence_class || "").trim().toLowerCase();
-        const offerIsLive = offerEvidenceClass === "live-authorized-supplier" || offerEvidenceClass.startsWith("live-") || liveCatalogEvidence;
+        const offerIsLive = offerEvidenceClass ? offerEvidenceClass.startsWith("live-") : liveCatalogEvidence;
         const identityStatus = describeCatalogIdentity(
           targetMpn,
           targetManufacturer,
@@ -1082,6 +1094,7 @@ function ProcurementPageInner() {
           packQuantity: optionalNumber(offer.pack_quantity),
           leadTimeWeeks: optionalNumber(offer.lead_time_weeks),
           stock: optionalNumber(offer.stock),
+          stockVerified: offer.stock_verified === true || (offer.stock_verified !== false && offerIsLive && optionalNumber(offer.stock) !== null),
           validUntil: String(offer.valid_until || ""),
           sourceUrl: String(offer.product_url || ""),
           sourceTime: String(offer.retrieved_at || ""),
@@ -1121,6 +1134,7 @@ function ProcurementPageInner() {
         packQuantity: optionalNumber(quote.pack_quantity),
         leadTimeWeeks: optionalNumber(quote.lead_time_weeks),
         stock: optionalNumber(quote.stock),
+        stockVerified: false,
         validUntil: quote.valid_until || "",
         sourceUrl: quote.source_url || "",
         sourceTime: quote.created_at || "",
@@ -1133,22 +1147,20 @@ function ProcurementPageInner() {
   const comparisonSummaries = useMemo(() => {
     const quantity = Number(comparisonQuantity);
     if (!Number.isSafeInteger(quantity) || quantity <= 0) return [];
-    const today = new Date().toISOString().slice(0, 10);
     const candidates = comparisonRows.flatMap((row) => {
-      if (!row.canPriceCompare || !row.exactPart || !row.currency || (row.validUntil && row.validUntil < today)) return [];
-      if (row.minimumOrderQuantity !== null && (row.minimumOrderQuantity <= 0 || quantity < row.minimumOrderQuantity)) return [];
-      if (row.packQuantity !== null && (row.packQuantity <= 0 || quantity % row.packQuantity !== 0)) return [];
-      const tier = [...row.priceBreaks]
-        .filter((priceBreak) => priceBreak.quantity <= quantity)
-        .sort((a, b) => b.quantity - a.quantity)[0];
+      if (!row.exactPart || !row.currency) return [];
+      const tier = [...row.priceBreaks].filter(b => b.quantity <= quantity).sort((a, b) => b.quantity - a.quantity)[0];
       const price = tier?.unit_price ?? (row.priceBreaks.length ? null : row.unitPrice);
-      return price !== null && price > 0 ? [{ row, price }] : [];
+      return price !== null && price > 0
+        ? [{ row, price, state: comparisonEvidenceState(row, quantity, price) }] : [];
     });
-    const currencies = Array.from(new Set(candidates.map(({ row }) => row.currency)));
-    return currencies.map((currency) => {
-      const matching = candidates.filter(({ row }) => row.currency === currency);
-      const lowest = [...matching].sort((a, b) => a.price - b.price)[0];
-      return { currency, price: lowest.price, supplier: lowest.row.supplier, reference: lowest.row.quoteReference };
+    return [...new Set(candidates.map(c => c.row.currency))].map(currency => {
+      const matching = candidates.filter(c => c.row.currency === currency).sort((a, b) => a.price - b.price);
+      return {
+        currency,
+        executable: matching.find(c => c.state === "executable") || null,
+        quoteOnly: matching.find(c => c.state !== "executable") || null,
+      };
     });
   }, [comparisonQuantity, comparisonRows]);
 
@@ -1514,7 +1526,7 @@ function ProcurementPageInner() {
               <span className="cv-cost-kpi-label">Lead-Time &amp; Multi-Source Health</span>
               <strong className="cv-cost-kpi-value">{multiSourcedPercent}% Multi-Sourced</strong>
               <div className="cv-cost-kpi-detail">
-                <span>Longest lead time: {longestLeadTime ? longestLeadTime + " weeks" : "Not reported"}</span>
+                <span>Longest lead time: {longestLeadTime ? formatLeadWeeks(longestLeadTime) : "Not reported"}</span>
                 <span className="cv-cost-pill blue">{procurementLines.filter((line) => line.verifiedOptions.length).length} lines with verified offers</span>
               </div>
               <div className="cv-procurement-vendor-split" title={"Buy Plan Split: " + buyPlanVendorSplit.join(" · ")}>
@@ -1533,7 +1545,7 @@ function ProcurementPageInner() {
                 <span className="cv-cost-kpi-label">{label}</span>
                 <strong className="cv-cost-kpi-value">{total}</strong>
                 <div className="cv-cost-kpi-detail"><span>{plan.suppliers} suppliers</span><span>{plan.ready}/{procurementLines.length} lines ready</span></div>
-                <p>Max lead: {plan.leadComplete && plan.maxLead !== null ? plan.maxLead + " weeks" : "Not fully verified"} · {plan.backedUp} lines with backup sources</p>
+                <p>Max lead: {plan.leadComplete && plan.maxLead !== null ? formatLeadWeeks(plan.maxLead) : "Not fully verified"} · {plan.backedUp} lines with backup sources</p>
                 <small>{description}. Includes eligible, scoped EDR alternates.</small>
                 <button type="button" className="cv-button small secondary" disabled={!plan.ready} onClick={() => {
                   changeStrategy(strategy);
@@ -1599,7 +1611,9 @@ function ProcurementPageInner() {
                       const key = line.key;
                       const selected = selectedBuyKeys.includes(key);
                       const risk = display(part.risk_level, "Needs verification");
-                      const stockStatus = offer?.stockVerified ? "Verified stock" : "Stock needs confirmation";
+                      const stockStatus = offer?.stockVerified && offer.stock !== null
+                        ? offer.stock === 0 ? "Verified zero stock" : "Verified stock"
+                        : "Stock needs confirmation";
                       const offerStatus = line.ready ? "Ready to order" : !line.eligible && !line.riskOverride ? "Lifecycle review" : offer?.verified ? "Action required" : offer ? "Quote needs review" : "RFQ / price needed";
                       return (
                         <tr key={key}>
@@ -1624,7 +1638,7 @@ function ProcurementPageInner() {
                           <td>
                             {offer?.isApprovedAlternate
                               ? <span className="cv-cost-pill green">Approved Alt: {cleanUserText(offer.approvedAlternateMpn || "")} · {cleanUserText(offer.supplier)}</span>
-                              : <strong>{offer ? (offer.verified ? "Best Offer: " : "Recorded Quote: ") + cleanUserText(offer.supplier) : "Supplier quote needed"}</strong>}
+                              : <strong>{offer ? (line.ready ? "Executable Offer: " : "Quote Only: ") + cleanUserText(offer.supplier) : "Supplier quote needed"}</strong>}
                             <small>{offer?.source || "No eligible offer is saved"}</small>
                             {preferredSupplierByPart[key] ? <small>Preferred for this buy plan</small> : null}
                           </td>
@@ -1641,10 +1655,10 @@ function ProcurementPageInner() {
                           <td>
                             <strong>{offer?.stock === null || offer?.stock === undefined ? "Stock not reported" : offer.stock.toLocaleString() + (offer.stockVerified ? " verified" : " saved")}</strong>
                             <small>{stockStatus}</small>
-                            <small>{offer?.leadTimeWeeks === null || offer?.leadTimeWeeks === undefined ? "Lead time not reported" : offer.leadTimeWeeks + " weeks"}</small>
+                            <small>{offer?.leadTimeWeeks === null || offer?.leadTimeWeeks === undefined ? "Lead time not reported" : formatLeadWeeks(offer.leadTimeWeeks)}</small>
                           </td>
                           <td>
-                            <span className={"cv-cost-pill " + (offer?.verified ? "green" : "amber")}>{offer?.verified ? "Current exact offer" : "Needs confirmation"}</span>
+                            <span className={"cv-cost-pill " + (line.ready ? "green" : "amber")}>{line.ready ? "Executable" : offer?.stockVerified && offer.stock === 0 ? "Unavailable" : "Quote only / needs confirmation"}</span>
                             <small>{offer?.quoteReference ? "Quote " + cleanUserText(offer.quoteReference) : display(part.price_source, "Source not recorded")}</small>
                           </td>
                           <td className="cv-cost-row-actions cv-procurement-sticky-actions">
@@ -1834,15 +1848,16 @@ function ProcurementPageInner() {
                               const price = tier?.unit_price ?? (row.priceBreaks.length ? null : row.unitPrice);
                               const purchaseQuantity = validQuantity ? procurementPurchaseQuantity(quantity, row.minimumOrderQuantity, row.packQuantity) : quantity;
                               const expired = Boolean(row.validUntil && row.validUntil < today);
-                              const selectable = Boolean(row.exactPart && price !== null && row.currency && !expired && (row.canPriceCompare || row.kind.startsWith("User-entered")));
+                              const evidenceState = comparisonEvidenceState(row, quantity, price);
+                              const selectable = validQuantity && !expired && evidenceState === "executable";
                               return (
                                 <tr key={row.id}>
                                   <td><strong>{cleanUserText(row.supplier)}</strong><small>{cleanUserText(row.kind)}</small></td>
                                   <td><span className={"cv-cost-pill " + (row.exactPart ? "green" : "amber")}>{row.identityStatus}</span><small>{row.offeredMpn || "MPN not reported"}{row.offeredManufacturer ? " · " + row.offeredManufacturer : ""}</small></td>
                                   <td><strong>{price === null ? "No tier for qty" : formatProcurementMoney(price, row.currency, 4) + " / ea"}</strong><small>{tier ? "From " + tier.quantity.toLocaleString() + "+ units" : row.unitPrice !== null ? "Price tier not recorded" : "Price not reported"}</small></td>
                                   <td><strong>{price === null ? "—" : formatProcurementMoney(price * purchaseQuantity, row.currency)}</strong><small>{purchaseQuantity.toLocaleString()} pcs incl. MOQ / pack</small></td>
-                                  <td>{row.stock === null ? "Not reported" : row.stock.toLocaleString()}<small>{row.stock === null ? "Confirm with supplier" : row.stock >= purchaseQuantity ? "Covers this order" : "Below requested quantity"}</small></td>
-                                  <td>{row.leadTimeWeeks === null ? "Not reported" : row.leadTimeWeeks + " weeks"}<small>{row.sourceTime ? "Retrieved: " + row.sourceTime : "Date not reported"}</small></td>
+                                  <td>{row.stock === null ? "Not reported" : row.stock.toLocaleString()}<small><span className={"cv-cost-pill " + (evidenceState === "executable" ? "green" : "amber")}>{evidenceState === "executable" ? "Executable offer" : evidenceState === "unavailable" ? "Unavailable · zero stock" : "Quote only / stock unverified or insufficient"}</span></small></td>
+                                  <td>{row.leadTimeWeeks === null ? "Not reported" : formatLeadWeeks(row.leadTimeWeeks)}<small>{row.sourceTime ? "Retrieved: " + row.sourceTime : "Date not reported"}</small></td>
                                   <td><small>{row.minimumOrderQuantity === null ? "MOQ not reported" : "MOQ " + row.minimumOrderQuantity.toLocaleString()}{row.packQuantity === null ? "" : " · pack " + row.packQuantity.toLocaleString()}</small>{row.sourceUrl.startsWith("https://") || row.sourceUrl.startsWith("http://") ? <a href={row.sourceUrl} target="_blank" rel="noreferrer">Supplier listing</a> : <small>Source link not recorded</small>}</td>
                                   <td><button type="button" className="cv-button small secondary" disabled={!selectable} onClick={() => selectPreferredVendor(row.supplier)}>{preferredSupplierByPart[partKey(selectedPart || offersDialogPart)]?.toLowerCase() === row.supplier.toLowerCase() ? "Preferred ✓" : "Select Preferred Vendor"}</button></td>
                                 </tr>
@@ -1854,7 +1869,15 @@ function ProcurementPageInner() {
                     ) : (
                       <div className="cv-cost-drawer-empty">No exact supplier offers are saved for this part yet. Record a supplier, broker, or warehouse quote below to add a comparison row.</div>
                     )}
-                    {comparisonSummaries.length ? <p className="cv-cost-drawer-note">Best current exact-part price at this order quantity: {comparisonSummaries.map((summary) => summary.currency + " " + summary.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 }) + " from " + summary.supplier).join(" · ")}. Prices exclude freight, taxes, and qualification cost.</p> : <p className="cv-cost-drawer-note">Saved prices are point-in-time evidence. Confirm current price, stock, MOQ, pack size, and lead time before release.</p>}
+                    {comparisonSummaries.length ? <div className="cv-cost-drawer-note">
+                      {comparisonSummaries.map(summary => <div key={summary.currency}>
+                        <strong>Best executable offer: </strong>{summary.executable
+                          ? `${formatProcurementMoney(summary.executable.price, summary.currency, 4)} / ea · ${summary.executable.row.supplier}`
+                          : "None with verified sufficient stock"}
+                        {summary.quoteOnly ? <div>Quote only / unavailable: {formatProcurementMoney(summary.quoteOnly.price, summary.currency, 4)} / ea · {summary.quoteOnly.row.supplier}</div> : null}
+                      </div>)}
+                      Prices exclude freight, taxes, and qualification cost.
+                    </div> : <p className="cv-cost-drawer-note">Saved prices are point-in-time evidence. Confirm current price, stock, MOQ, pack size, and lead time before release.</p>}
                   </section>
 
                   <details className="cv-cost-drawer-section cv-procurement-quote-accordion">

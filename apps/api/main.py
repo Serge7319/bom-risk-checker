@@ -3792,6 +3792,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             exact_stock is None
             or exact_stock < float(row.get("required_units") or 0)
             or lifecycle_risk
+            or bool(exact.get("lifecycle_conflict"))
             or (lead_time is not None and lead_time > float(row.get("lead_time_horizon_weeks") or 0))
         )
         analysis = _part_analysis(
@@ -3805,6 +3806,10 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         # listing from DigiKey or Mouser. Validate each offer independently.
         exact_identity_verified = bool(exact.get("supplier_data_verified"))
         supplier_results = exact.get("all_supplier_results") if isinstance(exact.get("all_supplier_results"), list) else []
+        from apps.api.supply_diagnostics import supplier_stock_diagnostics, supplier_family
+        diagnostics = supplier_stock_diagnostics(mpn, manufacturer, supplier_results, str(exact.get("retrieved_at") or ""))
+        if not any(row["reason"] == "verified_stock" for row in diagnostics):
+            logging.info("supply_stock_unresolved mpn=%s manufacturer=%s diagnostics=%s", mpn, manufacturer, diagnostics)
         offers: list[dict[str, Any]] = []
         for item in supplier_results:
             if not isinstance(item, dict):
@@ -3911,7 +3916,13 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         # Sum the independently identity-matched source rows. The aggregator's
         # combined completeness flag can be false when one configured provider
         # is unavailable, even though other exact supplier stocks are usable.
-        stock_total = sum(int(offer["stock"]) for offer in offers) if offers else None
+        # Multiple catalog rows from the same distributor may represent the
+        # same inventory. Count each distributor's largest observation once.
+        stock_by_supplier: dict[str, int] = {}
+        for offer in offers:
+            source = supplier_family(offer.get("supplier"))
+            stock_by_supplier[source] = max(stock_by_supplier.get(source, 0), int(offer["stock"]))
+        stock_total = sum(stock_by_supplier.values()) if stock_by_supplier else None
         if stock_total is None and exact_identity_verified:
             stock_total = exact.get("total_market_stock")
         unit_price = exact.get("unit_price")
@@ -3946,6 +3957,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             "rohs_status": str(exact.get("rohs_status") or ""),
             "compliance_evidence": exact.get("compliance_evidence") if isinstance(exact.get("compliance_evidence"), dict) else {},
             "offers": offers,
+            "supplier_diagnostics": diagnostics,
             "alternates": alternates,
             "provider_health": {
                 "summary_message": str(provider_health.get("summary_message") or ""),
@@ -3977,6 +3989,12 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                         "alternates": [],
                         "stock_verified": False,
                         "supplier_data_verified": False,
+                        "supplier_diagnostics": [{
+                            "supplier": "Refresh",
+                            "reason": "api_timeout" if isinstance(exc, TimeoutError) else "refresh_failed",
+                            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+                            "provider_status": "error",
+                        }],
                         "error": str(exc)[:240] or "Supplier lookup failed for this part.",
                     }
         return [item for item in results if item is not None]

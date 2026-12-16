@@ -1,5 +1,6 @@
 "use client";
 
+import { formatLeadWeeks, mitigationRationale, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -64,6 +65,7 @@ type SupplyPart = {
   leadWeeks: number | null;
   sourceCount: number | null;
   lifecycle: string;
+  lifecycleConflict: boolean;
   currency: string;
   unitPrice: number | null;
   unverified: boolean;
@@ -492,11 +494,11 @@ function SupplyRiskInner() {
     return {
       key, row, procurement, offers, mitigations: filteredMitigations, baseStock: stock,
       quantityPerBuild: Math.max(1, numeric(row["Quantity per Build"]) || 1),
-      mpn, manufacturer, leadWeeks, sourceCount, lifecycle, currency, unitPrice,
+      mpn, manufacturer, leadWeeks, sourceCount, lifecycle, lifecycleConflict: Boolean(live?.lifecycle_conflict || procurement?.lifecycle_conflict), currency, unitPrice,
       unverified: !stockVerified,
       stockVerified,
       stockEvidenceStatus: liveVerified ? "Live authorized supplier" : stockHasSourceEvidence ? "Recent saved source evidence" : "Missing, stale, or user-entered only",
-      refreshRequired: stock === null || stock <= 0 || (stock !== null && stock < requiredUnits) || !stockHasSourceEvidence
+      refreshRequired: stock === null || stock <= 0 || (stock !== null && stock < requiredUnits) || !stockHasSourceEvidence || Boolean(live?.lifecycle_conflict || procurement?.lifecycle_conflict)
         || /obsolete|eol|nrnd|not recommended/i.test(lifecycle)
         || (leadWeeks !== null && leadWeeks > (leadHorizon === "8-weeks" ? 8 : leadHorizon === "16-weeks" ? 16 : 0)),
     };
@@ -595,9 +597,9 @@ function SupplyRiskInner() {
 
   const effectiveStock = useCallback((part: SupplyPart, optionId = selectedMitigations[part.key]): number | null => {
     const mitigation = part.mitigations.find((item) => item.id === optionId);
-    if (!mitigation) return /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle) ? 0 : part.baseStock;
+    if (!mitigation) return part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle) ? 0 : part.baseStock;
     if (mitigation.kind === "approved-alternate" || mitigation.kind === "live-alternate") {
-      return /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle)
+      return part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle)
         ? mitigation.stock : (part.baseStock ?? 0) + mitigation.stock;
     }
     if (mitigation.kind === "manual-stock") return (part.baseStock ?? 0) + mitigation.stock;
@@ -616,7 +618,7 @@ function SupplyRiskInner() {
       && ["distributor", "live-alternate", "approved-alternate"].includes(selected.kind)
       && !stockEvidenceIsStale(selected.retrievedAt));
     const stockVerified = part.stockVerified || selectedOptionVerified;
-    const lifecycleRisk = /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle);
+    const lifecycleRisk = part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle);
     const shortfall = available !== null && available < required;
     return {
       ...part,
@@ -670,7 +672,7 @@ function SupplyRiskInner() {
   const planLeadComplete = evaluatedParts.every(part => part.effectiveLeadWeeks !== null);
   const planStart = remainingBlockers.length ? "Not established until blockers are resolved"
     : !planLeadComplete ? "Lead-time evidence incomplete"
-    : worstLead === null || worstLead === 0 ? "In stock / immediate" : `Approximately ${worstLead} weeks after ordering`;
+    : worstLead === null || worstLead === 0 ? "In stock / immediate" : `Approximately ${formatLeadWeeks(worstLead)} after ordering`;
   const selectedCostDelta = selectedParts.length
     ? selectedParts.every(({ part, option }) => option.unitPrice !== null && part.unitPrice !== null && option.currency === part.currency)
       ? selectedParts.reduce((total, { part, option }) => total + ((option.unitPrice || 0) - (part.unitPrice || 0)) * part.quantityPerBuild * buildQty, 0)
@@ -845,6 +847,22 @@ function SupplyRiskInner() {
       : `Selected ${newlySelected} available mitigation${newlySelected === 1 ? "" : "s"}. Current options support up to ${resultingBuilds.toLocaleString()} of ${buildQty.toLocaleString()} builds; ${unresolved.length} blockers remain. Use Inspect & Compare to review alternatives or enter warehouse or broker stock.`);
   }
 
+  const verifiedSupportedBuilds = verifiedScenarioCapacity(evaluatedParts.map(part => ({
+    available: part.available,
+    quantityPerBuild: part.quantityPerBuild,
+    verified: part.stockVerified && (!part.selected || (!part.selected.manual && !stockEvidenceIsStale(part.selected.retrievedAt))),
+    lifecycleRisk: part.lifecycleRisk,
+    replacement: part.selected?.kind === "live-alternate" || part.selected?.kind === "approved-alternate",
+  })), buildQty);
+
+  function selectedRationale(part: SupplyPart, option: Mitigation) {
+    return mitigationRationale({
+      mpn: option.mpn, original: part.mpn, target: buildQty, supported: verifiedSupportedBuilds,
+      stock: option.stock, required: part.quantityPerBuild * buildQty,
+      scenario: stressTest.replaceAll("-", " "), manual: Boolean(option.manual),
+    });
+  }
+
   async function applyMitigationsToRevision() {
     if (!session || !selectedAnalysisId || !selectedParts.length) return;
     setApplying(true);
@@ -862,12 +880,13 @@ function SupplyRiskInner() {
       lead_time_weeks: option.leadWeeks,
       unit_price: option.unitPrice,
       currency: option.currency,
-      rationale: `${option.kind === "manual-stock" ? "User-entered on-hand / broker stock" : option.kind === "live-alternate" ? "Live verified drop-in alternate" : option.kind === "approved-alternate" ? "Previously approved alternate" : "Verified distributor source"} selected for the ${stressTest.replaceAll("-", " ")} supply scenario. The saved scenario supports ${buildQty.toLocaleString()} builds; this option records ${option.stock.toLocaleString()} units${option.leadWeeks !== null ? ` and ${option.leadWeeks} weeks lead time` : ""}. Confirm current stock, identity, commercial terms, and qualification before release.`,
+      rationale: selectedRationale(part, option),
     }));
     try {
       for (const { part, option } of selectedParts) {
         if (option.decisionId) approvedDecisionIds.add(option.decisionId);
-        const rationale = `Supply continuity scenario: selected ${option.label} for ${part.mpn} under the ${stressTest.replaceAll("-", " ")} scenario. Recorded stock: ${option.stock.toLocaleString()} units; recorded lead time: ${option.leadWeeks === null ? "not stated" : `${option.leadWeeks} weeks`}; recorded price: ${formatMoney(option.unitPrice, option.currency)}. ${option.manual ? `This is user-entered inventory evidence from ${option.supplier}; Cadivor has not independently verified the stock or price. ` : ""}This source-revision record holds the part for review; it does not approve an alternate or authorize a purchase. Confirm current quote, availability, fit, and terms in the new revision before release.${option.decisionId ? ` The alternate candidate is linked to previously approved EDR ${option.decisionId}; its approval does not transfer to the new revision.` : ""}`;
+        const rationale = selectedRationale(part, option) +
+          (option.decisionId ? ` Previously approved EDR ${option.decisionId} does not transfer approval to the new revision.` : "");
         const alreadyRecorded = decisionRecords.some((record) =>
           record.decision === "hold_for_review"
           && mpnKey(record.part_a) === mpnKey(part.mpn)
@@ -1178,15 +1197,23 @@ function SupplyRiskInner() {
                 <section className="cv-cost-drawer-section"><div className="cv-cost-drawer-section-heading"><div><h3>Distributor stock and lead-time evidence</h3><p>Exact-MPN offers from authorized supplier integrations. Current rows were refreshed live; older saved evidence is shown only when it passes freshness checks.</p></div><span className="cv-cost-pill blue">{drawerPart.offers.length} verified offers</span></div>
                   <button type="button" className="cv-button small secondary" disabled={refreshing} onClick={() => void refreshLiveEvidence([drawerPart])}>{refreshing ? "Refreshing…" : "Refresh this part"}</button>
                   <div className="cv-cost-table-wrap cv-supply-curve-wrap"><table className="cv-cost-table cv-supply-offer-table"><thead><tr><th>Distributor</th><th>Offered MPN</th><th>Stock</th><th>Lead time</th><th>Unit price</th><th>Evidence</th></tr></thead><tbody>
-                    {drawerOfferRows.length ? drawerOfferRows.map((offer, index) => <tr key={`${String(offer.supplier || offer.distributor)}-${index}`}><td><strong>{cleanUserText(String(offer.supplier || offer.distributor || "Supplier not recorded"))}</strong></td><td>{cleanUserText(String(offer.offered_mpn || offer.mpn || drawerPart.mpn))}</td><td>{offer.stock === null || offer.stock === undefined ? "Not recorded" : formatCount(offer.stock)}</td><td>{numeric(offer.lead_time_weeks) === null ? "Not recorded" : `${numeric(offer.lead_time_weeks)} weeks`}</td><td>{formatMoney(numeric(offer.unit_price), String(offer.currency || drawerPart.currency))}</td><td><span className={`cv-cost-pill ${offer.evidence_only ? "amber" : offer.is_current === true && offer.stock_verified === true ? "green" : "amber"}`}>{offer.evidence_only ? "Saved stock evidence" : offer.is_current === true && offer.stock_verified === true ? "Verified saved snapshot" : "Needs confirmation"}</span><small>{dateLabel(offer.retrieved_at)}</small></td></tr>) : <tr><td colSpan={6} className="cv-cost-not-recorded">No distributor offer or source-specific stock rows were saved for this MPN.</td></tr>}
+                    {drawerOfferRows.length ? drawerOfferRows.map((offer, index) => <tr key={`${String(offer.supplier || offer.distributor)}-${index}`}><td><strong>{cleanUserText(String(offer.supplier || offer.distributor || "Supplier not recorded"))}</strong></td><td>{cleanUserText(String(offer.offered_mpn || offer.mpn || drawerPart.mpn))}</td><td>{offer.stock === null || offer.stock === undefined ? "Not recorded" : formatCount(offer.stock)}</td><td>{numeric(offer.lead_time_weeks) === null ? "Not recorded" : formatLeadWeeks(numeric(offer.lead_time_weeks))}</td><td>{formatMoney(numeric(offer.unit_price), String(offer.currency || drawerPart.currency))}</td><td><span className={`cv-cost-pill ${offer.evidence_only ? "amber" : offer.is_current === true && offer.stock_verified === true ? "green" : "amber"}`}>{offer.evidence_only ? "Saved stock evidence" : offer.is_current === true && offer.stock_verified === true ? "Verified saved snapshot" : "Needs confirmation"}</span><small>{dateLabel(offer.retrieved_at)}</small></td></tr>) : <tr><td colSpan={6} className="cv-cost-not-recorded">No distributor offer or source-specific stock rows were saved for this MPN.</td></tr>}
                   </tbody></table></div>
+                  {Array.isArray(liveEvidenceByKey[drawerPart.key]?.supplier_diagnostics) ? (
+                    <div className="cv-cost-drawer-note"><strong>Supplier refresh diagnostics</strong>
+                      {(liveEvidenceByKey[drawerPart.key].supplier_diagnostics as Row[]).map((diagnostic, index) => (
+                        <div key={index}>{String(diagnostic.supplier)} · {String(diagnostic.reason).replaceAll("_", " ")} · {dateLabel(diagnostic.retrieved_at)}
+                          {diagnostic.returned_mpn ? ` · Returned MPN: ${String(diagnostic.returned_mpn)}` : ""}</div>
+                      ))}
+                    </div>
+                  ) : null}
                   <p className="cv-cost-drawer-note">Saved aggregate stock: {drawerPart.baseStock === null ? "Not recorded" : drawerPart.baseStock.toLocaleString()} · source count: {drawerPart.sourceCount === null ? "Not recorded" : drawerPart.sourceCount}</p>
                 </section>
                 <section className="cv-cost-drawer-section"><div className="cv-cost-drawer-section-heading"><div><h3>Eligible mitigations</h3><p>Choose one option to add it to the what-if calculation. Exact-MPN source stock avoids double-counting saved aggregate inventory; a qualified alternate or entered inventory is modeled as an additional supply pool.</p></div></div>
                   {drawerPart.mitigations.length ? <div className="cv-cost-table-wrap"><table className="cv-cost-table cv-supply-option-table"><thead><tr><th>Option</th><th>Available</th><th>Lead time</th><th>Price</th><th>Evidence</th><th></th></tr></thead><tbody>{drawerPart.mitigations.map((option) => {
                     const selected = selectedMitigations[drawerPart.key] === option.id;
                     const evidenceLabel = option.manual ? "User-entered; verify source" : option.kind === "live-alternate" ? `Live drop-in verified · ${option.rohsStatus || "RoHS evidence"}` : option.kind === "approved-alternate" ? "Approved EDR snapshot" : "Current authorized exact-MPN stock";
-                    return <tr key={option.id}><td><strong>{option.label}</strong><small>{option.kind === "approved-alternate" ? `Approved EDR alternate · ${option.mpn}` : option.kind === "live-alternate" ? `Qualified live alternate · ${option.mpn}` : option.kind === "manual-stock" ? `On-hand / broker entry · ${option.supplier}` : `Exact MPN source · ${option.supplier}`}</small></td><td>{option.stock.toLocaleString()}</td><td>{option.leadWeeks === null ? "Not recorded" : `${option.leadWeeks} weeks`}</td><td>{formatMoney(option.unitPrice, option.currency)}</td><td><span className={`cv-cost-pill ${option.manual || option.kind === "approved-alternate" ? "amber" : "green"}`}>{evidenceLabel}</span><small>{option.retrievedAt ? dateLabel(option.retrievedAt) : "Saved comparison evidence"}</small></td><td><button type="button" className={`cv-button small ${selected ? "secondary" : "primary"}`} aria-pressed={selected} disabled={!simulatedInputsMatch} onClick={() => updateSelectedMitigation(drawerPart, selected ? null : option.id)}>{selected ? "Selected" : "Select mitigation"}</button></td></tr>;
+                    return <tr key={option.id}><td><strong>{option.label}</strong><small>{option.kind === "approved-alternate" ? `Approved EDR alternate · ${option.mpn}` : option.kind === "live-alternate" ? `Qualified live alternate · ${option.mpn}` : option.kind === "manual-stock" ? `On-hand / broker entry · ${option.supplier}` : `Exact MPN source · ${option.supplier}`}</small></td><td>{option.stock.toLocaleString()}</td><td>{option.leadWeeks === null ? "Not recorded" : formatLeadWeeks(option.leadWeeks)}</td><td>{formatMoney(option.unitPrice, option.currency)}</td><td><span className={`cv-cost-pill ${option.manual || option.kind === "approved-alternate" ? "amber" : "green"}`}>{evidenceLabel}</span><small>{option.retrievedAt ? dateLabel(option.retrievedAt) : "Saved comparison evidence"}</small></td><td><button type="button" className={`cv-button small ${selected ? "secondary" : "primary"}`} aria-pressed={selected} disabled={!simulatedInputsMatch} onClick={() => updateSelectedMitigation(drawerPart, selected ? null : option.id)}>{selected ? "Selected" : "Select mitigation"}</button></td></tr>;
                   })}</tbody></table></div> : <div className="cv-cost-drawer-empty">No eligible exact-MPN distributor stock or approved alternate stock is recorded within the selected lead-time horizon. Open Procurement Advisor to refresh or add sourcing evidence.</div>}
                   <div className="cv-cost-workbench-actions" style={{ justifyContent: "flex-start", marginTop: 12 }}><a className="cv-button small secondary" href={`/procurement?analysis_id=${encodeURIComponent(selectedAnalysisId)}&part_number=${encodeURIComponent(drawerPart.mpn)}`}>Open Procurement Advisor</a><button type="button" className="cv-button small secondary" onClick={() => setDrawerPartKey(null)}>Done</button></div>
                 </section>

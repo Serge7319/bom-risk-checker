@@ -1,0 +1,35 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { formatLeadWeeks, formatPlanMoney, offerEvidenceState, verifiedScenarioCapacity, mitigationRationale } from "../src/lib/workbenchEvidence.ts";
+
+const offer = { exact: true, price: 12.68, currency: "USD", priceVerified: true,
+  stock: 500, stockVerified: true, purchaseQuantity: 100, expired: false };
+
+test("only verified sufficient stock can be executable", () => {
+  assert.equal(offerEvidenceState(offer), "executable");
+  assert.equal(offerEvidenceState({ ...offer, price: 8.15, stock: null }), "quote-only");
+  assert.equal(offerEvidenceState({ ...offer, stock: 0 }), "unavailable");
+  assert.equal(offerEvidenceState({ ...offer, stock: 99 }), "quote-only");
+  assert.equal(offerEvidenceState({ ...offer, stockVerified: false }), "quote-only");
+  assert.equal(offerEvidenceState({ ...offer, expired: true }), "quote-only");
+  assert.equal(offerEvidenceState({ ...offer, exact: false }), "quote-only");
+});
+test("whole-BOM capacity is limited by every line and unresolved evidence", () => {
+  const line = { available: 1000, quantityPerBuild: 2, verified: true, lifecycleRisk: false, replacement: false };
+  assert.equal(verifiedScenarioCapacity([line, { ...line, available: 36 }], 500), 18);
+  assert.equal(verifiedScenarioCapacity([line, { ...line, verified: false }], 500), 0);
+  assert.equal(verifiedScenarioCapacity([line, { ...line, lifecycleRisk: true }], 500), 0);
+  assert.equal(verifiedScenarioCapacity([line, { ...line, lifecycleRisk: true, replacement: true }], 500), 500);
+});
+test("partial mitigation never claims the target is supported", () => {
+  const rationale = mitigationRationale({ mpn: "ALT", original: "ORIG", target: 500,
+    supported: 18, stock: 18, required: 500, scenario: "primary outage", manual: false });
+  assert.match(rationale, /18 of 500 builds/);
+  assert.match(rationale, /482 units short/);
+  assert.match(rationale, /does not approve/);
+});
+test("formatting rounds display values", () => {
+  assert.equal(formatLeadWeeks(260 / 7), "37.1 weeks");
+  assert.equal(formatLeadWeeks(null), "Not reported");
+  assert.equal(formatPlanMoney(5547.459, "USD"), "USD 5,547.46");
+});
