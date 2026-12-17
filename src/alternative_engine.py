@@ -40,7 +40,6 @@ from src.alternative_classification import (
     is_non_component_catalog_candidate,
     refine_classification_after_comparison,
 )
-from src.runtime_cache import cache_data
 
 _LAST_ALTERNATIVE_DISCOVERY: dict = {}
 
@@ -1957,7 +1956,6 @@ def _suggest_alternatives_v2_uncached(
     return prepare_candidates_for_session_and_cache(finalized)
 
 
-@cache_data(ttl=300, show_spinner=False)
 def suggest_alternatives_v2(
     original_part_number: str,
     *,
@@ -1966,7 +1964,7 @@ def suggest_alternatives_v2(
     original_data: Mapping[str, Any] | None = None,
     supplier_retry_limit: int | None = None,
 ) -> list:
-    """Return cached alternatives for routine workspace reads."""
+    """Discover alternatives using independently cached supplier evidence."""
     return _suggest_alternatives_v2_uncached(
         original_part_number,
         original_manufacturer=original_manufacturer,

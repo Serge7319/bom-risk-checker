@@ -1,0 +1,187 @@
+"""Supplier coordination tests. Set CADIVOR_TEST_SUPPLIER_POSTGRES_URL for DB tests."""
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+
+from integrations import supplier_request_manager as manager
+
+
+@pytest.fixture(autouse=True)
+def local_state(monkeypatch):
+    monkeypatch.delenv("CADIVOR_MIGRATION_DATABASE_URL", raising=False)
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT_ID", raising=False)
+    manager.clear_local_cache()
+    yield
+    manager.clear_local_cache()
+
+
+def valid(result):
+    return isinstance(result, dict) and not result.get("error") and result.get("stock") is not None
+
+
+def test_single_flight_and_expiry():
+    calls = []
+    def operation():
+        calls.append(1)
+        time.sleep(0.02)
+        return {"stock": 12}
+    def lookup(_):
+        return manager.cached_supplier_lookup("DigiKey", "ABC", "Maker", operation, valid)
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        assert list(pool.map(lookup, range(24))) == [{"stock": 12}] * 24
+    assert len(calls) == 1
+    state = manager.shared_state()
+    for key in state.values:
+        state.values[key] = (0, state.values[key][1])
+    lookup(0)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("failure", [
+    {"error": "HTTP 429"}, {"error": "HTTP 503"}, {"stock": None},
+    TimeoutError("supplier timeout"),
+])
+def test_failures_are_never_cached(failure):
+    calls = []
+    def operation():
+        calls.append(1)
+        if len(calls) == 1:
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return {"stock": 0}
+    try:
+        manager.cached_supplier_lookup("Mouser", "ABC", "", operation, valid)
+    except TimeoutError:
+        pass
+    assert manager.cached_supplier_lookup("Mouser", "ABC", "", operation, valid) == {"stock": 0}
+    assert manager.cached_supplier_lookup("Mouser", "ABC", "", operation, valid) == {"stock": 0}
+    assert len(calls) == 2
+
+
+def test_pacing_and_retry_after_are_shared():
+    state = manager.shared_state()
+    assert state.reserve("digikey", 0.2) == 0
+    assert state.reserve("digikey", 0.2) > 0
+    assert state.reserve("mouser", 0.2) == 0
+    state.defer("digikey", 3)
+    assert state.reserve("digikey", 0.2) > 2
+    assert manager.retry_after_seconds({"Retry-After": "12"}) == 12
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_http_response_defers_provider(status, monkeypatch):
+    monkeypatch.setenv("CADIVOR_DIGIKEY_REQUESTS_PER_SECOND", "100")
+    response = SimpleNamespace(status_code=status, headers={"Retry-After": "4"})
+    assert manager.supplier_http_request("DigiKey", lambda: response) is response
+    assert manager.shared_state().reserve("digikey", 0.01) > 3
+
+
+@pytest.mark.parametrize("size", [36, 50, 100], ids=["SPY-1-shaped", "50-part", "100-part"])
+def test_basket_cold_warm_and_partial_failure(size):
+    # Synthetic basket with representative SPY-1 identifiers, not a live BOM.
+    mpns = ["STM32F405RGT6", "TLV75533PDBVR", "MCP9808-E/MS",
+            "W25Q64JVSSIQ", "GRM188R71H104KA93D"]
+    mpns += [f"TEST-PART-{i}" for i in range(size - len(mpns))]
+    calls = []
+    def fetch(mpn):
+        def operation():
+            calls.append(mpn)
+            return {"error": "HTTP 503"} if mpn == mpns[0] else {"stock": 100}
+        return manager.cached_supplier_lookup("DigiKey", mpn, "", operation, valid)
+    start = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        list(pool.map(fetch, mpns))
+        assert len(calls) == size
+        list(pool.map(fetch, mpns))
+    assert len(calls) == size + 1
+    print(f"synthetic {size} parts, cold+warm {time.perf_counter()-start:.3f}s, {len(calls)} lookups")
+
+
+def test_shared_postgres_single_flight_and_pacing(monkeypatch):
+    dsn = os.getenv("CADIVOR_TEST_SUPPLIER_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("Disposable Postgres URL not configured")
+    monkeypatch.setenv("CADIVOR_MIGRATION_DATABASE_URL", dsn)
+    unique = f"test-{time.time_ns()}"
+    calls = []
+    def operation():
+        calls.append(1)
+        time.sleep(0.05)
+        return {"stock": 42}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: manager.cached_supplier_lookup("DigiKey", unique, "", operation, valid), range(16)))
+    assert results == [{"stock": 42}] * 16
+    assert len(calls) == 1
+    first, second = manager.PostgresState(dsn), manager.PostgresState(dsn)
+    assert first.reserve(unique, 2) == 0
+    assert second.reserve(unique, 2) > 0
+    first.defer(unique, 5)
+    assert second.reserve(unique, 2) > 4
+
+
+def _process_lookup(dsn, key, calls, output):
+    os.environ["CADIVOR_MIGRATION_DATABASE_URL"] = dsn
+    def operation():
+        with calls.get_lock():
+            calls.value += 1
+        time.sleep(0.1)
+        return {"stock": 17}
+    output.put(manager.cached_supplier_lookup("DigiKey", key, "", operation, valid))
+
+
+def test_postgres_deduplicates_across_processes():
+    import multiprocessing
+    dsn = os.getenv("CADIVOR_TEST_SUPPLIER_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("Disposable Postgres URL not configured")
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("Requires fork")
+    ctx = multiprocessing.get_context("fork")
+    calls, output = ctx.Value("i", 0), ctx.Queue()
+    key = f"process-test-{time.time_ns()}"
+    workers = [ctx.Process(target=_process_lookup, args=(dsn, key, calls, output)) for _ in range(4)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=20)
+        assert worker.exitcode == 0
+    assert [output.get(timeout=2) for _ in workers] == [{"stock": 17}] * 4
+    assert calls.value == 1
+
+
+def test_discovery_cache_scopes_query_arguments_and_skips_errors():
+    calls = []
+    def fetch():
+        calls.append(1)
+        return [{"candidate": "ALT"}]
+    for arguments in (["ABC", False], ["ABC", False], ["ABC", True]):
+        assert manager.cached_supplier_operation("Mouser", "catalog", arguments, fetch, bool)
+    assert len(calls) == 2
+    def failure():
+        calls.append(1)
+        raise TimeoutError("provider timeout")
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            manager.cached_supplier_operation("Mouser", "catalog", ["FAIL"], failure, bool)
+    assert len(calls) == 4
+
+
+def test_digikey_quota_headers_pause_future_requests():
+    response = SimpleNamespace(status_code=200, headers={
+        "X-BurstLimit-Remaining": "0", "X-BurstLimit-Reset": "40",
+        "X-RateLimit-Remaining": "1000",
+    })
+    manager.supplier_http_request("DigiKey", lambda: response)
+    with pytest.raises(RuntimeError, match="rate limited"):
+        manager.supplier_http_request("DigiKey", lambda: response)
+
+
+def test_non_mapping_response_headers_do_not_break_lookup():
+    from unittest.mock import Mock
+    response = Mock(status_code=200)
+    assert manager.supplier_http_request("DigiKey", lambda: response) is response

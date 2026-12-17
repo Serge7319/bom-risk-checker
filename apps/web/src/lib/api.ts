@@ -1718,6 +1718,7 @@ export async function refreshSupplyRiskEvidence(
   token: string,
   body: {
     analysis_id: string;
+    stage?: "exact" | "mitigations" | "both";
     parts: Array<{
       mpn: string;
       manufacturer?: string;
