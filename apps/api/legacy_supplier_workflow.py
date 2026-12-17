@@ -1135,6 +1135,7 @@ def find_replacements(mpn: str, manufacturer: str = "") -> dict[str, Any]:
                 for item in candidate.get("comparison_rows", candidate.get("Comparison Rows", []))
                 if isinstance(item, dict)
             ] if isinstance(candidate.get("comparison_rows", candidate.get("Comparison Rows", [])), list) else [],
+            "comparison_family": str(candidate.get("comparison_family") or candidate.get("Comparison Family") or ""),
             "missing_evidence": missing,
             "evidence_class": "live-authorized-supplier" if exact_source else "missing",
             "source": str(candidate.get("Evidence Source") or candidate.get("Supplier") or ""),
