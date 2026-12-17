@@ -189,3 +189,27 @@ def test_supplier_budget_bounds_worker_wait_and_http_timeout(monkeypatch):
     with supplier_request_manager.supplier_time_budget(0.5):
         supplier_request_manager.supplier_http_request("DigiKey", lambda **kw: seen.append(kw["timeout"]) or object(), timeout=30)
     assert 0 < seen[0] <= 0.5
+
+
+def test_provisional_catalog_agreement_is_category_scoped_and_rejects_conflicts():
+    from apps.api.supply_refresh import catalog_simulation_fit
+    candidate = {"mpn": "ALT", "comparison_family": "Capacitor", "comparison_rows": [
+        {"Key": "capacitance", "Status": "Listing agreement", "Part A MPN": "ORIG", "Part B MPN": "ALT"},
+        {"Key": "package", "Status": "Listing agreement", "Part A MPN": "ORIG", "Part B MPN": "ALT"},
+    ]}
+    offers = [{"description": "Ceramic capacitor"}]
+    assert catalog_simulation_fit(candidate, offers, "ORIG")
+    assert not catalog_simulation_fit(candidate, [{"description": "Resistor"}], "ORIG")
+    assert not catalog_simulation_fit(candidate, offers, "OTHER")
+    candidate["comparison_rows"].append({"Key": "rated_voltage", "Status": "Different",
+        "Part A MPN": "ORIG", "Part B MPN": "ALT"})
+    assert not catalog_simulation_fit(candidate, offers, "ORIG")
+
+
+def test_provisional_passive_allows_unknown_rating_but_rejects_known_mismatch():
+    original = {"description": "Multilayer Ceramic Capacitor 0.1uF 50V X7R 0603"}
+    candidate = {"description": "Ceramic capacitor 100nF 0603"}
+    assert passive_simulation_match(original, [candidate], provisional=True)
+    assert not passive_simulation_match(original, [candidate])
+    assert passive_simulation_match(original, [{"description": "Ceramic capacitor 100nF"}], provisional=True)
+    assert not passive_simulation_match(original, [{**candidate, "rated_voltage": "16V"}], provisional=True)

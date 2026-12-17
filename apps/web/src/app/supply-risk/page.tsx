@@ -1,6 +1,6 @@
 "use client";
 
-import { bestBlockerMitigation, formatLeadWeeks, mitigationGapReason, mitigationRationale, rankSupplyDiscovery, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
+import { bestBlockerMitigation, formatLeadWeeks, mitigationGapReason, mitigationRationale, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
 import { approvedEdrOffers, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -20,7 +20,9 @@ import {
   listReports,
   listSupplyRiskScenarios,
   recordDecision,
-  refreshSupplyRiskEvidence,
+  startSupplyRefreshJob,
+  latestSupplyRefreshJob,
+  getSupplyRefreshJob,
   runSupplyRisk,
   saveSupplyRiskScenario,
   type DecisionRecord,
@@ -139,16 +141,21 @@ function rohsDeclaration(candidate: Row) {
   return { status, verified: compliant && evidenceClass === "live-authorized-supplier" };
 }
 
-function alternateRejectionReasons(candidate: Row, horizon: number): string[] {
+function alternateRejectionReasons(candidate: Row, required = 1): string[] {
   const reasons: string[] = [];
   if (!candidate.source_identity_verified) reasons.push("identity unverified");
-  if (!candidate.drop_in_verified && !candidate.simulation_fit_verified) reasons.push("drop-in fit unverified");
-  if (!candidate.stock_verified || (numeric(candidate.stock) ?? 0) <= 0) reasons.push("stock unverified or unavailable");
-  if (!/^(active|in production)$/i.test(String(candidate.lifecycle_status || "").trim()) || candidate.lifecycle_conflict)
-    reasons.push("lifecycle unverified or conflicting");
-  if (!rohsDeclaration(candidate).verified) reasons.push("RoHS evidence unverified");
-  const lead = numeric(candidate.lead_time_weeks);
-  if (lead === null || lead > horizon) reasons.push("lead time unknown or outside horizon");
+  if (!candidate.drop_in_verified && !candidate.simulation_fit_verified) reasons.push("key specifications unverified");
+  if (!candidate.stock_verified || (numeric(candidate.stock) ?? 0) < required) reasons.push("stock unverified or insufficient");
+  const lifecycle = String(candidate.lifecycle_status || "").trim();
+  if (candidate.lifecycle_conflict || /obsolete|eol|nrnd|not recommended|discontinued/i.test(lifecycle))
+    reasons.push("lifecycle risk or conflict");
+  const rohs = rohsDeclaration(candidate);
+  const compliance = candidate.compliance_evidence as Row | undefined;
+  const rohsEvidence = compliance?.rohs as Row | undefined;
+  if (rohsEvidence?.conflict || /non.?compliant|not.?compliant|fail|does not meet|conflict/i.test(rohs.status))
+    reasons.push("RoHS noncompliant or conflicting");
+  // Verified on-hand stock can serve this build immediately. The supplier's
+  // replenishment lead time remains visible as a separate exposure.
   if (stockEvidenceIsStale(candidate.retrieved_at)) reasons.push("stock evidence stale");
   return reasons;
 }
@@ -219,6 +226,14 @@ function SupplyRiskInner() {
   const [manualStockMessage, setManualStockMessage] = useState("");
   const [manualStockDraft, setManualStockDraft] = useState({ quantity: "", unitCost: "", leadWeeks: "0", sourceNote: "" });
   const autoRefreshAttempted = useRef(new Set<string>());
+  const refreshRun = useRef(0);
+
+  useEffect(() => {
+    refreshRun.current += 1;
+    setRefreshing(false);
+    autoRefreshAttempted.current.delete(selectedAnalysisId);
+    return () => { refreshRun.current += 1; };
+  }, [selectedAnalysisId]);
 
   const loadScenario = useCallback(async (analysisId: string, quantity: number, stress: StressTest) => {
     if (!session || !analysisId) {
@@ -396,11 +411,14 @@ function SupplyRiskInner() {
       const rohs = rohsDeclaration(candidate);
       const stock = numeric(candidate.stock);
       const lead = numeric(candidate.lead_time_weeks);
-      if (!String(candidate.mpn || "").trim() || alternateRejectionReasons(candidate, horizon).length || stock === null) continue;
+      if (!String(candidate.mpn || "").trim() || alternateRejectionReasons(candidate, requiredUnits).length || stock === null) continue;
+      const fullyVerified = candidate.drop_in_verified === true
+        && /^(active|in production)$/i.test(String(candidate.lifecycle_status || "").trim())
+        && rohs.verified;
       mitigations.push({
         id: `${key}:live-alternate:${mpnKey(candidate.mpn)}`,
         kind: "live-alternate",
-        label: `${String(candidate.mpn)} · ${candidate.drop_in_verified ? "verified drop-in" : candidate.simulation_fit_basis === "category_package_value_match" ? "provisional category / package / value match" : "provisional fit"} · ${Math.floor(stock).toLocaleString()} available`,
+        label: `${String(candidate.mpn)} · ${fullyVerified ? "verified drop-in" : "Provisional · Verify Specs"} · ${Math.floor(stock).toLocaleString()} available`,
         mpn: String(candidate.mpn),
         manufacturer: String(candidate.manufacturer || ""),
         supplier: String(candidate.source || "Authorized supplier"),
@@ -409,7 +427,7 @@ function SupplyRiskInner() {
         unitPrice: numeric(candidate.unit_price),
         currency: String(candidate.currency || "USD"),
         retrievedAt: String(candidate.retrieved_at || ""),
-        dropInVerified: candidate.drop_in_verified === true,
+        dropInVerified: fullyVerified,
         rohsStatus: rohs.status,
         sourceRow: candidate,
       });
@@ -464,6 +482,7 @@ function SupplyRiskInner() {
     const unitPrice = numeric(live?.unit_price ?? procurement?.unit_price ?? row["Unit Price"]);
     const currency = String(live?.currency || procurement?.currency || "USD");
     const filteredMitigations = mitigations.filter((item) => {
+      if (item.kind === "live-alternate" || item.kind === "approved-alternate") return item.stock > 0;
       if (leadHorizon === "immediate") return item.stock > 0 && (item.kind === "distributor" || item.leadWeeks === 0);
       if (item.leadWeeks === null) return false;
       return item.leadWeeks <= (leadHorizon === "8-weeks" ? 8 : 16);
@@ -486,135 +505,88 @@ function SupplyRiskInner() {
   }), [scenarioRows, procurementByKey, decisionRecords, leadHorizon, stressTest, liveEvidenceByKey, userQuotes, buildQty, selectedAnalysisId, revision, refreshedEdr]);
 
   const refreshLiveEvidence = useCallback(async (targetParts: SupplyPart[] = parts) => {
-    if (!session || !selectedAnalysisId || !targetParts.length || refreshing) return;
-    const uniqueParts = [...new Map(targetParts.map((part) => [part.key, part])).values()];
-    const batchSize = 5;
+    if (!session || !selectedAnalysisId || !targetParts.length) return;
+    const run = ++refreshRun.current;
+    const current = () => refreshRun.current === run;
+    const uniqueParts = [...new Map(targetParts.map(part => [part.key, part])).values()];
+    const requestParts = uniqueParts.map(part => ({
+      mpn: part.mpn, manufacturer: part.manufacturer,
+      required_units: part.quantityPerBuild * buildQty,
+      lead_time_horizon_weeks: leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16,
+    }));
     setRefreshing(true);
-    setRefreshProgress({ completed: 0, total: uniqueParts.length });
+    setRefreshProgress({ completed: 0, total: requestParts.length });
     setRefreshError("");
     setAutoSelectionMessage("");
-    setRefreshMessage(`Checking exact supplier evidence: 0 / ${uniqueParts.length} parts…`);
+    setRefreshMessage("Starting supplier refresh in the background…");
     try {
-      let verifiedCount = 0;
-      let completed = 0;
-      let liveEnabled = true;
-      let gap = "";
-      let refreshFailure = "";
-      const mitigationParts: SupplyPart[] = [];
-      const exactResults = new Map<string, Row>();
-      const timings = { stage1_exact_ms: 0, stage2_mitigation_ms: 0 };
-      const runStage = async (stage: "exact" | "mitigations", list: SupplyPart[]) => {
-        let stageCompleted = 0;
-        let nextIndex = 0;
-        const stageStarted = performance.now();
-        setRefreshProgress({ completed: 0, total: list.length });
-        const worker = async () => {
-          while (nextIndex < list.length && liveEnabled) {
-            const index = nextIndex;
-            nextIndex += batchSize;
-            const batch = list.slice(index, index + batchSize);
-            try {
-              const result = await refreshSupplyRiskEvidence(session.access_token, {
-                analysis_id: selectedAnalysisId,
-                stage,
-                parts: batch.map((part) => ({
-                  mpn: part.mpn,
-                  manufacturer: part.manufacturer,
-                  category: String(part.row.Category || part.row["Component Type"] || ""),
-                  description: String(part.row.Description || ""),
-                  required_units: part.quantityPerBuild * buildQty,
-                  lead_time_horizon_weeks: leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16,
-                })),
-              });
-              liveEnabled = liveEnabled && result.live_lookup_enabled === true;
-              if (result.gap) gap = result.gap;
-              if (!liveEnabled) return;
-              setLiveEvidenceByKey((current) => {
-                const next = { ...current };
-                for (const item of result.parts || []) {
-                  const requestedPart = batch.find((part) => part.key === partKey(item.mpn, item.manufacturer));
-                  const key = requestedPart?.key || partKey(item.mpn, item.manufacturer);
-                  next[key] = { ...next[key], ...item };
-                }
-                return next;
-              });
-              if (stage === "exact") {
-                verifiedCount += Number(result.refreshed_count || 0);
-                for (const item of result.parts || []) {
-                  if (item.needs_alternates === true) {
-                    const part = batch.find((candidate) => candidate.key === partKey(item.mpn, item.manufacturer));
-                    if (part) {
-                      mitigationParts.push(part);
-                      exactResults.set(part.key, item);
-                    }
-                  }
-                }
-              }
-            } catch (err) {
-              refreshFailure ||= err instanceof Error ? err.message : "One supplier refresh batch failed.";
-            }
-            stageCompleted += batch.length;
-            completed = stageCompleted;
-            setRefreshProgress({ completed, total: list.length });
-            setRefreshMessage(stage === "exact"
-              ? `Checking exact supplier evidence: ${stageCompleted} / ${list.length} parts…`
-              : `Discovering mitigations: ${stageCompleted} / ${list.length} parts…`);
+      const latest = await latestSupplyRefreshJob(session.access_token, selectedAnalysisId);
+      if (!current()) return;
+      const signature = (rows: typeof requestParts) => JSON.stringify(rows.map(r =>
+        [mpnKey(r.mpn), r.manufacturer.toLowerCase(), r.required_units, r.lead_time_horizon_weeks].join("|")).sort());
+      let job = latest.job && signature(latest.job.request_parts) === signature(requestParts)
+        ? latest.job : (await startSupplyRefreshJob(session.access_token, {
+          analysis_id: selectedAnalysisId, parts: requestParts,
+        })).job;
+      let pollFailures = 0;
+      while (current()) {
+        setRefreshProgress({ completed: job.processed, total: job.total });
+        setRefreshMessage(job.status === "queued" ? "Supplier refresh queued in the background…"
+          : job.stage === "mitigations" ? `Discovering mitigations: ${job.processed} / ${job.total} parts…`
+          : `Checking exact supplier evidence: ${job.processed} / ${job.total} parts…`);
+        const partResults = job.parts;
+        setLiveEvidenceByKey(existing => {
+          const next = { ...existing };
+          for (const item of partResults) {
+            const key = partKey(item.mpn, item.manufacturer);
+            next[key] = { ...next[key], ...item };
           }
-        };
-        // Keep the API's shared provider pacing in control. Two exact batches
-        // overlap network waits; discovery stays serial to bound fan-out.
-        await Promise.all(Array.from({ length: Math.min(stage === "exact" ? 2 : 1, Math.ceil(list.length / batchSize)) }, worker));
-        timings[stage === "exact" ? "stage1_exact_ms" : "stage2_mitigation_ms"] += performance.now() - stageStarted;
-      };
-      await runStage("exact", uniqueParts);
-      let currentApprovedEvidence: RefreshedEdrEvidence | undefined;
-      const relevantMpns = new Set(mitigationParts.map(part => mpnKey(part.mpn)));
-      const approvedIds = decisionRecords.filter(record => record.decision === "approve_alternate"
+          return next;
+        });
+        if (job.status === "queued" && job.retry_at) {
+          setRefreshMessage(`Partial results are ready. Throttled suppliers will be retried after ${new Date(job.retry_at).toLocaleTimeString()}. Refresh to reconnect.`);
+          return;
+        }
+        if (job.status === "failed") throw new Error(job.error || "Supplier refresh failed.");
+        if (job.status === "succeeded") break;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (!current()) return;
+        try {
+          job = (await getSupplyRefreshJob(session.access_token, job.job_id)).job;
+          pollFailures = 0;
+        } catch (err) {
+          if (++pollFailures >= 5) throw err;
+        }
+      }
+      if (!current()) return;
+      const relevantMpns = new Set(uniqueParts.map(part => mpnKey(part.mpn)));
+      const approvedIds = [...new Set(decisionRecords.filter(record => record.decision === "approve_alternate"
         && record.analysis_id === selectedAnalysisId && (!record.revision || !revision || record.revision === revision)
-        && relevantMpns.has(mpnKey(record.part_a))).map(record => record.id).filter(Boolean);
-      if (liveEnabled && approvedIds.length) {
-        const approvedStarted = performance.now();
-        const ids = [...new Set(approvedIds)];
+        && relevantMpns.has(mpnKey(record.part_a))).map(record => record.id).filter(Boolean))];
+      if (approvedIds.length) {
         const evidence: RefreshedEdrEvidence = {};
-        for (let index = 0; index < ids.length; index += 15) {
+        for (let index = 0; index < approvedIds.length; index += 15) {
           try {
-            const result = await fetchApprovedBuyingEvidence(session.access_token, selectedAnalysisId, ids.slice(index, index + 15), "supply-risk");
+            const result = await fetchApprovedBuyingEvidence(session.access_token, selectedAnalysisId, approvedIds.slice(index, index + 15), "supply-risk");
             Object.assign(evidence, result.evidence);
           } catch {
-            refreshFailure ||= "Some approved alternate stock could not be refreshed.";
+            if (current()) setRefreshError("Some approved alternate stock could not be refreshed.");
           }
         }
-        currentApprovedEvidence = evidence;
+        if (!current()) return;
         setRefreshedEdr({ analysisId: selectedAnalysisId, evidence });
-        timings.stage2_mitigation_ms += performance.now() - approvedStarted;
       }
-      const horizon = leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16;
-      const discovery = rankSupplyDiscovery(mitigationParts.map(part => {
-        const exact = exactResults.get(part.key) || {};
-        const lifecycleRisk = Boolean(exact.lifecycle_conflict) || /obsolete|eol|nrnd|not recommended/i.test(String(exact.lifecycle_status || ""));
-        const required = part.quantityPerBuild * buildQty;
-        const approved = approvedSupplyOptions(decisionRecords, selectedAnalysisId, revision, part.mpn, part.manufacturer,
-          currentApprovedEvidence).some(option => option.stock >= required && option.leadWeeks !== null
-            && option.leadWeeks <= horizon && !stockEvidenceIsStale(option.retrievedAt));
-        return { key: part.key, stock: numeric(exact.stock_total), quantityPerBuild: part.quantityPerBuild,
-          required, lifecycleRisk, needsDiscovery: exact.needs_alternates === true, hasSufficientApprovedAlternate: approved,
-          discoveryAttemptedAt: String(exact.discovery_attempted_at || "") };
-      }), 15);
-      const byKey = new Map(mitigationParts.map(part => [part.key, part]));
-      const discoveryParts = discovery.flatMap(line => byKey.get(line.key) || []);
-      if (liveEnabled && discoveryParts.length) await runStage("mitigations", discoveryParts);
-      const deferred = Math.max(0, mitigationParts.length - discoveryParts.length);
-      setRefreshMessage(liveEnabled
-        ? `${verifiedCount} of ${uniqueParts.length} parts returned verified exact-MPN stock readings. Exact stage: ${(timings.stage1_exact_ms / 1000).toFixed(1)}s · Mitigation stage: ${(timings.stage2_mitigation_ms / 1000).toFixed(1)}s. ${discoveryParts.length} parts searched; ${deferred} skipped or deferred. Review individual parts for details.`
-        : gap || "Live supplier lookups are not configured; add warehouse or broker stock in Inspect & Compare.");
-      if (refreshFailure) setRefreshError(`${refreshFailure} Some parts may need another refresh.`);
+      const verified = job.parts.filter(item => item.stock_verified).length;
+      setRefreshMessage(`${verified} of ${uniqueParts.length} parts returned verified exact-MPN stock readings. Exact stage: ${((job.timings.stage1_exact_ms || 0) / 1000).toFixed(1)}s · Mitigation stage: ${((job.timings.stage2_mitigation_ms || 0) / 1000).toFixed(1)}s. ${job.deferred} searches deferred. Review individual parts for details.`);
     } catch (err) {
-      setRefreshError(err instanceof Error ? err.message : "Live stock and alternate lookup failed.");
-      setRefreshMessage("");
+      if (current()) {
+        setRefreshError(err instanceof Error ? err.message : "Supplier refresh failed.");
+        setRefreshMessage("Refresh status unavailable. The background job may still be running; refresh to reconnect.");
+      }
     } finally {
-      setRefreshing(false);
+      if (current()) setRefreshing(false);
     }
-  }, [session, selectedAnalysisId, parts, refreshing, buildQty, leadHorizon, decisionRecords, revision]);
+  }, [session, selectedAnalysisId, parts, buildQty, leadHorizon, decisionRecords, revision]);
 
   useEffect(() => {
     if (!data || busy || !selectedAnalysisId || !parts.length || autoRefreshAttempted.current.has(selectedAnalysisId)) return;
@@ -885,7 +857,9 @@ function SupplyRiskInner() {
   const verifiedSupportedBuilds = verifiedScenarioCapacity(evaluatedParts.map(part => ({
     available: part.available,
     quantityPerBuild: part.quantityPerBuild,
-    verified: part.stockVerified && (!part.selected || (!part.selected.manual && !stockEvidenceIsStale(part.selected.retrievedAt))),
+    verified: part.stockVerified && (!part.selected || (!part.selected.manual
+      && (part.selected.kind !== "live-alternate" || part.selected.dropInVerified === true)
+      && !stockEvidenceIsStale(part.selected.retrievedAt))),
     lifecycleRisk: part.lifecycleRisk,
     replacement: part.selected?.kind === "live-alternate" || part.selected?.kind === "approved-alternate",
   })), buildQty);
@@ -1196,7 +1170,7 @@ function SupplyRiskInner() {
                         <td><strong>{part.mpn}</strong><small>{cleanUserText(part.manufacturer || "Manufacturer not recorded")} · {part.quantityPerBuild.toLocaleString()} per build</small></td>
                         <td><div className="cv-supply-badges">{riskBadges.length ? riskBadges.map((badge) => <span key={badge} className={`cv-cost-pill ${badge === "Stock unverified" || badge === "Obsolete / EOL" ? "amber" : "blue"}`}>{badge}</span>) : <span className="cv-cost-pill green">No active trigger</span>}</div></td>
                         <td><strong>Req: {required.toLocaleString()}</strong><small>Avail: {available === null ? "Not recorded" : available.toLocaleString()} · {part.shortage === null ? "Shortfall unknown" : `Short ${part.shortage.toLocaleString()}`}</small></td>
-                        <td><strong>{selected?.label || recommended?.label || "No eligible mitigation"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} within horizon` : mitigationGapReason(liveEvidenceByKey[part.key])}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : null}{!selected && (part.shortfall || part.lifecycleRisk || part.unverified || !recommended) ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Enter Warehouse / Broker Stock</button> : null}</td>
+                        <td><strong>{selected?.label || recommended?.label || "No eligible mitigation"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} available for simulation` : mitigationGapReason(liveEvidenceByKey[part.key])}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : null}{!selected && (part.shortfall || part.lifecycleRisk || part.unverified || !recommended) ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Enter Warehouse / Broker Stock</button> : null}</td>
                         <td>{part.leadWeeks === null ? "Not recorded" : selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${formatLeadWeeks(part.leadWeeks)} → ${formatLeadWeeks(selected.leadWeeks)}` : formatLeadWeeks(part.leadWeeks)}<small>{selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${selected.supplier} snapshot` : "Saved analysis"}</small></td>
                         <td><strong className={delta === null ? "" : delta <= 0 ? "cv-cost-positive" : "cv-cost-caution"}>{delta === null ? "Not recorded" : `${delta >= 0 ? "+" : "−"}${formatMoney(Math.abs(delta), part.currency)}`}</strong><small>at target build qty</small></td>
                         <td><span className={`cv-cost-pill ${part.unverified || part.lifecycleRisk || selected?.manual ? "amber" : "green"}`}>{part.lifecycleRisk ? part.lifecycle : selected?.manual ? "User-entered · verify" : part.unverified ? "Needs verification" : "Recorded"}</span><small>{part.sourceCount === null ? "Source count unknown" : `${part.sourceCount} source${part.sourceCount === 1 ? "" : "s"}`} · {cleanUserText(selected?.manual ? "manual stock is not verified" : part.stockEvidenceStatus)}</small></td>
@@ -1248,7 +1222,7 @@ function SupplyRiskInner() {
                     {(Array.isArray(liveEvidenceByKey[drawerPart.key].candidate_diagnostics) ? liveEvidenceByKey[drawerPart.key].candidate_diagnostics as Row[] : []).map((item, index) =>
                       <div key={`hydration-${index}`}>{String(item.mpn || "Candidate")} · {String(item.reason).replaceAll("_", " ")}</div>)}
                     {(Array.isArray(liveEvidenceByKey[drawerPart.key].alternates) ? liveEvidenceByKey[drawerPart.key].alternates as Row[] : []).map((candidate, index) => {
-                      const reasons = alternateRejectionReasons(candidate, leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16);
+                      const reasons = alternateRejectionReasons(candidate, drawerPart.quantityPerBuild * buildQty);
                       const query = new URLSearchParams({ analysis_id: selectedAnalysisId, part_a: drawerPart.mpn,
                         manufacturer_a: drawerPart.manufacturer, part_b: String(candidate.mpn || ""), manufacturer_b: String(candidate.manufacturer || "") });
                       return reasons.length ? <div key={`rejection-${index}`}>{String(candidate.mpn || "Candidate")} · {numeric(candidate.stock) === null ? "Stock unverified" : `${formatCount(candidate.stock)} units observed`} · Lifecycle: {String(candidate.lifecycle_status || "Unknown")} · RoHS: {rohsDeclaration(candidate).status || "Not recorded"} · Lead: {formatLeadWeeks(numeric(candidate.lead_time_weeks))} · {reasons.join(" · ")}{candidate.mpn ? <> · <a href={`/compare-parts?${query.toString()}`}>Review comparison</a></> : null}</div> : null;
@@ -1260,8 +1234,8 @@ function SupplyRiskInner() {
                   {drawerPart.mitigations.length ? <div className="cv-cost-table-wrap"><table className="cv-cost-table cv-supply-option-table"><thead><tr><th>Option</th><th>Available</th><th>Lead time</th><th>Price</th><th>Evidence</th><th></th></tr></thead><tbody>{drawerPart.mitigations.map((option) => {
                     const selected = selectedMitigations[drawerPart.key] === option.id;
                     const evidenceLabel = option.manual ? "User-entered; verify source" : option.kind === "live-alternate" ? `${option.dropInVerified ? "Verified drop-in" : "Provisional fit · review required"} · ${option.rohsStatus || "RoHS evidence"}` : option.kind === "approved-alternate" ? "Approved EDR snapshot" : "Current authorized exact-MPN stock";
-                    return <tr key={option.id}><td><strong>{option.label}</strong><small>{option.kind === "approved-alternate" ? `Approved EDR alternate · ${option.mpn}` : option.kind === "live-alternate" ? `${option.dropInVerified ? "Verified drop-in" : "Provisional alternate · fit review required"} · ${option.mpn}` : option.kind === "manual-stock" ? `On-hand / broker entry · ${option.supplier}` : `Exact MPN source · ${option.supplier}`}</small></td><td>{option.stock.toLocaleString()}</td><td>{option.leadWeeks === null ? "Not recorded" : formatLeadWeeks(option.leadWeeks)}</td><td>{formatMoney(option.unitPrice, option.currency)}</td><td><span className={`cv-cost-pill ${option.manual || option.kind === "approved-alternate" ? "amber" : "green"}`}>{evidenceLabel}</span><small>{option.retrievedAt ? dateLabel(option.retrievedAt) : "Saved comparison evidence"}</small></td><td><button type="button" className={`cv-button small ${selected ? "secondary" : "primary"}`} aria-pressed={selected} disabled={!simulatedInputsMatch} onClick={() => updateSelectedMitigation(drawerPart, selected ? null : option.id)}>{selected ? "Selected" : "Select mitigation"}</button></td></tr>;
-                  })}</tbody></table></div> : <div className="cv-cost-drawer-empty">No eligible exact-MPN distributor stock or approved alternate stock is recorded within the selected lead-time horizon. Open Procurement Advisor to refresh or add sourcing evidence.</div>}
+                    return <tr key={option.id}><td><strong>{option.label}</strong><small>{option.kind === "approved-alternate" ? `Approved EDR alternate · ${option.mpn}` : option.kind === "live-alternate" ? `${option.dropInVerified ? "Verified drop-in" : "Provisional · Verify Specs"} · ${option.mpn}` : option.kind === "manual-stock" ? `On-hand / broker entry · ${option.supplier}` : `Exact MPN source · ${option.supplier}`}</small></td><td>{option.stock.toLocaleString()}</td><td>{option.leadWeeks === null ? "Not recorded" : formatLeadWeeks(option.leadWeeks)}</td><td>{formatMoney(option.unitPrice, option.currency)}</td><td><span className={`cv-cost-pill ${option.manual || (option.kind === "live-alternate" && !option.dropInVerified) ? "amber" : "green"}`}>{evidenceLabel}</span><small>{option.retrievedAt ? dateLabel(option.retrievedAt) : "Saved comparison evidence"}</small></td><td><button type="button" className={`cv-button small ${selected ? "secondary" : "primary"}`} aria-pressed={selected} disabled={!simulatedInputsMatch} onClick={() => updateSelectedMitigation(drawerPart, selected ? null : option.id)}>{selected ? "Selected" : "Select mitigation"}</button></td></tr>;
+                  })}</tbody></table></div> : <div className="cv-cost-drawer-empty">No eligible stock or alternate is recorded for this scenario. Open Procurement Advisor to refresh or add sourcing evidence.</div>}
                   <div className="cv-cost-workbench-actions" style={{ justifyContent: "flex-start", marginTop: 12 }}><a className="cv-button small secondary" href={`/procurement?analysis_id=${encodeURIComponent(selectedAnalysisId)}&part_number=${encodeURIComponent(drawerPart.mpn)}`}>Open Procurement Advisor</a><button type="button" className="cv-button small secondary" onClick={() => setDrawerPartKey(null)}>Done</button></div>
                 </section>
                 <section className="cv-cost-drawer-section cv-supply-manual-stock">

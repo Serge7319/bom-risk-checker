@@ -152,6 +152,10 @@ class LocalState:
                 return 0.0
             return delay
 
+    def cooldown(self, provider):
+        with self.guard:
+            return max(0, self.next_at.get(provider, 0) - time.monotonic())
+
     def defer(self, provider, seconds):
         with self.guard:
             self.next_at[provider] = max(self.next_at.get(provider, 0), time.monotonic() + seconds)
@@ -228,6 +232,12 @@ class PostgresState:
             row = conn.execute("SELECT greatest(0, extract(epoch FROM next_at - clock_timestamp())) FROM cadivor_supplier_pacing WHERE provider=%s", (provider,)).fetchone()
             return float(row[0]) if row else 0.01
 
+    def cooldown(self, provider):
+        with self.connect() as conn:
+            row = conn.execute("""SELECT greatest(0, extract(epoch FROM (next_at - clock_timestamp())))
+                FROM cadivor_supplier_pacing WHERE provider=%s""", (provider,)).fetchone()
+            return float(row[0]) if row else 0
+
     def defer(self, provider, seconds):
         with self.connect() as conn:
             conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at) VALUES (%s, clock_timestamp() + %s * interval '1 second')
@@ -292,7 +302,11 @@ def supplier_http_request(provider, request, *args, **kwargs):
     remaining = supplier_seconds_remaining()
     # A shared advisory lock also limits in-flight DigiKey HTTP requests across
     # replicas. Exact and discovery calls use this same provider lock and clock.
-    slot = (state.flight(_key("supplier-http-slot", "digikey"), min(65, remaining) if remaining is not None else 65)
+    if provider.casefold() == "digikey":
+        cooldown = state.cooldown("digikey")
+        if cooldown > 2:
+            raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(cooldown)} seconds")
+    slot = (state.flight(_key("supplier-http-slot", "digikey"), min(2, remaining) if remaining is not None else 2)
             if provider.casefold() == "digikey" else nullcontext())
     with slot:
         return _paced_supplier_http_request(state, provider, request, *args, **kwargs)
@@ -300,13 +314,14 @@ def supplier_http_request(provider, request, *args, **kwargs):
 
 def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
     interval = provider_interval(provider)
-    deadline = time.monotonic() + 65
+    # Never tie up a request or worker for a provider's long cooldown.
+    deadline = time.monotonic() + 2
     while True:
         remaining = supplier_seconds_remaining()
         delay = state.reserve(provider.casefold(), interval)
         if not delay:
             break
-        if delay > 5 or time.monotonic() + delay > deadline:
+        if delay > 2 or time.monotonic() + delay > deadline:
             raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
         time.sleep(max(0.001, min(delay, 1.0, remaining if remaining is not None else 1.0)))
     remaining = supplier_seconds_remaining()
