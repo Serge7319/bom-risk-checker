@@ -1251,7 +1251,7 @@ function SupplyRiskInner() {
                       const reasons = alternateRejectionReasons(candidate, leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16);
                       const query = new URLSearchParams({ analysis_id: selectedAnalysisId, part_a: drawerPart.mpn,
                         manufacturer_a: drawerPart.manufacturer, part_b: String(candidate.mpn || ""), manufacturer_b: String(candidate.manufacturer || "") });
-                      return reasons.length ? <div key={`rejection-${index}`}>{String(candidate.mpn || "Candidate")} · {numeric(candidate.stock) === null ? "Stock unverified" : `${formatCount(candidate.stock)} units observed`} · {reasons.join(" · ")}{candidate.mpn ? <> · <a href={`/compare-parts?${query.toString()}`}>Review comparison</a></> : null}</div> : null;
+                      return reasons.length ? <div key={`rejection-${index}`}>{String(candidate.mpn || "Candidate")} · {numeric(candidate.stock) === null ? "Stock unverified" : `${formatCount(candidate.stock)} units observed`} · Lifecycle: {String(candidate.lifecycle_status || "Unknown")} · RoHS: {rohsDeclaration(candidate).status || "Not recorded"} · Lead: {formatLeadWeeks(numeric(candidate.lead_time_weeks))} · {reasons.join(" · ")}{candidate.mpn ? <> · <a href={`/compare-parts?${query.toString()}`}>Review comparison</a></> : null}</div> : null;
                     })}
                   </div> : null}
                   <p className="cv-cost-drawer-note">Saved aggregate stock: {drawerPart.baseStock === null ? "Not recorded" : drawerPart.baseStock.toLocaleString()} · source count: {drawerPart.sourceCount === null ? "Not recorded" : drawerPart.sourceCount}</p>
