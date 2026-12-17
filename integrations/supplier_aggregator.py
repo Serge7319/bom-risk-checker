@@ -137,7 +137,8 @@ def call_supplier_with_retry(
                             and row.get("provider_status") in (None, PROVIDER_AVAILABLE)
                             for row in result))
         return cached_supplier_operation(
-            provider_name, "discovery:" + getattr(lookup_func, "__name__", "lookup"),
+            provider_name, "discovery:" + getattr(lookup_func, "__module__", "") + "." +
+            getattr(lookup_func, "__qualname__", getattr(lookup_func, "__name__", "lookup")),
             [args, kwargs],
             lambda: call_supplier_with_retry(
                 lookup_func, *args, retry_limit=retry_limit, provider_name=provider_name, **kwargs
