@@ -136,6 +136,7 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
             "drop_in_status": drop_in_status,
             "compatibility_verdict": str(_first(candidate, "compatibility_verdict", "Compatibility Verdict") or "").strip(),
             "comparison_rows": comparison_rows,
+            "comparison_family": str(_first(candidate, "comparison_family", "Comparison Family") or "").strip(),
             "primary_category": str(_first(
                 candidate,
                 "Primary Category", "primary_category", "Category", "category", "product_category",
