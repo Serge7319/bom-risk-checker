@@ -1,9 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bestBlockerMitigation, formatLeadWeeks, formatPlanMoney, offerEvidenceState, verifiedScenarioCapacity, mitigationRationale, rankSupplyDiscovery } from "../src/lib/workbenchEvidence.ts";
+import { bestBlockerMitigation, formatLeadWeeks, formatPlanMoney, offerEvidenceState, verifiedScenarioCapacity, mitigationRationale, rankSupplyDiscovery, mitigationGapReason } from "../src/lib/workbenchEvidence.ts";
 
 const offer = { exact: true, price: 12.68, currency: "USD", priceVerified: true,
   stock: 500, stockVerified: true, purchaseQuantity: 100, expired: false };
+
+test("unresolved mitigations explain supplier and qualification gaps", () => {
+  assert.match(mitigationGapReason({ supplier_diagnostics: [{ supplier: "DigiKey", reason: "rate_limited" }] }), /DigiKey 429/);
+  assert.match(mitigationGapReason({ candidate_diagnostics: [{ reason: "stock_verified; qualification_required" }] }), /fit needs verification/);
+  assert.match(mitigationGapReason({}), /No qualifying stocked alternate/);
+});
 
 test("only verified sufficient stock can be executable", () => {
   assert.equal(offerEvidenceState(offer), "executable");
