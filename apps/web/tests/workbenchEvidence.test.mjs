@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatLeadWeeks, formatPlanMoney, offerEvidenceState, verifiedScenarioCapacity, mitigationRationale, rankSupplyDiscovery } from "../src/lib/workbenchEvidence.ts";
+import { bestBlockerMitigation, formatLeadWeeks, formatPlanMoney, offerEvidenceState, verifiedScenarioCapacity, mitigationRationale, rankSupplyDiscovery } from "../src/lib/workbenchEvidence.ts";
 
 const offer = { exact: true, price: 12.68, currency: "USD", priceVerified: true,
   stock: 500, stockVerified: true, purchaseQuantity: 100, expired: false };
@@ -42,4 +42,22 @@ test("discovery prioritizes blockers, skips covered approvals and caps searches"
     { ...line, key: "covered", needsDiscovery: false },
   ], 1);
   assert.deepEqual(result.map(item => item.key), ["blocked"]);
+});
+
+test("discovery covers the whole BOM and resumes unsearched lines first", () => {
+  const line = { stock: 0, quantityPerBuild: 1, required: 100, lifecycleRisk: false,
+    needsDiscovery: true, hasSufficientApprovedAlternate: false };
+  const lines = Array.from({ length: 100 }, (_, index) => ({ ...line, key: String(index),
+    discoveryAttemptedAt: index < 15 ? "2026-12-17T10:00:00Z" : "" }));
+  const ranked = rankSupplyDiscovery(lines);
+  assert.equal(ranked.length, 100);
+  assert.ok(!ranked[0].discoveryAttemptedAt);
+  assert.ok(ranked[99].discoveryAttemptedAt);
+});
+
+test("auto-selection retains useful partial mitigations without requiring full coverage", () => {
+  const options = [{ stock: 20, leadWeeks: 2, unitPrice: 1 }, { stock: 40, leadWeeks: 4, unitPrice: 2 }];
+  assert.equal(bestBlockerMitigation(options, 2, 100, 0, false).stock, 40);
+  assert.equal(bestBlockerMitigation(options, 2, 100, 50, false), undefined);
+  assert.equal(bestBlockerMitigation(options, 2, 100, 50, true).stock, 40);
 });

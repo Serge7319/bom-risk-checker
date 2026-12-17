@@ -3978,8 +3978,13 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             "_discovery_context": json_safe(exact),
             "stage1_exact_ms": exact_ms,
             "stage2_mitigation_ms": discovery_ms,
-            "discovery_status": analysis.get("discovery_status") or ("not_requested" if stage == "exact" else "not_needed"),
-            "candidate_diagnostics": candidate_diagnostics,
+            # Keep discovery results across an exact-stock refresh. Their own
+            # timestamps still govern whether they can be used as evidence.
+            "discovery_status": (saved.get("discovery_status") if stage == "exact" else analysis.get("discovery_status"))
+                or ("not_requested" if stage == "exact" else "not_needed"),
+            "discovery_attempted_at": (saved.get("discovery_attempted_at") if stage == "exact"
+                else datetime.now(timezone.utc).isoformat() if needs_alternates else saved.get("discovery_attempted_at")),
+            "candidate_diagnostics": saved.get("candidate_diagnostics", []) if stage == "exact" else candidate_diagnostics,
             # A verified reading from one exact supplier is usable stock
             # evidence. `stock_data_complete` separately reports whether all
             # returned exact listings included a stock quantity.
@@ -4002,7 +4007,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             "compliance_evidence": exact.get("compliance_evidence") if isinstance(exact.get("compliance_evidence"), dict) else {},
             "offers": offers,
             "supplier_diagnostics": diagnostics,
-            "alternates": alternates,
+            "alternates": saved.get("alternates", []) if stage == "exact" else alternates,
             "provider_health": {
                 "summary_message": str(provider_health.get("summary_message") or ""),
                 "configured_count": provider_health.get("configured_count"),
@@ -4031,8 +4036,12 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                         **(saved if stage == "mitigations" else {}),
                         "mpn": row["mpn"],
                         "manufacturer": row["manufacturer"],
+                        "discovery_attempted_at": datetime.now(timezone.utc).isoformat() if stage == "mitigations"
+                            else saved.get("discovery_attempted_at"),
+                        "discovery_status": "refresh_failed",
                         "offers": saved.get("offers", []) if stage == "mitigations" else [],
-                        "alternates": [],
+                        "alternates": saved.get("alternates", []),
+                        "candidate_diagnostics": saved.get("candidate_diagnostics", []),
                         "stock_verified": bool(saved.get("stock_verified")) if stage == "mitigations" else False,
                         "supplier_data_verified": bool(saved.get("supplier_data_verified")) if stage == "mitigations" else False,
                         "supplier_diagnostics": [{

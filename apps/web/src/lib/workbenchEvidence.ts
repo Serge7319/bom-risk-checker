@@ -30,16 +30,34 @@ export type CapacityLine = {
 export type DiscoveryBlocker = {
   key: string; stock: number | null; quantityPerBuild: number; required: number;
   lifecycleRisk: boolean; needsDiscovery: boolean; hasSufficientApprovedAlternate: boolean;
+  discoveryAttemptedAt?: string;
 };
 
-// Spend the discovery budget on the lowest production ceilings first.
-export function rankSupplyDiscovery(lines: DiscoveryBlocker[], limit = 15): DiscoveryBlocker[] {
+// Resume interrupted runs with unsearched lines first, then the oldest searches.
+// The limit applies to a request batch, not the entire BOM.
+export function rankSupplyDiscovery(lines: DiscoveryBlocker[], limit = lines.length): DiscoveryBlocker[] {
+  const attempted = (line: DiscoveryBlocker) => {
+    const timestamp = Date.parse(line.discoveryAttemptedAt || "");
+    return Number.isFinite(timestamp) ? timestamp : 0;
+  };
   return lines.filter(line => line.needsDiscovery && !line.hasSufficientApprovedAlternate)
     .sort((a, b) => {
       const capacity = (line: DiscoveryBlocker) => line.lifecycleRisk || line.stock == null || line.quantityPerBuild <= 0
         ? 0 : Math.floor(line.stock / line.quantityPerBuild);
-      return capacity(a) - capacity(b) || a.key.localeCompare(b.key);
+      return attempted(a) - attempted(b) || capacity(a) - capacity(b) || a.key.localeCompare(b.key);
     }).slice(0, Math.max(0, limit));
+}
+
+export function bestBlockerMitigation<T extends { stock: number; leadWeeks: number | null; unitPrice: number | null }>(
+  options: T[], quantityPerBuild: number, target: number, currentStock: number | null, lifecycleRisk: boolean,
+): T | undefined {
+  if (quantityPerBuild <= 0 || target <= 0) return undefined;
+  return options.filter(option => Number.isFinite(option.stock) && option.stock > 0
+    && (lifecycleRisk || option.stock > (currentStock ?? 0)))
+    .sort((a, b) => Math.min(target, Math.floor(b.stock / quantityPerBuild))
+      - Math.min(target, Math.floor(a.stock / quantityPerBuild))
+      || (a.leadWeeks ?? Infinity) - (b.leadWeeks ?? Infinity)
+      || (a.unitPrice ?? Infinity) - (b.unitPrice ?? Infinity))[0];
 }
 
 // Unknown stock and unresolved lifecycle risks cannot establish a verified

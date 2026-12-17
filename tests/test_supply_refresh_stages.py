@@ -77,3 +77,16 @@ def test_no_discovery_when_stock_covers_target(refresh):
     status, result = run("mitigations")
     assert status == 200 and not result["parts"][0]["needs_alternates"]
     assert lookup.call_count == 1 and not analysis.called
+
+
+def test_exact_refresh_preserves_discovery_history_and_original_evidence_time(refresh):
+    run, saved, _, _ = refresh
+    run("exact")
+    run("mitigations")
+    key = snapshot_key("ABC", "Maker")
+    attempted = saved[key]["discovery_attempted_at"]
+    saved[key]["alternates"] = [{"mpn": "ALT", "retrieved_at": "2026-01-01T00:00:00Z"}]
+    _, result = run("exact")
+    part = result["parts"][0]
+    assert part["discovery_attempted_at"] == attempted
+    assert part["alternates"][0]["retrieved_at"] == "2026-01-01T00:00:00Z"

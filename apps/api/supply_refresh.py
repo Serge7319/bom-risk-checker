@@ -55,10 +55,12 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
     for candidate in ranked:
         mpn = str(candidate.get("mpn") or "").strip()
         maker = str(candidate.get("manufacturer") or "").strip()
-        if not mpn or not maker or not candidate.get("source_identity_verified"):
+        if not mpn or not maker:
+            candidate["stock_verified"] = False
             diagnostics.append({"mpn": mpn, "reason": "identity_unverified"})
             continue
         if checked >= HYDRATION_LIMIT:
+            candidate["stock_verified"] = False
             diagnostics.append({"mpn": mpn, "reason": "hydration_limit"})
             continue
         checked += 1
@@ -68,6 +70,7 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
             rows = exact.get("all_supplier_results") or []
             diag = supplier_stock_diagnostics(mpn, maker, rows, str(exact.get("retrieved_at") or ""))
             stocks = {}
+            identity_verified = False
             for offer in rows:
                 if not isinstance(offer, dict):
                     continue
@@ -76,13 +79,15 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
                     or normalize_part_number(str(offer.get("manufacturer_part_number") or offer.get("mpn") or "")) != normalize_part_number(mpn)
                     or not manufacturers_match(maker, str(offer.get("manufacturer") or ""), mpn=mpn)):
                     continue
+                identity_verified = True
                 try:
                     stock = int(float(offer["stock_total"]))
                     if stock >= 0:
                         stocks[supplier] = max(stocks.get(supplier, 0), stock)
                 except (KeyError, TypeError, ValueError, OverflowError):
                     continue
-            candidate.update({"stock": sum(stocks.values()) if stocks else None,
+            candidate.update({"source_identity_verified": identity_verified,
+                              "stock": sum(stocks.values()) if stocks else None,
                               "stock_verified": bool(stocks),
                               "supplier_diagnostics": diag,
                               "retrieved_at": exact.get("retrieved_at") or "",
@@ -91,7 +96,9 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
                               "currency": exact.get("unit_price_currency") or exact.get("currency") or "USD",
                               "lifecycle_status": exact.get("lifecycle_status") or "Unknown",
                               "lifecycle_conflict": bool(exact.get("lifecycle_conflict"))})
-            reason = "stock_verified" if stocks and sum(stocks.values()) >= required else "insufficient_stock" if stocks else "stock_unverified"
+            reason = ("identity_unverified" if not identity_verified else
+                      "stock_verified" if stocks and sum(stocks.values()) >= required else
+                      "insufficient_stock" if stocks else "stock_unverified")
             if not candidate.get("drop_in_verified"):
                 reason += "; qualification_required"
         except Exception as exc:  # preserve other candidates and their evidence

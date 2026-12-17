@@ -49,7 +49,30 @@ def test_hydration_failure_does_not_block_other_candidates():
 
     candidates = [{"mpn": mpn, "manufacturer": "Maker", "source_identity_verified": True} for mpn in ["A", "B"]]
     _, diagnostics = hydrate_candidates(candidates, lookup, 1)
-    assert [d["reason"] for d in diagnostics] == ["api_timeout", "stock_unverified; qualification_required"]
+    assert [d["reason"] for d in diagnostics] == ["api_timeout", "identity_unverified; qualification_required"]
+
+
+def test_hydration_can_verify_catalog_identity_without_qualifying_fit():
+    candidate = {"mpn": "ALT", "manufacturer": "Maker", "source_identity_verified": False}
+    def lookup(row, **kwargs):
+        return {"all_supplier_results": [{"source": "DigiKey", "provider_status": "ok",
+            "manufacturer_part_number": row["mpn"], "manufacturer": "Maker", "stock_total": 100}]}
+    hydrated, diagnostics = hydrate_candidates([candidate], lookup, 50)
+    assert hydrated[0]["source_identity_verified"] is True
+    assert hydrated[0]["stock"] == 100
+    assert not hydrated[0].get("drop_in_verified")
+    assert diagnostics[0]["reason"] == "stock_verified; qualification_required"
+
+
+def test_unverified_catalog_identity_is_not_accepted_on_mismatch():
+    candidate = {"mpn": "ALT", "manufacturer": "Maker", "source_identity_verified": False}
+    def lookup(row, **kwargs):
+        return {"all_supplier_results": [{"source": "DigiKey", "provider_status": "ok",
+            "manufacturer_part_number": "OTHER", "manufacturer": "Maker", "stock_total": 100}]}
+    hydrated, diagnostics = hydrate_candidates([candidate], lookup, 50)
+    assert not hydrated[0]["source_identity_verified"]
+    assert hydrated[0]["stock"] is None
+    assert diagnostics[0]["reason"].startswith("identity_unverified")
 
 
 def test_targeted_discovery_runs_only_one_provider(monkeypatch):

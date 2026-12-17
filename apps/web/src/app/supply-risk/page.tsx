@@ -1,6 +1,6 @@
 "use client";
 
-import { formatLeadWeeks, mitigationRationale, rankSupplyDiscovery, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
+import { bestBlockerMitigation, formatLeadWeeks, mitigationRationale, rankSupplyDiscovery, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
 import { approvedEdrOffers, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -339,10 +339,13 @@ function SupplyRiskInner() {
         ? primarySupplier
         : "";
     const mitigations: Mitigation[] = [];
+    const horizon = leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16;
     const eligibleSourceOffers = offers
       .filter((offer) => {
         const supplier = sourceKey(offer.supplier || offer.distributor);
-        return (!lostSupplier || supplier !== lostSupplier) && Number(offer.stock) > 0;
+        const lead = numeric(offer.lead_time_weeks);
+        return (!lostSupplier || supplier !== lostSupplier) && Number(offer.stock) > 0
+          && (horizon === 0 || (lead !== null && lead <= horizon));
       })
       .sort((a, b) => Number(b.stock || 0) - Number(a.stock || 0));
     const sourceOffers = eligibleSourceOffers;
@@ -391,7 +394,6 @@ function SupplyRiskInner() {
       const rohs = rohsDeclaration(candidate);
       const stock = numeric(candidate.stock);
       const lead = numeric(candidate.lead_time_weeks);
-      const horizon = leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16;
       if (!String(candidate.mpn || "").trim() || alternateRejectionReasons(candidate, horizon).length || stock === null) continue;
       mitigations.push({
         id: `${key}:live-alternate:${mpnKey(candidate.mpn)}`,
@@ -437,11 +439,10 @@ function SupplyRiskInner() {
     const liveStock = live?.stock_verified === true ? numeric(live.stock_total) : null;
     const originalStock = numeric(row["Original Stock"]);
     if (liveStock !== null) stock = liveStock;
-    if (stressTest !== "baseline" && lostSupplier) {
-      if (liveStock !== null && offers.length) {
-        stock = offers.filter((offer) => sourceKey(offer.supplier || offer.distributor) !== lostSupplier)
-          .reduce((total, offer) => total + Math.max(0, Number(offer.stock || 0)), 0);
-      } else if (stressTest === "primary-outage" && primarySupplier && originalStock !== null) {
+    // Capacity must use the same horizon and outage assumptions as the offers.
+    if (offers.length) stock = sourceOffers.reduce((total, offer) => total + Math.max(0, Number(offer.stock || 0)), 0);
+    if (!offers.length && stressTest !== "baseline" && lostSupplier) {
+      if (stressTest === "primary-outage" && primarySupplier && originalStock !== null) {
         const primaryOffer = offers.find((offer) => sourceKey(offer.supplier || offer.distributor) === primarySupplier);
         if (primaryOffer) stock = Math.max(0, originalStock - Number(primaryOffer.stock));
       }
@@ -526,7 +527,7 @@ function SupplyRiskInner() {
             setLiveEvidenceByKey((current) => {
               const next = { ...current };
               for (const item of result.parts || []) {
-                const requestedPart = batch.find((part) => mpnKey(part.mpn) === mpnKey(item.mpn));
+                const requestedPart = batch.find((part) => part.key === partKey(item.mpn, item.manufacturer));
                 const key = requestedPart?.key || partKey(item.mpn, item.manufacturer);
                 next[key] = { ...next[key], ...item };
               }
@@ -536,7 +537,7 @@ function SupplyRiskInner() {
               verifiedCount += Number(result.refreshed_count || 0);
               for (const item of result.parts || []) {
                 if (item.needs_alternates === true) {
-                  const part = batch.find((candidate) => mpnKey(candidate.mpn) === mpnKey(item.mpn));
+                  const part = batch.find((candidate) => candidate.key === partKey(item.mpn, item.manufacturer));
                   if (part) {
                     mitigationParts.push(part);
                     exactResults.set(part.key, item);
@@ -563,16 +564,19 @@ function SupplyRiskInner() {
         && relevantMpns.has(mpnKey(record.part_a))).map(record => record.id).filter(Boolean);
       if (liveEnabled && approvedIds.length) {
         const approvedStarted = performance.now();
-        try {
-          const result = await fetchApprovedBuyingEvidence(session.access_token, selectedAnalysisId, [...new Set(approvedIds)].slice(0, 15), "supply-risk");
-          currentApprovedEvidence = result.evidence;
-          setRefreshedEdr({ analysisId: selectedAnalysisId, evidence: result.evidence });
-          if (new Set(approvedIds).size > 15) refreshFailure ||= "Only the first 15 approved decisions were refreshed; remaining decisions need another review.";
-        } catch {
-          refreshFailure ||= "Approved alternate stock could not be refreshed.";
-        } finally {
-          timings.stage2_mitigation_ms += performance.now() - approvedStarted;
+        const ids = [...new Set(approvedIds)];
+        const evidence: RefreshedEdrEvidence = {};
+        for (let index = 0; index < ids.length; index += 15) {
+          try {
+            const result = await fetchApprovedBuyingEvidence(session.access_token, selectedAnalysisId, ids.slice(index, index + 15), "supply-risk");
+            Object.assign(evidence, result.evidence);
+          } catch {
+            refreshFailure ||= "Some approved alternate stock could not be refreshed.";
+          }
         }
+        currentApprovedEvidence = evidence;
+        setRefreshedEdr({ analysisId: selectedAnalysisId, evidence });
+        timings.stage2_mitigation_ms += performance.now() - approvedStarted;
       }
       const horizon = leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16;
       const discovery = rankSupplyDiscovery(mitigationParts.map(part => {
@@ -593,7 +597,8 @@ function SupplyRiskInner() {
           currentApprovedEvidence).some(option => option.stock >= required && option.leadWeeks !== null
             && option.leadWeeks <= horizon && !stockEvidenceIsStale(option.retrievedAt));
         return { key: part.key, stock: numeric(exact.stock_total), quantityPerBuild: part.quantityPerBuild,
-          required, lifecycleRisk, needsDiscovery: !covered, hasSufficientApprovedAlternate: approved };
+          required, lifecycleRisk, needsDiscovery: !covered, hasSufficientApprovedAlternate: approved,
+          discoveryAttemptedAt: String(exact.discovery_attempted_at || "") };
       }));
       const byKey = new Map(mitigationParts.map(part => [part.key, part]));
       const discoveryParts = discovery.flatMap(line => byKey.get(line.key) || []);
@@ -629,8 +634,9 @@ function SupplyRiskInner() {
     const mitigation = part.mitigations.find((item) => item.id === optionId);
     if (!mitigation) return part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle) ? 0 : part.baseStock;
     if (mitigation.kind === "approved-alternate" || mitigation.kind === "live-alternate") {
-      return !part.stockVerified || part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle)
-        ? mitigation.stock : (part.baseStock ?? 0) + mitigation.stock;
+      // An alternate is a replacement. Combining it with original stock would
+      // assume a mixed BOM without an explicit split plan.
+      return mitigation.stock;
     }
     if (mitigation.kind === "manual-stock") return (part.stockVerified ? part.baseStock ?? 0 : 0) + mitigation.stock;
     // The scenario stock can already aggregate sources. Use the larger verified
@@ -647,7 +653,7 @@ function SupplyRiskInner() {
       && !selected.manual
       && ["distributor", "live-alternate", "approved-alternate"].includes(selected.kind)
       && !stockEvidenceIsStale(selected.retrievedAt));
-    const stockVerified = part.stockVerified || selectedOptionVerified;
+    const stockVerified = selected ? selectedOptionVerified : part.stockVerified;
     const lifecycleRisk = part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle);
     const shortfall = available !== null && available < required;
     return {
@@ -839,23 +845,19 @@ function SupplyRiskInner() {
     for (const part of evaluatedParts) {
       const currentStock = effectiveStock(part, next[part.key]);
       const currentCapacity = currentStock === null ? 0 : Math.floor(currentStock / part.quantityPerBuild);
-      if (currentCapacity >= buildQty && !part.lifecycleRisk && !part.unverified) continue;
+      const selected = part.mitigations.find(option => option.id === next[part.key]);
+      const qualifiedReplacement = selected?.kind === "live-alternate" || selected?.kind === "approved-alternate";
+      if (currentCapacity >= buildQty && (!part.lifecycleRisk || qualifiedReplacement)
+        && (!part.unverified || Boolean(selected && !selected.manual))) continue;
 
-      const bestOption = part.mitigations
+      const options = part.mitigations
         .filter(option => !option.manual && !stockEvidenceIsStale(option.retrievedAt)
           && (!part.lifecycleRisk || option.kind === "live-alternate" || option.kind === "approved-alternate"))
-        .map((option) => ({ option, stock: effectiveStock(part, option.id) }))
-        .filter((candidate) => candidate.stock !== null
-          && (candidate.stock > (currentStock ?? 0) || (part.lifecycleRisk && candidate.stock > 0)))
-        .sort((a, b) => {
-          const aCapacity = Math.min(buildQty, Math.floor((a.stock || 0) / part.quantityPerBuild));
-          const bCapacity = Math.min(buildQty, Math.floor((b.stock || 0) / part.quantityPerBuild));
-          if (aCapacity !== bCapacity) return bCapacity - aCapacity;
-          const leadA = a.option.leadWeeks ?? Number.POSITIVE_INFINITY;
-          const leadB = b.option.leadWeeks ?? Number.POSITIVE_INFINITY;
-          if (leadA !== leadB) return leadA - leadB;
-          return (a.option.unitPrice ?? Infinity) - (b.option.unitPrice ?? Infinity);
-        })[0];
+        .map(option => ({ option, stock: effectiveStock(part, option.id) ?? 0,
+          leadWeeks: option.leadWeeks, unitPrice: option.unitPrice }));
+      const comparisonStock = part.unverified && !selected ? 0 : currentStock;
+      const bestOption = bestBlockerMitigation(options, part.quantityPerBuild, buildQty, comparisonStock,
+        part.lifecycleRisk && !qualifiedReplacement);
       if (bestOption) next[part.key] = bestOption.option.id;
     }
 
@@ -1252,7 +1254,7 @@ function SupplyRiskInner() {
                   </div> : null}
                   <p className="cv-cost-drawer-note">Saved aggregate stock: {drawerPart.baseStock === null ? "Not recorded" : drawerPart.baseStock.toLocaleString()} · source count: {drawerPart.sourceCount === null ? "Not recorded" : drawerPart.sourceCount}</p>
                 </section>
-                <section className="cv-cost-drawer-section"><div className="cv-cost-drawer-section-heading"><div><h3>Eligible mitigations</h3><p>Choose one option to add it to the what-if calculation. Exact-MPN source stock avoids double-counting saved aggregate inventory; a qualified alternate or entered inventory is modeled as an additional supply pool.</p></div></div>
+                <section className="cv-cost-drawer-section"><div className="cv-cost-drawer-section-heading"><div><h3>Eligible mitigations</h3><p>Choose one option for the what-if calculation. Alternate stock replaces the original part's stock; entered inventory is modeled as an additional planning pool.</p></div></div>
                   {drawerPart.mitigations.length ? <div className="cv-cost-table-wrap"><table className="cv-cost-table cv-supply-option-table"><thead><tr><th>Option</th><th>Available</th><th>Lead time</th><th>Price</th><th>Evidence</th><th></th></tr></thead><tbody>{drawerPart.mitigations.map((option) => {
                     const selected = selectedMitigations[drawerPart.key] === option.id;
                     const evidenceLabel = option.manual ? "User-entered; verify source" : option.kind === "live-alternate" ? `Live drop-in verified · ${option.rohsStatus || "RoHS evidence"}` : option.kind === "approved-alternate" ? "Approved EDR snapshot" : "Current authorized exact-MPN stock";
