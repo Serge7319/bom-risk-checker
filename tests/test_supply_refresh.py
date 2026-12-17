@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from apps.api.supply_refresh import classify_supply_blocker, fresh_snapshot, hydrate_candidates, simulation_fit_evidence
+from apps.api.supply_refresh import classify_supply_blocker, fresh_snapshot, hydrate_candidates, simulation_fit_evidence, passive_simulation_match
 from integrations import supplier_aggregator, supplier_request_manager
 import threading
 
@@ -131,16 +131,47 @@ def test_unverified_catalog_identity_is_not_accepted_on_mismatch():
     assert diagnostics[0]["reason"].startswith("identity_unverified")
 
 
-def test_targeted_discovery_runs_only_one_provider(monkeypatch):
+def test_targeted_discovery_falls_back_when_digikey_is_throttled(monkeypatch):
     calls = []
     monkeypatch.setattr(supplier_aggregator, "_provider_configured", lambda name: True)
-    monkeypatch.setattr(supplier_aggregator, "search_digikey_substitutions", lambda mpn: calls.append("substitutes") or [])
+    def throttled(mpn):
+        calls.append("substitutes")
+        raise RuntimeError("HTTP 429 rate limited")
+    monkeypatch.setattr(supplier_aggregator, "search_digikey_substitutions", throttled)
     monkeypatch.setattr(supplier_aggregator, "search_digikey_catalog_candidates", lambda *a, **kw: calls.append("catalog") or [])
-    monkeypatch.setattr(supplier_aggregator, "search_mouser_catalog_candidates", lambda *a, **kw: calls.append("mouser") or [])
+    monkeypatch.setattr(supplier_aggregator, "search_mouser_catalog_candidates", lambda query, **kw: calls.append(("mouser", query)) or [
+        {"source": "Mouser", "manufacturer_part_number": "ALT", "manufacturer": "Other Maker",
+         "stock_total": 1000, "description": "Ceramic capacitor"}])
     monkeypatch.setattr(supplier_aggregator, "search_newark_catalog_candidates", lambda *a, **kw: calls.append("newark") or [])
-    result = supplier_aggregator.discover_alternative_candidates("ABC", include_family_search=False, targeted_only=True)
-    assert calls == ["substitutes"]
+    result = supplier_aggregator.discover_alternative_candidates("ABC", include_family_search=False,
+        targeted_only=True, manufacturer="Original Maker",
+        original_data={"description": "Multilayer Ceramic Capacitor 0.1uF 50V X7R 0603"})
+    assert calls[0] == "substitutes" and "newark" in calls and "catalog" not in calls
+    assert any(isinstance(call, tuple) and "0.1uF 50V X7R 0603" in call[1] for call in calls)
+    assert any(row.get("manufacturer") == "Other Maker" for row in result["candidates"])
     assert result["has_incomplete_evidence"]
+
+
+def test_passive_catalog_fit_is_provisional_and_requires_all_values():
+    original = {"description": "Multilayer Ceramic Capacitor 0.1uF 50V X7R 0603"}
+    candidate = {"description": "Ceramic capacitor 100nF 50V X7R 0603", "package": "0603 (1608 Metric)"}
+    assert passive_simulation_match(original, [candidate])
+    assert not passive_simulation_match(original, [{**candidate, "description": "Ceramic capacitor 100nF 16V X7R 0603"}])
+    assert not passive_simulation_match(original, [{**candidate, "package": "0805"}])
+    assert not passive_simulation_match(original, [{"description": "Ceramic capacitor 100nF 50V 0603"}])
+    assert not passive_simulation_match(original, [candidate, {**candidate, "description": "Ceramic capacitor 100nF 16V X7R 0603"}])
+    hydrated, _ = hydrate_candidates([{"mpn": "ALT", "manufacturer": "Maker"}],
+        lambda *a, **kw: {"all_supplier_results": [{**candidate, "source": "DigiKey",
+            "provider_status": "ok", "manufacturer_part_number": "ALT", "manufacturer": "Maker",
+            "stock_total": 500}]}, 100, original_mpn="ORIG", original_data=original)
+    assert hydrated[0]["simulation_fit_verified"]
+    assert hydrated[0]["simulation_fit_basis"] == "category_package_value_match"
+    assert not hydrated[0].get("drop_in_verified")
+    insufficient, _ = hydrate_candidates([{"mpn": "ALT", "manufacturer": "Maker"}],
+        lambda *a, **kw: {"all_supplier_results": [{**candidate, "source": "DigiKey",
+            "provider_status": "ok", "manufacturer_part_number": "ALT", "manufacturer": "Maker",
+            "stock_total": 20}]}, 100, original_mpn="ORIG", original_data=original)
+    assert not insufficient[0]["simulation_fit_verified"]
 
 
 def test_supplier_budget_bounds_worker_wait_and_http_timeout(monkeypatch):
