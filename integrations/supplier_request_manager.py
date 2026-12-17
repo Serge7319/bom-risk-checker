@@ -14,7 +14,7 @@ import math
 import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -86,14 +86,16 @@ def retry_after_seconds(headers, default: float = 2.0) -> float:
 
 def provider_interval(provider: str) -> float:
     name = "".join(c for c in provider.upper() if c.isalnum())
-    raw = os.getenv(f"CADIVOR_{name}_REQUESTS_PER_SECOND", "2")
+    raw = os.getenv(f"CADIVOR_{name}_REQUESTS_PER_SECOND", "1" if name == "DIGIKEY" else "2")
     try:
         rate = float(raw)
         if not 0 < rate <= 100:
             raise ValueError()
     except ValueError:
         raise ValueError(f"Invalid rate configuration for {name}") from None
-    return 1.0 / rate
+    # Even an older, higher deployment setting must not burst past the
+    # conservative DigiKey ceiling. Lower configured limits still apply.
+    return 1.0 / min(rate, 1.0) if name == "DIGIKEY" else 1.0 / rate
 
 
 class LocalState:
@@ -102,6 +104,7 @@ class LocalState:
         self.values = {}
         self.next_at = {}
         self.locks = {}
+        self.failures = {}
 
     def get(self, key):
         with self.guard:
@@ -153,6 +156,12 @@ class LocalState:
         with self.guard:
             self.next_at[provider] = max(self.next_at.get(provider, 0), time.monotonic() + seconds)
 
+    def failure_count(self, provider, failed):
+        with self.guard:
+            count = self.failures.get(provider, 0) + 1 if failed else 0
+            self.failures[provider] = count
+            return count
+
 
 class PostgresState:
     def __init__(self, dsn):
@@ -174,6 +183,7 @@ class PostgresState:
                 conn.execute("DELETE FROM cadivor_supplier_cache WHERE expires_at < clock_timestamp()")
                 conn.execute("""CREATE TABLE IF NOT EXISTS cadivor_supplier_pacing (
                     provider text PRIMARY KEY, next_at timestamptz NOT NULL)""")
+                conn.execute("ALTER TABLE cadivor_supplier_pacing ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0")
             _SCHEMA_READY.add(self.dsn)
 
     def get(self, key):
@@ -210,7 +220,7 @@ class PostgresState:
 
     def reserve(self, provider, interval):
         with self.connect() as conn:
-            row = conn.execute("""INSERT INTO cadivor_supplier_pacing VALUES (%s, clock_timestamp() + %s * interval '1 second')
+            row = conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at) VALUES (%s, clock_timestamp() + %s * interval '1 second')
                 ON CONFLICT (provider) DO UPDATE SET next_at=EXCLUDED.next_at
                 WHERE cadivor_supplier_pacing.next_at <= clock_timestamp() RETURNING next_at""", (provider, interval)).fetchone()
             if row:
@@ -220,8 +230,18 @@ class PostgresState:
 
     def defer(self, provider, seconds):
         with self.connect() as conn:
-            conn.execute("""INSERT INTO cadivor_supplier_pacing VALUES (%s, clock_timestamp() + %s * interval '1 second')
+            conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at) VALUES (%s, clock_timestamp() + %s * interval '1 second')
                 ON CONFLICT (provider) DO UPDATE SET next_at=greatest(cadivor_supplier_pacing.next_at, EXCLUDED.next_at)""", (provider, seconds))
+
+    def failure_count(self, provider, failed):
+        with self.connect() as conn:
+            if not failed:
+                conn.execute("UPDATE cadivor_supplier_pacing SET failures=0 WHERE provider=%s AND failures<>0", (provider,))
+                return 0
+            row = conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at, failures)
+                VALUES (%s, clock_timestamp(), 1) ON CONFLICT (provider) DO UPDATE
+                SET failures=least(cadivor_supplier_pacing.failures + 1, 16) RETURNING failures""", (provider,)).fetchone()
+            return int(row[0])
 
 
 _LOCAL = LocalState()
@@ -269,6 +289,16 @@ def cached_supplier_lookup(provider, mpn, manufacturer, operation, valid):
 def supplier_http_request(provider, request, *args, **kwargs):
     """Pace each actual HTTP request, including catalog pagination and token calls."""
     state = shared_state()
+    remaining = supplier_seconds_remaining()
+    # A shared advisory lock also limits in-flight DigiKey HTTP requests across
+    # replicas. Exact and discovery calls use this same provider lock and clock.
+    slot = (state.flight(_key("supplier-http-slot", "digikey"), min(65, remaining) if remaining is not None else 65)
+            if provider.casefold() == "digikey" else nullcontext())
+    with slot:
+        return _paced_supplier_http_request(state, provider, request, *args, **kwargs)
+
+
+def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
     interval = provider_interval(provider)
     deadline = time.monotonic() + 65
     while True:
@@ -284,10 +314,26 @@ def supplier_http_request(provider, request, *args, **kwargs):
         timeout = kwargs.get("timeout")
         if isinstance(timeout, (int, float)) or timeout is None:
             kwargs["timeout"] = min(timeout, remaining) if timeout else remaining
-    response = request(*args, **kwargs)
+    try:
+        response = request(*args, **kwargs)
+    except (TimeoutError, OSError):
+        failures = state.failure_count(provider.casefold(), True)
+        state.defer(provider.casefold(), min(60, 2 ** min(failures, 6)))
+        raise
+    except Exception as exc:
+        # requests timeouts do not always inherit the built-in TimeoutError.
+        if type(exc).__name__ in {"Timeout", "ReadTimeout", "ConnectTimeout"}:
+            failures = state.failure_count(provider.casefold(), True)
+            state.defer(provider.casefold(), min(60, 2 ** min(failures, 6)))
+        raise
     headers = getattr(response, "headers", None) or {}
-    if getattr(response, "status_code", None) in (429, 503):
-        state.defer(provider.casefold(), retry_after_seconds(headers))
+    status = getattr(response, "status_code", None)
+    if status in (429, 500, 502, 503, 504):
+        failures = state.failure_count(provider.casefold(), True)
+        delay = retry_after_seconds(headers, default=min(60, 2 ** min(failures, 6)))
+        state.defer(provider.casefold(), delay)
+    elif isinstance(status, int) and 200 <= status < 300:
+        state.failure_count(provider.casefold(), False)
     # DigiKey publishes separate minute and daily quota windows in seconds.
     # Stop issuing calls when a successful response consumes the last slot.
     if provider.casefold() == "digikey" and isinstance(headers, Mapping):
