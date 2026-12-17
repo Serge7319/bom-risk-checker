@@ -56,6 +56,9 @@ class DigiKeySubstitutionTests(unittest.TestCase):
                         "SubstituteType": "Direct",
                         "QuantityAvailable": 122352,
                         "UnitPrice": 0.15,
+                        "ProductStatus": {"Name": "Active"},
+                        "ManufacturerLeadWeeks": 6,
+                        "RohsStatus": "RoHS compliant",
                         "ProductUrl": "https://www.digikey.com/example",
                     }]
                 })
@@ -69,6 +72,10 @@ class DigiKeySubstitutionTests(unittest.TestCase):
         self.assertEqual(results[0]["manufacturer_part_number"], "C0603C104K5RAC3121")
         self.assertEqual(results[0]["substitute_type"], "Direct")
         self.assertEqual(results[0]["evidence_type"], "Distributor-listed substitute")
+        self.assertEqual(results[0]["lifecycle_status"], "Active")
+        self.assertEqual(results[0]["lead_time_weeks"], 6)
+        self.assertEqual(results[0]["compliance_evidence"]["rohs"]["reported_value"], "RoHS compliant")
+        self.assertEqual(results[0]["compliance_evidence"]["rohs"]["mpn"], "C0603C104K5RAC3121")
         self.assertTrue(any(variant_dk in url for url in substitution_urls))
         self.assertFalse(any("C0603C104K5RAC3121" in url for url in substitution_urls))
         primary_calls = [url for url in substitution_urls if primary_dk in url]
