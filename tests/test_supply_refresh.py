@@ -17,6 +17,7 @@ def test_readiness_uses_current_distinct_authorized_stock_and_horizon():
     assert classify_supply_blocker(offers, "Active", False, 100, 16)["needs_alternates"] is False
     result = classify_supply_blocker(offers, "Active", False, 100, 8)
     assert result["reasons"] == ["lead_time_outside_horizon_or_unknown"]
+    assert result["needs_alternates"] is False
     assert result["verified_stock"] == 100 and result["within_horizon_stock"] == 60
     assert classify_supply_blocker(offers, "Obsolete", False, 100, 0)["reasons"] == ["lifecycle_risk"]
     assert classify_supply_blocker(offers, "Active", True, 101, 0)["reasons"] == [
