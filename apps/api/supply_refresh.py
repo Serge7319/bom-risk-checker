@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import re
 from typing import Any, Callable
 
 from apps.api.supply_diagnostics import supplier_stock_diagnostics, supplier_family
@@ -16,8 +17,49 @@ SUPPLIER_BUDGET_SECONDS = 5
 SNAPSHOT_MAX_AGE_SECONDS = 900
 
 
+def classify_supply_blocker(offers: list[dict], lifecycle: Any, conflict: bool,
+                            required: int, horizon: float) -> dict:
+    """Classify using identity-validated, authorized exact-MPN offers only."""
+    stocks: dict[str, int] = {}
+    usable: dict[str, int] = {}
+    for offer in offers:
+        if not offer.get("stock_verified") or not offer.get("is_current"):
+            continue
+        source = supplier_family(offer.get("supplier"))
+        try:
+            stock = float(offer["stock"])
+            if not source or not math.isfinite(stock) or stock < 0:
+                continue
+            stock = int(stock)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        stocks[source] = max(stocks.get(source, 0), stock)
+        try:
+            lead = float(offer["lead_time_weeks"])
+            lead_ok = math.isfinite(lead) and 0 <= lead <= horizon
+        except (KeyError, TypeError, ValueError, OverflowError):
+            lead_ok = False
+        # Immediate means verified on-hand stock. Longer horizons require
+        # a reported lead time within the selected planning window.
+        if horizon == 0 or lead_ok:
+            usable[source] = max(usable.get(source, 0), stock)
+    reasons = []
+    if not stocks:
+        reasons.append("stock_unverified")
+    elif sum(stocks.values()) < required:
+        reasons.append("stock_shortfall")
+    elif sum(usable.values()) < required:
+        reasons.append("lead_time_outside_horizon_or_unknown")
+    if conflict:
+        reasons.append("lifecycle_conflict")
+    elif re.search(r"obsolete|eol|nrnd|not recommended", str(lifecycle or ""), re.I):
+        reasons.append("lifecycle_risk")
+    return {"needs_alternates": bool(reasons), "reasons": reasons,
+            "verified_stock": sum(stocks.values()) if stocks else None,
+            "within_horizon_stock": sum(usable.values()) if stocks else None}
+
+
 def snapshot_key(mpn: str, manufacturer: str) -> str:
-    import re
     identity = re.sub(r"[^a-z0-9]", "", normalize_part_number(mpn).casefold())
     return f"{identity}::{manufacturer.strip().casefold()}"
 
@@ -37,7 +79,39 @@ def public_evidence(item: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in item.items() if key != "_discovery_context"}
 
 
-def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, required: int) -> tuple[list[dict], list[dict]]:
+def simulation_fit_evidence(candidate: dict, matched: list[dict], original_mpn: str) -> bool:
+    """Package/category evidence for a provisional what-if, never EDR approval."""
+    from src.component_family_profiles import infer_family_id
+    from src.datasheet_comparison import _source_text_is_authoritative
+
+    family = str(candidate.get("comparison_family") or "")
+    if not original_mpn or not family or family == "General electronic component":
+        return False
+    if not any(infer_family_id(row) == family for row in matched):
+        return False
+    rows = candidate.get("comparison_rows") or []
+    if not isinstance(rows, list):
+        return False
+    package_match = False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if (normalize_part_number(str(row.get("Part A MPN") or "")) != normalize_part_number(original_mpn)
+            or normalize_part_number(str(row.get("Part B MPN") or "")) != normalize_part_number(str(candidate.get("mpn") or ""))):
+            return False
+        key = str(row.get("Key") or "").casefold()
+        status = str(row.get("Status") or "").casefold()
+        if key not in {"lifecycle_status", "rohs_status", "reach_status"} and status in {"different", "conflicting"}:
+            return False
+        if (key in {"package", "footprint"} and status == "match"
+            and _source_text_is_authoritative(row.get("OriginalSource"))
+            and _source_text_is_authoritative(row.get("CandidateSource"))):
+            package_match = True
+    return package_match
+
+
+def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, required: int,
+                       original_mpn: str = "") -> tuple[list[dict], list[dict]]:
     """Refresh up to two candidate identities; stock alone never establishes fit."""
     def score(candidate):
         try:
@@ -46,8 +120,14 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
         except (TypeError, ValueError, OverflowError):
             return 0
 
+    def sufficient_stock(candidate):
+        try:
+            return float(candidate.get("stock") or 0) >= max(1, required)
+        except (TypeError, ValueError, OverflowError):
+            return False
+
     ranked = sorted((dict(c) for c in candidates if isinstance(c, dict)),
-                    key=lambda c: (not bool(c.get("drop_in_verified")),
+                    key=lambda c: (not sufficient_stock(c), not bool(c.get("drop_in_verified")),
                                    not bool(c.get("source_identity_verified")),
                                    -score(c)))
     diagnostics: list[dict] = []
@@ -66,11 +146,11 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
         checked += 1
         try:
             with supplier_time_budget(SUPPLIER_BUDGET_SECONDS):
-                exact = lookup({"mpn": mpn, "manufacturer": maker}, force_refresh=True, supplier_retry_limit=0)
+                exact = lookup({"mpn": mpn, "manufacturer": maker}, force_refresh=False, supplier_retry_limit=0)
             rows = exact.get("all_supplier_results") or []
             diag = supplier_stock_diagnostics(mpn, maker, rows, str(exact.get("retrieved_at") or ""))
             stocks = {}
-            identity_verified = False
+            matched = []
             for offer in rows:
                 if not isinstance(offer, dict):
                     continue
@@ -79,28 +159,69 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
                     or normalize_part_number(str(offer.get("manufacturer_part_number") or offer.get("mpn") or "")) != normalize_part_number(mpn)
                     or not manufacturers_match(maker, str(offer.get("manufacturer") or ""), mpn=mpn)):
                     continue
-                identity_verified = True
+                matched.append(offer)
                 try:
                     stock = int(float(offer["stock_total"]))
                     if stock >= 0:
                         stocks[supplier] = max(stocks.get(supplier, 0), stock)
                 except (KeyError, TypeError, ValueError, OverflowError):
                     continue
+            # Aggregate only the same identity-validated authorized listings.
+            # An unrelated listing must never supply lifecycle or compliance.
+            from integrations.supplier_aggregator import _aggregate_compliance_evidence, _resolve_lifecycle
+            compliance = _aggregate_compliance_evidence(matched)
+            lifecycle, _, lifecycle_conflict = _resolve_lifecycle(matched)
+            rohs = compliance.get("rohs") or {}
+            leads = []
+            priced = []
+            stock_dates = []
+            missing_stock_lead = False
+            for offer in matched:
+                try:
+                    has_stock = float(offer.get("stock_total") or 0) > 0
+                except (TypeError, ValueError, OverflowError):
+                    has_stock = False
+                if has_stock and offer.get("retrieved_at"):
+                    stock_dates.append(str(offer["retrieved_at"]))
+                try:
+                    lead = float(offer["lead_time_weeks"])
+                    if has_stock and math.isfinite(lead) and lead >= 0:
+                        leads.append(lead)
+                    elif has_stock:
+                        missing_stock_lead = True
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    missing_stock_lead |= has_stock
+                try:
+                    price = float(offer["unit_price"])
+                    if math.isfinite(price) and price > 0:
+                        priced.append((price, offer))
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    pass
+            currencies = {str(offer.get("unit_price_currency") or offer.get("currency") or "").upper() for _, offer in priced}
+            best_price, price_offer = min(priced, key=lambda item: item[0]) if priced and len(currencies) == 1 and "" not in currencies else (None, {})
+            identity_verified = bool(matched)
+            simulation_fit = simulation_fit_evidence(candidate, matched, original_mpn)
             candidate.update({"source_identity_verified": identity_verified,
+                              "simulation_fit_verified": simulation_fit,
                               "stock": sum(stocks.values()) if stocks else None,
                               "stock_verified": bool(stocks),
                               "supplier_diagnostics": diag,
-                              "retrieved_at": exact.get("retrieved_at") or "",
-                              "lead_time_weeks": exact.get("lead_time_weeks"),
-                              "unit_price": exact.get("unit_price"),
-                              "currency": exact.get("unit_price_currency") or exact.get("currency") or "USD",
-                              "lifecycle_status": exact.get("lifecycle_status") or "Unknown",
-                              "lifecycle_conflict": bool(exact.get("lifecycle_conflict"))})
+                              "retrieved_at": min(stock_dates) if stock_dates else exact.get("retrieved_at") or "",
+                              "lead_time_weeks": max(leads) if leads and not missing_stock_lead else None,
+                              "unit_price": best_price,
+                              "currency": price_offer.get("unit_price_currency") or price_offer.get("currency") or "USD",
+                              "lifecycle_status": lifecycle,
+                              "lifecycle_conflict": lifecycle_conflict,
+                              "compliance_evidence": compliance,
+                              "rohs_status": rohs.get("reported_value") or "",
+                              "rohs_evidence_class": rohs.get("evidence_class") or ""})
             reason = ("identity_unverified" if not identity_verified else
                       "stock_verified" if stocks and sum(stocks.values()) >= required else
                       "insufficient_stock" if stocks else "stock_unverified")
-            if not candidate.get("drop_in_verified"):
+            if not candidate.get("drop_in_verified") and not simulation_fit:
                 reason += "; qualification_required"
+            elif simulation_fit and not candidate.get("drop_in_verified"):
+                reason += "; provisional_fit_review_required"
         except Exception as exc:  # preserve other candidates and their evidence
             candidate["stock_verified"] = False
             candidate["stock"] = None

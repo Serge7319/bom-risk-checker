@@ -72,11 +72,23 @@ def test_both_stages_lookup_once(refresh):
 
 def test_no_discovery_when_stock_covers_target(refresh):
     run, _, lookup, analysis = refresh
-    lookup.return_value["stock_total"] = 100
+    lookup.return_value["all_supplier_results"] = [{
+        "source": "DigiKey", "provider_status": "ok", "manufacturer_part_number": "ABC",
+        "manufacturer": "Maker", "stock_total": 100, "lead_time_weeks": 4,
+    }]
     run("exact")
     status, result = run("mitigations")
     assert status == 200 and not result["parts"][0]["needs_alternates"]
     assert lookup.call_count == 1 and not analysis.called
+
+
+def test_aggregate_only_stock_does_not_skip_discovery(refresh):
+    run, _, lookup, analysis = refresh
+    lookup.return_value["stock_total"] = 100
+    _, exact = run("exact")
+    assert exact["parts"][0]["readiness"]["reasons"] == ["stock_unverified"]
+    run("mitigations")
+    assert analysis.called
 
 
 def test_exact_refresh_preserves_discovery_history_and_original_evidence_time(refresh):

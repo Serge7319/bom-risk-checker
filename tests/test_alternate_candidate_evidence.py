@@ -18,7 +18,7 @@ class AlternateCandidateEvidenceTests(unittest.TestCase):
                     "pin_count": 3,
                     "architecture": "Adjustable linear regulator",
                     "Lifecycle": "Active",
-                    "Source URL": "https://supplier.example/LM317BS-TR",
+                    "Source URL": "https://www.digikey.com/en/products/detail/LM317BS-TR",
                     "Datasheet URL": "https://vendor.example/lm317.pdf",
                     "Retrieved At": "2026-10-21T12:00:00Z",
                     "_discovery_row": {"secret": "discard me"},
@@ -36,7 +36,7 @@ class AlternateCandidateEvidenceTests(unittest.TestCase):
         self.assertEqual(candidate["relationship"], "Supplier-listed similar")
         self.assertEqual(candidate["package"], "SOT-223")
         self.assertEqual(candidate["pin_count"], 3)
-        self.assertEqual(candidate["product_url"], "https://supplier.example/LM317BS-TR")
+        self.assertEqual(candidate["product_url"], "https://www.digikey.com/en/products/detail/LM317BS-TR")
         self.assertEqual(candidate["datasheet_url"], "https://vendor.example/lm317.pdf")
         self.assertNotIn("_discovery_row", candidate)
         self.assertEqual(rows[1]["product_url"], "")

@@ -3690,7 +3690,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
     if stage not in {"exact", "mitigations", "both"}:
         return _json({"detail": "Unknown supplier refresh stage."}, 400)
     from apps.api.supply_refresh import (
-        DISCOVERY_LIMIT, SUPPLIER_BUDGET_SECONDS, fresh_snapshot, hydrate_candidates,
+        DISCOVERY_LIMIT, SUPPLIER_BUDGET_SECONDS, classify_supply_blocker, fresh_snapshot, hydrate_candidates,
         public_evidence, snapshot_key,
     )
     analysis_id = str(body.get("analysis_id") or "").strip()
@@ -3791,7 +3791,9 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             snapshot_at = saved["exact_snapshot_at"]
         else:
             started = time.perf_counter()
-            exact = _part_data_for_row(lookup_row, force_refresh=True, supplier_retry_limit=2)
+            # Provider-level single-flight caching also applies to normal
+            # lookups. Avoid retry storms during a whole-BOM refresh.
+            exact = _part_data_for_row(lookup_row, force_refresh=False, supplier_retry_limit=1)
             exact_ms = round((time.perf_counter() - started) * 1000)
             snapshot_at = datetime.now(timezone.utc).isoformat()
         try:
@@ -3803,31 +3805,6 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             exact_stock = None
         if exact_stock is not None and not math.isfinite(exact_stock):
             exact_stock = None
-        lifecycle_value = str(exact.get("lifecycle_status") or "Unknown")
-        lifecycle_risk = bool(re.search(r"obsolete|eol|nrnd|not recommended", lifecycle_value, re.I))
-        lead_time = exact.get("lead_time_weeks")
-        try:
-            lead_time = float(lead_time) if lead_time not in (None, "") else None
-        except (TypeError, ValueError, OverflowError):
-            lead_time = None
-        if lead_time is not None and not math.isfinite(lead_time):
-            lead_time = None
-        needs_alternates = (
-            exact_stock is None
-            or exact_stock < float(row.get("required_units") or 0)
-            or lifecycle_risk
-            or bool(exact.get("lifecycle_conflict"))
-            or (lead_time is not None and lead_time > float(row.get("lead_time_horizon_weeks") or 0))
-        )
-        discovery_started = time.perf_counter()
-        analysis = _part_analysis(
-            lookup_row,
-            part_data=exact,
-            search_alternatives=needs_alternates and stage != "exact",
-            force_refresh=needs_alternates and stage != "exact",
-            reuse_original_data=True,
-            discovery_budget_seconds=SUPPLIER_BUDGET_SECONDS,
-        ) if needs_alternates and stage != "exact" else {}
         # Overall supplier health is intentionally stricter than an individual
         # stock observation: a Newark timeout must not erase a verified exact
         # listing from DigiKey or Mouser. Validate each offer independently.
@@ -3905,6 +3882,16 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                 "evidence_class": "live-authorized-supplier",
             })
 
+        readiness = classify_supply_blocker(
+            offers, exact.get("lifecycle_status"), bool(exact.get("lifecycle_conflict")),
+            int(row.get("required_units") or 0), float(row.get("lead_time_horizon_weeks") or 0),
+        )
+        needs_alternates = readiness["needs_alternates"]
+        discovery_started = time.perf_counter()
+        analysis = _part_analysis(
+            lookup_row, part_data=exact, search_alternatives=True, force_refresh=True,
+            reuse_original_data=True, discovery_budget_seconds=SUPPLIER_BUDGET_SECONDS,
+        ) if needs_alternates and stage != "exact" else {}
         raw_alternates = analysis.get("Alternate Candidates") or analysis.get("alternate_candidates") or []
         alternates: list[dict[str, Any]] = []
         if isinstance(raw_alternates, list):
@@ -3927,6 +3914,8 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     "source": str(candidate.get("source") or candidate.get("supplier") or candidate.get("Evidence Source") or candidate.get("Supplier") or ""),
                     "source_identity_verified": bool(candidate.get("source_identity_verified")),
                     "drop_in_verified": bool(candidate.get("drop_in_verified")),
+                    "comparison_family": candidate.get("comparison_family") or "",
+                    "comparison_rows": candidate.get("comparison_rows") or [],
                     "recommendation_score": candidate.get("recommendation_score") or 0,
                     "lifecycle_status": str(candidate.get("lifecycle_status") or candidate.get("lifecycle") or candidate.get("Lifecycle") or "Unknown"),
                     "lifecycle_conflict": bool(candidate.get("lifecycle_conflict")),
@@ -3944,7 +3933,9 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     "retrieved_at": str(candidate.get("retrieved_at") or exact.get("retrieved_at") or datetime.now(timezone.utc).isoformat()),
                 })
         if analysis:
-            alternates, candidate_diagnostics = hydrate_candidates(alternates, _part_data_for_row, int(row.get("required_units") or 0))
+            alternates, candidate_diagnostics = hydrate_candidates(
+                alternates, _part_data_for_row, int(row.get("required_units") or 0), original_mpn=mpn
+            )
         else:
             candidate_diagnostics = []
         discovery_ms = round((time.perf_counter() - discovery_started) * 1000) if analysis else 0
@@ -3973,6 +3964,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             "manufacturer": manufacturer,
             "stock_total": stock_total,
             "needs_alternates": needs_alternates,
+            "readiness": readiness,
             "refresh_stage": stage,
             "exact_snapshot_at": snapshot_at,
             "_discovery_context": json_safe(exact),
@@ -3988,7 +3980,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             # A verified reading from one exact supplier is usable stock
             # evidence. `stock_data_complete` separately reports whether all
             # returned exact listings included a stock quantity.
-            "stock_verified": bool(offers or (exact_identity_verified and stock_total is not None)),
+            "stock_verified": bool(offers),
             "supplier_data_verified": exact_identity_verified,
             "stock_data_complete": bool(exact.get("stock_data_complete")),
             "supplier_count": (
