@@ -33,6 +33,23 @@ export type DiscoveryBlocker = {
   discoveryAttemptedAt?: string;
 };
 
+export function mitigationGapReason(evidence: Record<string, unknown> | undefined): string {
+  if (!evidence) return "Refresh supplier evidence · Inspect & Compare";
+  const suppliers = Array.isArray(evidence.supplier_diagnostics) ? evidence.supplier_diagnostics : [];
+  const limited = suppliers.find(row => row && typeof row === "object" && row.reason === "rate_limited");
+  if (limited) return `${String(limited.supplier || "Supplier")} 429 throttled · Retry refresh`;
+  const candidates = Array.isArray(evidence.candidate_diagnostics) ? evidence.candidate_diagnostics : [];
+  if (candidates.some(row => row && typeof row === "object" && String(row.reason).includes("qualification_required")))
+    return "Alternate fit needs verification · Inspect & Compare";
+  if (candidates.some(row => row && typeof row === "object" && String(row.reason).includes("insufficient_stock")))
+    return "Alternate stock below target · Add manual stock";
+  if (suppliers.some(row => row && typeof row === "object" && row.reason === "api_timeout"))
+    return "Supplier timed out · Retry refresh";
+  if (evidence.discovery_status === "exact_snapshot_missing_or_stale")
+    return "Exact evidence expired · Retry refresh";
+  return "No qualifying stocked alternate returned · Inspect & Compare";
+}
+
 // Resume interrupted runs with unsearched lines first, then the oldest searches.
 // The limit applies to a request batch, not the entire BOM.
 export function rankSupplyDiscovery(lines: DiscoveryBlocker[], limit = lines.length): DiscoveryBlocker[] {
