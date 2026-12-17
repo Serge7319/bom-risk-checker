@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -24,6 +25,42 @@ _TTL = 900
 _SCHEMA_LOCK = threading.Lock()
 _SCHEMA_READY: set[str] = set()
 _LAST_PRUNE: dict[str, float] = {}
+_DEADLINE: ContextVar[float | None] = ContextVar("supplier_deadline", default=None)
+
+
+@contextmanager
+def supplier_time_budget(seconds: float):
+    """Bound supplier waits and HTTP timeouts for a discovery operation."""
+    deadline = time.monotonic() + max(0, seconds)
+    previous = _DEADLINE.get()
+    token = _DEADLINE.set(min(previous, deadline) if previous is not None else deadline)
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
+
+
+def supplier_seconds_remaining() -> float | None:
+    deadline = _DEADLINE.get()
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Supplier discovery time budget exceeded")
+    return remaining
+
+
+@contextmanager
+def supplier_slot(semaphore):
+    """Wait for a local worker slot within the current supplier budget."""
+    remaining = supplier_seconds_remaining()
+    acquired = semaphore.acquire() if remaining is None else semaphore.acquire(timeout=remaining)
+    if not acquired:
+        raise TimeoutError("Supplier discovery time budget exceeded waiting for a worker")
+    try:
+        yield
+    finally:
+        semaphore.release()
 
 
 def _key(*parts: object) -> str:
@@ -208,7 +245,8 @@ def cached_supplier_operation(provider, namespace, arguments, operation, valid):
     cached = state.get(key)
     if cached is not None:
         return cached
-    with state.flight(key, 65):
+    remaining = supplier_seconds_remaining()
+    with state.flight(key, min(65, remaining) if remaining is not None else 65):
         cached = state.get(key)
         if cached is not None:
             return cached
@@ -234,12 +272,18 @@ def supplier_http_request(provider, request, *args, **kwargs):
     interval = provider_interval(provider)
     deadline = time.monotonic() + 65
     while True:
+        remaining = supplier_seconds_remaining()
         delay = state.reserve(provider.casefold(), interval)
         if not delay:
             break
         if delay > 5 or time.monotonic() + delay > deadline:
             raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
-        time.sleep(max(0.01, min(delay, 1.0)))
+        time.sleep(max(0.001, min(delay, 1.0, remaining if remaining is not None else 1.0)))
+    remaining = supplier_seconds_remaining()
+    if remaining is not None:
+        timeout = kwargs.get("timeout")
+        if isinstance(timeout, (int, float)) or timeout is None:
+            kwargs["timeout"] = min(timeout, remaining) if timeout else remaining
     response = request(*args, **kwargs)
     headers = getattr(response, "headers", None) or {}
     if getattr(response, "status_code", None) in (429, 503):

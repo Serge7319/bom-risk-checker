@@ -1175,10 +1175,10 @@ export async function listDecisionRecords(token: string, analysisId?: string) {
   );
 }
 
-export async function fetchApprovedBuyingEvidence(token: string, analysisId: string, decisionIds: string[]) {
+export async function fetchApprovedBuyingEvidence(token: string, analysisId: string, decisionIds: string[], purpose?: "supply-risk") {
   return apiJson<{ ok: boolean; evidence: Record<string, Record<string, Record<string, unknown>>> }>(
     "/tools/procurement/approved-alternate-evidence",
-    { token, method: "POST", body: JSON.stringify({ analysis_id: analysisId, decision_ids: decisionIds }) },
+    { token, method: "POST", body: JSON.stringify({ analysis_id: analysisId, decision_ids: decisionIds, purpose }) },
   );
 }
 
@@ -1738,6 +1738,7 @@ export async function refreshSupplyRiskEvidence(
     processed_count?: number;
     refreshed_count?: number;
     persisted_count?: number;
+    timings?: { stage1_exact_ms: number; stage2_mitigation_ms: number };
     parts: Array<Record<string, unknown>>;
     gap?: string | null;
   }>("/tools/supply-risk/refresh", {

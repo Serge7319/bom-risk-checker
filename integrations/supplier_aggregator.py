@@ -152,14 +152,15 @@ def call_supplier_with_retry(
     )
     provider_key = re.sub(r"[^a-z0-9]+", "", str(provider_name or "").casefold())
     provider_limit = _SUPPLIER_PROVIDER_LIMITS.get(provider_key)
+    from integrations.supplier_request_manager import supplier_seconds_remaining, supplier_slot
     for retry_index in range(max_retries + 1):
         try:
             if provider_limit is None:
-                with _SUPPLIER_REQUEST_LIMIT:
+                with supplier_slot(_SUPPLIER_REQUEST_LIMIT):
                     result = lookup_func(*args, **kwargs)
             else:
-                with provider_limit:
-                    with _SUPPLIER_REQUEST_LIMIT:
+                with supplier_slot(provider_limit):
+                    with supplier_slot(_SUPPLIER_REQUEST_LIMIT):
                         result = lookup_func(*args, **kwargs)
         except Exception as exc:
             status, headers = _retryable_supplier_status(exc)
@@ -178,6 +179,9 @@ def call_supplier_with_retry(
                 return result
         # Release concurrency slots before backoff. Long Retry-After windows
         # are recorded by the HTTP layer and surfaced without holding a worker.
+        remaining = supplier_seconds_remaining()
+        if remaining is not None and delay >= remaining:
+            raise TimeoutError("Supplier discovery time budget exceeded during retry")
         time.sleep(delay)
 
 try:
@@ -795,6 +799,7 @@ def get_supplier_results(
     *,
     retry_limit: int | None = None,
 ):
+    from contextvars import copy_context
     from integrations.supplier_diagnostics import resolve_supplier_diagnostic_request_id
 
     resolved_request_id = resolve_supplier_diagnostic_request_id(request_id)
@@ -811,6 +816,7 @@ def get_supplier_results(
     with ThreadPoolExecutor(max_workers=len(suppliers)) as executor:
         future_to_supplier = {
             executor.submit(
+                copy_context().run,
                 _safe_supplier_lookup,
                 source_name,
                 lookup_func,
@@ -1701,6 +1707,7 @@ def discover_alternative_candidates(
     original_data: dict | None = None,
     manufacturer: str = "",
     supplier_retry_limit: int | None = None,
+    targeted_only: bool = False,
 ) -> dict:
     """Discover explicit substitutes and catalog candidates across configured sources.
 
@@ -1789,6 +1796,11 @@ def discover_alternative_candidates(
         except Exception as error:
             status["substitutions"] = "error"
             errors.append(sanitize_provider_message(error))
+        if targeted_only:
+            status["catalog"] = "not_requested"
+            status["family_search"] = "not_requested"
+            status["message"] = " ".join(errors)
+            return "DigiKey", status, explicit, [], None
         try:
             parametric_terms = _parametric_catalog_search_terms(original_data)
             additional = list(dict.fromkeys([*(parametric_terms or []), *extra_family_terms]))
@@ -1899,12 +1911,21 @@ def discover_alternative_candidates(
     catalog_failures: list[tuple[str, dict, Exception | None]] = []
     catalog_zero_results: list[str] = []
 
+    from contextvars import copy_context
+
     with ThreadPoolExecutor(max_workers=3) as executor:
-        futures = {
-            executor.submit(_search_digikey): "DigiKey",
-            executor.submit(_search_catalog_provider, "Mouser", search_mouser_catalog_candidates): "Mouser",
-            executor.submit(_search_catalog_provider, "Newark", search_newark_catalog_candidates): "Newark",
-        }
+        searches = [
+            ("DigiKey", "DIGIKEY_CLIENT_ID", _search_digikey, ()),
+            ("Mouser", "MOUSER_API_KEY", _search_catalog_provider, ("Mouser", search_mouser_catalog_candidates)),
+            ("Newark", "NEWARK_API_KEY", _search_catalog_provider, ("Newark", search_newark_catalog_candidates)),
+        ]
+        if targeted_only:
+            # One logical discovery search per blocker. Exact stock hydration is
+            # a separate step and still checks all configured distributors.
+            searches = next(([item] for item in searches if _provider_configured(item[1])), [])
+            discovery["has_incomplete_evidence"] = True
+        futures = {executor.submit(copy_context().run, func, *args): name
+                   for name, _, func, args in searches}
         for future in as_completed(futures):
             try:
                 result = future.result()

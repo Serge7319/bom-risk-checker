@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatLeadWeeks, formatPlanMoney, offerEvidenceState, verifiedScenarioCapacity, mitigationRationale } from "../src/lib/workbenchEvidence.ts";
+import { formatLeadWeeks, formatPlanMoney, offerEvidenceState, verifiedScenarioCapacity, mitigationRationale, rankSupplyDiscovery } from "../src/lib/workbenchEvidence.ts";
 
 const offer = { exact: true, price: 12.68, currency: "USD", priceVerified: true,
   stock: 500, stockVerified: true, purchaseQuantity: 100, expired: false };
@@ -32,4 +32,14 @@ test("formatting rounds display values", () => {
   assert.equal(formatLeadWeeks(260 / 7), "37.1 weeks");
   assert.equal(formatLeadWeeks(null), "Not reported");
   assert.equal(formatPlanMoney(5547.459, "USD"), "USD 5,547.46");
+});
+test("discovery prioritizes blockers, skips covered approvals and caps searches", () => {
+  const line = { stock: 0, quantityPerBuild: 2, required: 100, lifecycleRisk: false,
+    needsDiscovery: true, hasSufficientApprovedAlternate: false };
+  const result = rankSupplyDiscovery([
+    { ...line, key: "partial", stock: 30 }, { ...line, key: "blocked" },
+    { ...line, key: "approved", hasSufficientApprovedAlternate: true },
+    { ...line, key: "covered", needsDiscovery: false },
+  ], 1);
+  assert.deepEqual(result.map(item => item.key), ["blocked"]);
 });

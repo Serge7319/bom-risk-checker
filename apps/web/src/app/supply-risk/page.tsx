@@ -1,6 +1,7 @@
 "use client";
 
-import { formatLeadWeeks, mitigationRationale, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
+import { formatLeadWeeks, mitigationRationale, rankSupplyDiscovery, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
+import { approvedEdrOffers, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -12,6 +13,7 @@ import {
   downloadSupplyRiskPlan,
   createProcurementQuote,
   fetchProcurement,
+  fetchApprovedBuyingEvidence,
   getDecisionCandidates,
   listProcurementQuotes,
   listDecisionRecords,
@@ -135,6 +137,20 @@ function rohsDeclaration(candidate: Row) {
   return { status, verified: compliant && evidenceClass === "live-authorized-supplier" };
 }
 
+function alternateRejectionReasons(candidate: Row, horizon: number): string[] {
+  const reasons: string[] = [];
+  if (!candidate.source_identity_verified) reasons.push("identity unverified");
+  if (!candidate.drop_in_verified) reasons.push("drop-in fit unverified");
+  if (!candidate.stock_verified || (numeric(candidate.stock) ?? 0) <= 0) reasons.push("stock unverified or unavailable");
+  if (!/^(active|in production)$/i.test(String(candidate.lifecycle_status || "").trim()) || candidate.lifecycle_conflict)
+    reasons.push("lifecycle unverified or conflicting");
+  if (!rohsDeclaration(candidate).verified) reasons.push("RoHS evidence unverified");
+  const lead = numeric(candidate.lead_time_weeks);
+  if (lead === null || lead > horizon) reasons.push("lead time unknown or outside horizon");
+  if (stockEvidenceIsStale(candidate.retrieved_at)) reasons.push("stock evidence stale");
+  return reasons;
+}
+
 function analysisLabel(row: Row) {
   const project = userFacingLabel(row.project_name, "");
   const bom = userFacingLabel(row.bom_name || row.filename, "");
@@ -154,41 +170,15 @@ function supplierOffers(part: Row | null): Row[] {
   return [];
 }
 
-function candidateStock(record: DecisionRecord, candidateMpn: string): Mitigation | null {
-  const snapshot = (record.comparison_snapshot || {}) as Row;
-  const cards = (snapshot.part_cards || {}) as Row;
-  const cardB = (cards.b || {}) as Row;
-  const supplierEvidence = (snapshot.supplier_evidence || {}) as Row;
-  const evidenceB = (supplierEvidence.part_b || {}) as Row;
-  const evidenceMpn = String(evidenceB.mpn || evidenceB.manufacturer_part_number || cardB.mpn || "");
-  if (mpnKey(evidenceMpn) !== mpnKey(candidateMpn) || evidenceB.supplier_data_verified !== true) return null;
-
-  const offersRaw = evidenceB.supplier_offers;
-  const offers = Array.isArray(offersRaw) ? offersRaw.filter((item): item is Row => Boolean(item && typeof item === "object")) : [];
-  const exactOffers = offers.filter((offer) => {
-    const listedMpn = String(offer.mpn || offer.offered_mpn || candidateMpn);
-    return mpnKey(listedMpn) === mpnKey(candidateMpn) && numeric(offer.stock) !== null && Number(offer.stock) > 0;
-  });
-  const bestOffer = exactOffers.sort((a, b) => Number(b.stock || 0) - Number(a.stock || 0))[0];
-  const stock = bestOffer ? numeric(bestOffer.stock) : numeric(evidenceB.stock_total ?? evidenceB.total_market_stock ?? cardB.stock_total ?? cardB.available_stock);
-  if (stock === null || stock <= 0) return null;
-  const price = numeric(bestOffer?.unit_price ?? evidenceB.unit_price ?? cardB.unit_price);
-  const lead = numeric(bestOffer?.lead_time_weeks ?? evidenceB.lead_time_weeks ?? cardB.lead_time_weeks);
-  return {
-    id: `edr:${String(record.id || record.decision_id || "")}:${candidateMpn}`,
-    kind: "approved-alternate",
-    label: `${candidateMpn}${bestOffer?.supplier || bestOffer?.distributor ? ` · ${String(bestOffer.supplier || bestOffer.distributor)}` : ""}`,
-    mpn: candidateMpn,
-    manufacturer: String(bestOffer?.offered_manufacturer || evidenceB.manufacturer || cardB.manufacturer || record.manufacturer_b || ""),
-    supplier: String(bestOffer?.supplier || bestOffer?.distributor || "Approved alternate evidence"),
-    stock: Math.floor(stock),
-    leadWeeks: lead,
-    unitPrice: price,
-    currency: String(bestOffer?.currency || evidenceB.unit_price_currency || evidenceB.currency || "USD"),
-    retrievedAt: String(bestOffer?.retrieved_at || evidenceB.retrieved_at || ""),
-    decisionId: String(record.id || record.decision_id || ""),
-    sourceRow: bestOffer || evidenceB,
-  };
+function approvedSupplyOptions(records: DecisionRecord[], analysisId: string, revision: string,
+  mpn: string, manufacturer: string, evidence?: RefreshedEdrEvidence): Mitigation[] {
+  return approvedEdrOffers(records, { analysisId, revision, mpn, manufacturer }, 1, Date.now(), evidence)
+    .map(offer => ({ id: `edr:${offer.approvedDecisionId}:${offer.approvedAlternateMpn}:${offer.supplier}`,
+      kind: "approved-alternate", label: `${offer.approvedAlternateMpn} · ${offer.supplier}`,
+      mpn: offer.approvedAlternateMpn || "", manufacturer: offer.approvedAlternateManufacturer || "",
+      supplier: offer.supplier, stock: offer.stock || 0, leadWeeks: offer.leadTimeWeeks,
+      unitPrice: offer.unitPrice, currency: offer.currency, retrievedAt: offer.retrievedAt,
+      decisionId: offer.approvedDecisionId }));
 }
 
 function SupplyRiskInner() {
@@ -205,6 +195,7 @@ function SupplyRiskInner() {
   const [userQuotes, setUserQuotes] = useState<ProcurementQuote[]>([]);
   const [reports, setReports] = useState<Row[]>([]);
   const [decisionRecords, setDecisionRecords] = useState<DecisionRecord[]>([]);
+  const [refreshedEdr, setRefreshedEdr] = useState<{ analysisId: string; evidence: RefreshedEdrEvidence } | null>(null);
   const [savedScenarios, setSavedScenarios] = useState<SavedSupplyScenario[]>([]);
   const [selectedMitigations, setSelectedMitigations] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<SupplyTab>("shortfall");
@@ -238,6 +229,7 @@ function SupplyRiskInner() {
     setError("");
     setActionError("");
     setDrawerPartKey(null);
+    setRefreshedEdr(null);
     const supplierLoss = stress === "baseline" ? 0 : 1;
     const [scenarioResult, procurementResult, decisionsResult, savedResult, quotesResult] = await Promise.allSettled([
       runSupplyRisk(session.access_token, {
@@ -313,6 +305,7 @@ function SupplyRiskInner() {
   const scenario = (data?.scenario || {}) as Row;
   const scenarioRows = Array.isArray(scenario.rows) ? scenario.rows as Row[] : EMPTY_ROWS;
   const procurementRows = Array.isArray(procurementData?.parts) ? procurementData.parts as Row[] : EMPTY_ROWS;
+  const revision = String(reports.find(row => String(row.id || "") === selectedAnalysisId)?.revision || "");
   const procurementByKey = useMemo(() => {
     const map = new Map<string, Row>();
     for (const item of procurementRows) map.set(partKey(item.mpn || item.MPN, item.manufacturer || item.Manufacturer), item);
@@ -395,21 +388,11 @@ function SupplyRiskInner() {
     const requiredUnits = Math.max(1, numeric(row["Quantity per Build"]) || 1) * buildQty;
     const liveAlternates = Array.isArray(live?.alternates) ? live.alternates.filter((item): item is Row => Boolean(item && typeof item === "object")) : [];
     for (const candidate of liveAlternates) {
-      const lifecycle = String(candidate.lifecycle_status || "").toLowerCase();
       const rohs = rohsDeclaration(candidate);
       const stock = numeric(candidate.stock);
       const lead = numeric(candidate.lead_time_weeks);
       const horizon = leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16;
-      if (!String(candidate.mpn || "").trim()
-        || candidate.source_identity_verified !== true
-        || candidate.drop_in_verified !== true
-        || candidate.stock_verified !== true
-        || candidate.lifecycle_conflict === true
-        || !/active|in production/i.test(lifecycle)
-        || !rohs.verified
-        || stock === null || stock <= 0
-        || lead === null || lead > horizon
-        || stockEvidenceIsStale(candidate.retrieved_at)) continue;
+      if (!String(candidate.mpn || "").trim() || alternateRejectionReasons(candidate, horizon).length || stock === null) continue;
       mitigations.push({
         id: `${key}:live-alternate:${mpnKey(candidate.mpn)}`,
         kind: "live-alternate",
@@ -427,13 +410,8 @@ function SupplyRiskInner() {
         sourceRow: candidate,
       });
     }
-    for (const record of decisionRecords) {
-      if (record.decision !== "approve_alternate" || mpnKey(record.part_a) !== mpnKey(mpn)) continue;
-      for (const candidate of getDecisionCandidates(record)) {
-        const mitigation = candidateStock(record, candidate.mpn);
-        if (mitigation && !stockEvidenceIsStale(mitigation.retrievedAt)) mitigations.push(mitigation);
-      }
-    }
+    mitigations.push(...approvedSupplyOptions(decisionRecords, selectedAnalysisId, revision, mpn, manufacturer,
+      refreshedEdr?.analysisId === selectedAnalysisId ? refreshedEdr.evidence : undefined));
     for (const quote of userQuotes) {
       if (quote.evidence_kind !== "user_entered_inventory_override" || mpnKey(quote.requested_mpn) !== mpnKey(mpn)) continue;
       if (quote.requested_manufacturer && manufacturer && quote.requested_manufacturer.toLowerCase() !== manufacturer.toLowerCase()) continue;
@@ -502,7 +480,7 @@ function SupplyRiskInner() {
         || /obsolete|eol|nrnd|not recommended/i.test(lifecycle)
         || (leadWeeks !== null && leadWeeks > (leadHorizon === "8-weeks" ? 8 : leadHorizon === "16-weeks" ? 16 : 0)),
     };
-  }), [scenarioRows, procurementByKey, decisionRecords, leadHorizon, stressTest, liveEvidenceByKey, userQuotes, buildQty]);
+  }), [scenarioRows, procurementByKey, decisionRecords, leadHorizon, stressTest, liveEvidenceByKey, userQuotes, buildQty, selectedAnalysisId, revision, refreshedEdr]);
 
   const refreshLiveEvidence = useCallback(async (targetParts: SupplyPart[] = parts) => {
     if (!session || !selectedAnalysisId || !targetParts.length || refreshing) return;
@@ -520,6 +498,8 @@ function SupplyRiskInner() {
       let gap = "";
       let refreshFailure = "";
       const mitigationParts: SupplyPart[] = [];
+      const exactResults = new Map<string, Row>();
+      const timings = { stage1_exact_ms: 0, stage2_mitigation_ms: 0 };
       const runStage = async (stage: "exact" | "mitigations", list: SupplyPart[]) => {
         let stageCompleted = 0;
         setRefreshProgress({ completed: 0, total: list.length });
@@ -539,6 +519,8 @@ function SupplyRiskInner() {
               })),
             });
             liveEnabled = result.live_lookup_enabled === true;
+            timings.stage1_exact_ms += result.timings?.stage1_exact_ms || 0;
+            timings.stage2_mitigation_ms += result.timings?.stage2_mitigation_ms || 0;
             if (result.gap) gap = result.gap;
             if (!liveEnabled) return;
             setLiveEvidenceByKey((current) => {
@@ -555,7 +537,10 @@ function SupplyRiskInner() {
               for (const item of result.parts || []) {
                 if (item.needs_alternates === true) {
                   const part = batch.find((candidate) => mpnKey(candidate.mpn) === mpnKey(item.mpn));
-                  if (part) mitigationParts.push(part);
+                  if (part) {
+                    mitigationParts.push(part);
+                    exactResults.set(part.key, item);
+                  }
                 }
               }
             }
@@ -571,9 +556,51 @@ function SupplyRiskInner() {
         }
       };
       await runStage("exact", uniqueParts);
-      if (liveEnabled && mitigationParts.length) await runStage("mitigations", mitigationParts);
+      let currentApprovedEvidence: RefreshedEdrEvidence | undefined;
+      const relevantMpns = new Set(mitigationParts.map(part => mpnKey(part.mpn)));
+      const approvedIds = decisionRecords.filter(record => record.decision === "approve_alternate"
+        && record.analysis_id === selectedAnalysisId && (!record.revision || !revision || record.revision === revision)
+        && relevantMpns.has(mpnKey(record.part_a))).map(record => record.id).filter(Boolean);
+      if (liveEnabled && approvedIds.length) {
+        const approvedStarted = performance.now();
+        try {
+          const result = await fetchApprovedBuyingEvidence(session.access_token, selectedAnalysisId, [...new Set(approvedIds)].slice(0, 15), "supply-risk");
+          currentApprovedEvidence = result.evidence;
+          setRefreshedEdr({ analysisId: selectedAnalysisId, evidence: result.evidence });
+          if (new Set(approvedIds).size > 15) refreshFailure ||= "Only the first 15 approved decisions were refreshed; remaining decisions need another review.";
+        } catch {
+          refreshFailure ||= "Approved alternate stock could not be refreshed.";
+        } finally {
+          timings.stage2_mitigation_ms += performance.now() - approvedStarted;
+        }
+      }
+      const horizon = leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16;
+      const discovery = rankSupplyDiscovery(mitigationParts.map(part => {
+        const exact = exactResults.get(part.key) || {};
+        const offers = Array.isArray(exact.offers) ? exact.offers as Row[] : [];
+        const sourceStock = new Map<string, number>();
+        for (const offer of offers) {
+          const lead = numeric(offer.lead_time_weeks);
+          const stock = numeric(offer.stock);
+          const source = sourceKey(offer.supplier);
+          if (source && stock !== null && offer.stock_verified === true && (horizon === 0 || (lead !== null && lead <= horizon)))
+            sourceStock.set(source, Math.max(sourceStock.get(source) || 0, stock));
+        }
+        const lifecycleRisk = Boolean(exact.lifecycle_conflict) || /obsolete|eol|nrnd|not recommended/i.test(String(exact.lifecycle_status || ""));
+        const required = part.quantityPerBuild * buildQty;
+        const covered = !lifecycleRisk && [...sourceStock.values()].reduce((a, b) => a + b, 0) >= required;
+        const approved = approvedSupplyOptions(decisionRecords, selectedAnalysisId, revision, part.mpn, part.manufacturer,
+          currentApprovedEvidence).some(option => option.stock >= required && option.leadWeeks !== null
+            && option.leadWeeks <= horizon && !stockEvidenceIsStale(option.retrievedAt));
+        return { key: part.key, stock: numeric(exact.stock_total), quantityPerBuild: part.quantityPerBuild,
+          required, lifecycleRisk, needsDiscovery: !covered, hasSufficientApprovedAlternate: approved };
+      }));
+      const byKey = new Map(mitigationParts.map(part => [part.key, part]));
+      const discoveryParts = discovery.flatMap(line => byKey.get(line.key) || []);
+      if (liveEnabled && discoveryParts.length) await runStage("mitigations", discoveryParts);
+      const deferred = Math.max(0, mitigationParts.length - discoveryParts.length);
       setRefreshMessage(liveEnabled
-        ? `${verifiedCount} of ${uniqueParts.length} parts returned verified exact-MPN stock readings. Supplier evidence and eligible mitigation candidates have been saved.`
+        ? `${verifiedCount} of ${uniqueParts.length} parts returned verified exact-MPN stock readings. Exact stage: ${(timings.stage1_exact_ms / 1000).toFixed(1)}s · Mitigation stage: ${(timings.stage2_mitigation_ms / 1000).toFixed(1)}s. ${discoveryParts.length} parts searched; ${deferred} skipped or deferred. Review individual parts for details.`
         : gap || "Live supplier lookups are not configured; add warehouse or broker stock in Inspect & Compare.");
       if (refreshFailure) setRefreshError(`${refreshFailure} Some parts may need another refresh.`);
     } catch (err) {
@@ -582,7 +609,7 @@ function SupplyRiskInner() {
     } finally {
       setRefreshing(false);
     }
-  }, [session, selectedAnalysisId, parts, refreshing, buildQty, leadHorizon]);
+  }, [session, selectedAnalysisId, parts, refreshing, buildQty, leadHorizon, decisionRecords, revision]);
 
   useEffect(() => {
     if (!data || busy || !selectedAnalysisId || !parts.length || autoRefreshAttempted.current.has(selectedAnalysisId)) return;
@@ -602,13 +629,13 @@ function SupplyRiskInner() {
     const mitigation = part.mitigations.find((item) => item.id === optionId);
     if (!mitigation) return part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle) ? 0 : part.baseStock;
     if (mitigation.kind === "approved-alternate" || mitigation.kind === "live-alternate") {
-      return part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle)
+      return !part.stockVerified || part.lifecycleConflict || /obsolete|eol|nrnd|not recommended/i.test(part.lifecycle)
         ? mitigation.stock : (part.baseStock ?? 0) + mitigation.stock;
     }
-    if (mitigation.kind === "manual-stock") return (part.baseStock ?? 0) + mitigation.stock;
+    if (mitigation.kind === "manual-stock") return (part.stockVerified ? part.baseStock ?? 0 : 0) + mitigation.stock;
     // The scenario stock can already aggregate sources. Use the larger verified
     // source pool rather than summing it and risking double-counting inventory.
-    return Math.max(part.baseStock ?? 0, mitigation.stock);
+    return Math.max(part.stockVerified ? part.baseStock ?? 0 : 0, mitigation.stock);
   }, [selectedMitigations]);
 
   const evaluatedParts = useMemo(() => parts.map((part) => {
@@ -691,7 +718,8 @@ function SupplyRiskInner() {
     .flatMap((record) => getDecisionCandidates(record).map((candidate) => ({
       record,
       candidate,
-      mitigation: candidateStock(record, candidate.mpn),
+      mitigation: activePart.mitigations.find(option => option.kind === "approved-alternate"
+        && option.decisionId === record.id && mpnKey(option.mpn) === mpnKey(candidate.mpn)) || null,
     }))) : [];
   const drawerOfferRows: Row[] = drawerPart ? [...drawerPart.offers] : [];
   const drawerStockEvidence = drawerPart && Array.isArray(drawerPart.procurement?.stock_evidence)
@@ -1210,6 +1238,18 @@ function SupplyRiskInner() {
                       ))}
                     </div>
                   ) : null}
+                  {liveEvidenceByKey[drawerPart.key] ? <div className="cv-cost-drawer-note">
+                    <strong>Mitigation discovery diagnostics</strong>
+                    <div>{String(liveEvidenceByKey[drawerPart.key].discovery_status || "Not searched in this refresh").replaceAll("_", " ")}</div>
+                    {(Array.isArray(liveEvidenceByKey[drawerPart.key].candidate_diagnostics) ? liveEvidenceByKey[drawerPart.key].candidate_diagnostics as Row[] : []).map((item, index) =>
+                      <div key={`hydration-${index}`}>{String(item.mpn || "Candidate")} · {String(item.reason).replaceAll("_", " ")}</div>)}
+                    {(Array.isArray(liveEvidenceByKey[drawerPart.key].alternates) ? liveEvidenceByKey[drawerPart.key].alternates as Row[] : []).map((candidate, index) => {
+                      const reasons = alternateRejectionReasons(candidate, leadHorizon === "immediate" ? 0 : leadHorizon === "8-weeks" ? 8 : 16);
+                      const query = new URLSearchParams({ analysis_id: selectedAnalysisId, part_a: drawerPart.mpn,
+                        manufacturer_a: drawerPart.manufacturer, part_b: String(candidate.mpn || ""), manufacturer_b: String(candidate.manufacturer || "") });
+                      return reasons.length ? <div key={`rejection-${index}`}>{String(candidate.mpn || "Candidate")} · {numeric(candidate.stock) === null ? "Stock unverified" : `${formatCount(candidate.stock)} units observed`} · {reasons.join(" · ")}{candidate.mpn ? <> · <a href={`/compare-parts?${query.toString()}`}>Review comparison</a></> : null}</div> : null;
+                    })}
+                  </div> : null}
                   <p className="cv-cost-drawer-note">Saved aggregate stock: {drawerPart.baseStock === null ? "Not recorded" : drawerPart.baseStock.toLocaleString()} · source count: {drawerPart.sourceCount === null ? "Not recorded" : drawerPart.sourceCount}</p>
                 </section>
                 <section className="cv-cost-drawer-section"><div className="cv-cost-drawer-section-heading"><div><h3>Eligible mitigations</h3><p>Choose one option to add it to the what-if calculation. Exact-MPN source stock avoids double-counting saved aggregate inventory; a qualified alternate or entered inventory is modeled as an additional supply pool.</p></div></div>

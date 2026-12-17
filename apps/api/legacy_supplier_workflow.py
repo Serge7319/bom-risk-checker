@@ -183,6 +183,8 @@ def _part_analysis(
     part_data: Mapping[str, Any] | None = None,
     search_alternatives: bool = True,
     force_refresh: bool = False,
+    reuse_original_data: bool = False,
+    discovery_budget_seconds: float | None = None,
 ) -> dict[str, Any]:
     from integrations.provider_health import unverified_supplier_reason_replacements
     from integrations.stock_coercion import stock_evidence_note
@@ -194,19 +196,32 @@ def _part_analysis(
     normalized = str(row.get("mpn_normalized") or mpn).strip()
     requested_manufacturer = str(part.get("bom_manufacturer") or "").strip()
     if search_alternatives:
+        import time
+        from contextlib import nullcontext
+        from integrations.supplier_request_manager import supplier_time_budget
+
+        started = time.monotonic()
         try:
             if force_refresh:
                 from src.alternative_engine import refresh_suggest_alternatives_v2 as search
             else:
                 from src.alternative_engine import suggest_alternatives_v2 as search
-            alternatives = search(
-                normalized,
-                original_manufacturer=requested_manufacturer,
-                include_family_search=False,
-                original_data=part,
-                supplier_retry_limit=0,
-            ) or []
+            budget = supplier_time_budget(discovery_budget_seconds) if discovery_budget_seconds is not None else nullcontext()
+            with budget:
+                alternatives = search(
+                    normalized,
+                    original_manufacturer=requested_manufacturer,
+                    include_family_search=False,
+                    original_data=part,
+                    supplier_retry_limit=0,
+                    **({"reuse_original_data": True} if force_refresh and reuse_original_data else {}),
+                ) or []
             search_status = "Candidates returned" if alternatives else "No candidate returned; search coverage is incomplete"
+            if discovery_budget_seconds is not None and time.monotonic() - started >= discovery_budget_seconds:
+                search_status = "Discovery time budget reached; results may be incomplete"
+        except TimeoutError:
+            alternatives = []
+            search_status = "Discovery time budget reached; results may be incomplete"
         except Exception:
             alternatives = []
             search_status = "Search unavailable; supplier coverage is incomplete"
@@ -645,6 +660,7 @@ def _part_analysis(
             str(part.get("alternate_search_status") or search_status)
             if search_alternatives else search_status
         ),
+        "discovery_status": search_status,
         "Alternative Part Numbers": ", ".join(candidate_mpns),
         "Alternate Candidates": candidates,
         "alternate_candidates": candidates,

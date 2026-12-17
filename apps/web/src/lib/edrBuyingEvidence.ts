@@ -28,6 +28,7 @@ export type EdrBuyingOffer = BasketOffer & {
   sourceUrl: string;
   quoteReference: string;
   priceBreakQuantity: number | null;
+  retrievedAt: string;
 };
 
 type Scope = { analysisId: string; revision?: string; mpn: string; manufacturer: string };
@@ -142,6 +143,7 @@ export function approvedEdrOffers(
           leadTimeWeeks: lead !== null && lead >= 0 ? lead : null,
           leadTimeVerified: lead !== null && lead >= 0,
           source: "Approved EDR alternate · saved authorized offer",
+          retrievedAt: String(offer.retrieved_at || evidence.retrieved_at || ""),
           sourceUrl: String(offer.product_url), quoteReference: "",
           priceBreakQuantity: tier, isApprovedAlternate: true, approvedAlternateMpn: mpn,
           approvedAlternateManufacturer: manufacturer, approvedDecisionId: id(record),

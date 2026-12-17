@@ -1696,6 +1696,7 @@ def _suggest_alternatives_v2_uncached(
     include_family_search: bool = True,
     original_data: Mapping[str, Any] | None = None,
     supplier_retry_limit: int | None = None,
+    reuse_original_data: bool = False,
 ) -> list:
     """
     Suggest candidate alternatives using supplier-derived metadata.
@@ -1727,7 +1728,7 @@ def _suggest_alternatives_v2_uncached(
 
     identity = (
         preloaded_original
-        if preloaded_is_exact
+        if preloaded_is_exact or (reuse_original_data and preloaded_original is not None)
         else call_supplier_with_retry(
             resolve_engineering_part_identity,
             original_part_number,
@@ -1769,6 +1770,7 @@ def _suggest_alternatives_v2_uncached(
             include_family_search=False,
             original_data=original_data,
             supplier_retry_limit=supplier_retry_limit,
+            **({"targeted_only": True} if reuse_original_data else {}),
         )
     _LAST_ALTERNATIVE_DISCOVERY = discovery
     supplier_results = list(discovery.get("candidates") or [])
@@ -1981,6 +1983,7 @@ def refresh_suggest_alternatives_v2(
     include_family_search: bool = True,
     original_data: Mapping[str, Any] | None = None,
     supplier_retry_limit: int | None = None,
+    reuse_original_data: bool = False,
 ) -> list:
     """Bypass the normal five-minute cache for a live alternate refresh."""
     return _suggest_alternatives_v2_uncached(
@@ -1989,6 +1992,7 @@ def refresh_suggest_alternatives_v2(
         include_family_search=include_family_search,
         original_data=original_data,
         supplier_retry_limit=supplier_retry_limit,
+        reuse_original_data=reuse_original_data,
     )
 
 def rank_alternatives(alternative_part_numbers: list) -> pd.DataFrame:

@@ -7,34 +7,73 @@ from unittest.mock import Mock
 import pytest
 
 from apps.api import main, legacy_supplier_workflow as workflow
+from apps.api.supply_refresh import snapshot_key
 
 
-@pytest.mark.parametrize("stage,stock,search", [
-    ("exact", 0, False), ("mitigations", 0, True),
-    ("mitigations", 100, False), ("both", 0, True),
-])
-def test_refresh_stage_routes_discovery(monkeypatch, stage, stock, search):
+@pytest.fixture
+def refresh(monkeypatch):
+    saved = {}
     async def auth(_):
         return {"workspace_id": "workspace"}, None
     monkeypatch.setattr(main, "_auth_context_async", auth)
     monkeypatch.setattr(main, "_get_visible_report", lambda *a, **kw: {
-        "parts": [{"MPN": "ABC", "Manufacturer": "Maker", "Quantity": 1}]
+        "parts": [{"MPN": "ABC", "Manufacturer": "Maker", "Quantity": 1}],
+        "supply_risk_live_evidence": saved.copy(),
     })
     monkeypatch.setattr(workflow, "production_analysis_enabled", lambda: True)
     monkeypatch.setattr(workflow, "configured_supplier_count", lambda: 3)
-    monkeypatch.setattr(workflow, "_part_data_for_row", lambda *a, **kw: {
-        "stock_total": stock, "supplier_data_verified": True, "lifecycle_status": "Active",
-    })
-    analysis = Mock(return_value={})
+    lookup = Mock(return_value={"stock_total": 0, "supplier_data_verified": True, "lifecycle_status": "Active"})
+    analysis = Mock(return_value={"discovery_status": "Candidates returned", "alternate_candidates": []})
+    monkeypatch.setattr(workflow, "_part_data_for_row", lookup)
     monkeypatch.setattr(workflow, "_part_analysis", analysis)
-    store = SimpleNamespace(save_supply_risk_live_evidence=Mock(return_value={}))
-    monkeypatch.setattr(main, "get_store", lambda: store)
-    async def payload():
-        return {"analysis_id": "report", "stage": stage,
-                "parts": [{"mpn": "ABC", "manufacturer": "Maker", "required_units": 10}]}
-    response = asyncio.run(main.supply_risk_refresh_post(SimpleNamespace(json=payload)))
-    assert response.status_code == 200
-    data = json.loads(response.body)
-    assert data["parts"][0]["needs_alternates"] is (stock < 10)
-    assert analysis.call_args.kwargs["search_alternatives"] is search
-    store.save_supply_risk_live_evidence.assert_called_once()
+    def save(_, *, workspace_id, evidence_by_part):
+        saved.update(evidence_by_part)
+        return saved.copy()
+    monkeypatch.setattr(main, "get_store", lambda: SimpleNamespace(save_supply_risk_live_evidence=save))
+    def run(stage):
+        async def payload():
+            return {"analysis_id": "report", "stage": stage,
+                    "parts": [{"mpn": "ABC", "manufacturer": "Maker", "required_units": 10}]}
+        response = asyncio.run(main.supply_risk_refresh_post(SimpleNamespace(json=payload)))
+        return response.status_code, json.loads(response.body)
+    return run, saved, lookup, analysis
+
+
+def test_stages_reuse_exact_evidence(refresh):
+    run, saved, lookup, analysis = refresh
+    status, exact = run("exact")
+    assert status == 200 and exact["parts"][0]["needs_alternates"]
+    assert "_discovery_context" not in exact["parts"][0]
+    assert "_discovery_context" in saved[snapshot_key("ABC", "Maker")]
+    assert lookup.call_count == 1 and not analysis.called
+    status, result = run("mitigations")
+    assert status == 200 and lookup.call_count == 1
+    assert analysis.call_args.kwargs["reuse_original_data"] is True
+    assert analysis.call_args.kwargs["discovery_budget_seconds"] == 5
+    assert result["timings"]["stage1_exact_ms"] == 0
+    assert result["parts"][0]["discovery_status"] == "Candidates returned"
+    assert result["parts"][0]["stock_total"] == 0
+
+
+def test_missing_snapshot_never_requeries_exact(refresh):
+    run, _, lookup, analysis = refresh
+    status, result = run("mitigations")
+    assert status == 200
+    assert result["parts"][0]["discovery_status"] == "exact_snapshot_missing_or_stale"
+    assert not lookup.called and not analysis.called
+
+
+def test_both_stages_lookup_once(refresh):
+    run, _, lookup, analysis = refresh
+    status, result = run("both")
+    assert status == 200 and lookup.call_count == 1 and analysis.call_count == 1
+    assert result["parts"][0]["needs_alternates"]
+
+
+def test_no_discovery_when_stock_covers_target(refresh):
+    run, _, lookup, analysis = refresh
+    lookup.return_value["stock_total"] = 100
+    run("exact")
+    status, result = run("mitigations")
+    assert status == 200 and not result["parts"][0]["needs_alternates"]
+    assert lookup.call_count == 1 and not analysis.called

@@ -3664,7 +3664,11 @@ async def supply_risk_post(request: Request) -> JSONResponse:
         if analysis_id:
             report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
             if report:
-                payload["live_evidence"] = report.get("supply_risk_live_evidence") or {}
+                from apps.api.supply_refresh import public_evidence
+                payload["live_evidence"] = {
+                    key: public_evidence(value) for key, value in (report.get("supply_risk_live_evidence") or {}).items()
+                    if isinstance(value, dict)
+                }
                 payload["live_evidence_updated_at"] = report.get("supply_risk_live_evidence_updated_at")
         return _json(payload)
     except WorkspaceAccessError:
@@ -3685,10 +3689,16 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
     stage = str(body.get("stage") or "both").strip()
     if stage not in {"exact", "mitigations", "both"}:
         return _json({"detail": "Unknown supplier refresh stage."}, 400)
+    from apps.api.supply_refresh import (
+        DISCOVERY_LIMIT, SUPPLIER_BUDGET_SECONDS, fresh_snapshot, hydrate_candidates,
+        public_evidence, snapshot_key,
+    )
     analysis_id = str(body.get("analysis_id") or "").strip()
     raw_parts = body.get("parts")
     if not analysis_id or not isinstance(raw_parts, list) or not raw_parts or len(raw_parts) > 100:
         return _json({"detail": "Select a saved BOM and between one and 100 parts to refresh."}, 400)
+    if stage in {"mitigations", "both"} and len(raw_parts) > DISCOVERY_LIMIT:
+        return _json({"detail": f"Discover mitigations for at most {DISCOVERY_LIMIT} parts per request."}, 400)
     try:
         report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
     except WorkspaceAccessError:
@@ -3765,14 +3775,25 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
 
     def refresh_one(row: dict[str, Any]) -> dict[str, Any]:
         from src.normalizer import normalize_part_number
+        from apps.api.json_safe import json_safe
 
         mpn = row["mpn"]
         manufacturer = row["manufacturer"]
         lookup_row = {key: value for key, value in row.items() if key != "source_row"}
-        # Explicit refreshes must bypass the regular five-minute lookup and
-        # alternate-search caches; otherwise a just-finished BOM analysis can
-        # replay its original missing-stock result here.
-        exact = _part_data_for_row(lookup_row, force_refresh=True, supplier_retry_limit=2)
+        saved = (report.get("supply_risk_live_evidence") or {}).get(snapshot_key(mpn, manufacturer)) or {}
+        exact_ms = 0
+        if stage == "mitigations":
+            if not fresh_snapshot(saved):
+                return {**saved, "mpn": mpn, "manufacturer": manufacturer,
+                        "discovery_status": "exact_snapshot_missing_or_stale", "alternates": [],
+                        "stage1_exact_ms": 0, "stage2_mitigation_ms": 0}
+            exact = saved["_discovery_context"]
+            snapshot_at = saved["exact_snapshot_at"]
+        else:
+            started = time.perf_counter()
+            exact = _part_data_for_row(lookup_row, force_refresh=True, supplier_retry_limit=2)
+            exact_ms = round((time.perf_counter() - started) * 1000)
+            snapshot_at = datetime.now(timezone.utc).isoformat()
         try:
             exact_stock = exact.get("total_market_stock")
             if exact_stock is None:
@@ -3798,12 +3819,15 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             or bool(exact.get("lifecycle_conflict"))
             or (lead_time is not None and lead_time > float(row.get("lead_time_horizon_weeks") or 0))
         )
+        discovery_started = time.perf_counter()
         analysis = _part_analysis(
             lookup_row,
             part_data=exact,
             search_alternatives=needs_alternates and stage != "exact",
             force_refresh=needs_alternates and stage != "exact",
-        )
+            reuse_original_data=True,
+            discovery_budget_seconds=SUPPLIER_BUDGET_SECONDS,
+        ) if needs_alternates and stage != "exact" else {}
         # Overall supplier health is intentionally stricter than an individual
         # stock observation: a Newark timeout must not erase a verified exact
         # listing from DigiKey or Mouser. Validate each offer independently.
@@ -3900,9 +3924,10 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     "mpn": str(candidate.get("mpn") or candidate.get("Alternative Part") or "").strip(),
                     "manufacturer": str(candidate.get("manufacturer") or candidate.get("Manufacturer") or "").strip(),
                     "description": str(candidate.get("description") or ""),
-                    "source": str(candidate.get("source") or candidate.get("Evidence Source") or candidate.get("Supplier") or ""),
+                    "source": str(candidate.get("source") or candidate.get("supplier") or candidate.get("Evidence Source") or candidate.get("Supplier") or ""),
                     "source_identity_verified": bool(candidate.get("source_identity_verified")),
                     "drop_in_verified": bool(candidate.get("drop_in_verified")),
+                    "recommendation_score": candidate.get("recommendation_score") or 0,
                     "lifecycle_status": str(candidate.get("lifecycle_status") or candidate.get("lifecycle") or candidate.get("Lifecycle") or "Unknown"),
                     "lifecycle_conflict": bool(candidate.get("lifecycle_conflict")),
                     "stock": candidate.get("stock"),
@@ -3918,6 +3943,11 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     "datasheet_url": str(candidate.get("datasheet_url") or ""),
                     "retrieved_at": str(candidate.get("retrieved_at") or exact.get("retrieved_at") or datetime.now(timezone.utc).isoformat()),
                 })
+        if analysis:
+            alternates, candidate_diagnostics = hydrate_candidates(alternates, _part_data_for_row, int(row.get("required_units") or 0))
+        else:
+            candidate_diagnostics = []
+        discovery_ms = round((time.perf_counter() - discovery_started) * 1000) if analysis else 0
         provider_health = exact.get("provider_health") if isinstance(exact.get("provider_health"), dict) else {}
         # Sum the independently identity-matched source rows. The aggregator's
         # combined completeness flag can be false when one configured provider
@@ -3930,7 +3960,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             stock_by_supplier[source] = max(stock_by_supplier.get(source, 0), int(offer["stock"]))
         stock_total = sum(stock_by_supplier.values()) if stock_by_supplier else None
         if stock_total is None and exact_identity_verified:
-            stock_total = exact.get("total_market_stock")
+            stock_total = exact_stock
         unit_price = exact.get("unit_price")
         try:
             unit_price = float(unit_price) if unit_price not in (None, "") else None
@@ -3944,6 +3974,12 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             "stock_total": stock_total,
             "needs_alternates": needs_alternates,
             "refresh_stage": stage,
+            "exact_snapshot_at": snapshot_at,
+            "_discovery_context": json_safe(exact),
+            "stage1_exact_ms": exact_ms,
+            "stage2_mitigation_ms": discovery_ms,
+            "discovery_status": analysis.get("discovery_status") or ("not_requested" if stage == "exact" else "not_needed"),
+            "candidate_diagnostics": candidate_diagnostics,
             # A verified reading from one exact supplier is usable stock
             # evidence. `stock_data_complete` separately reports whether all
             # returned exact listings included a stock quantity.
@@ -3990,13 +4026,15 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     results[index] = future.result()
                 except Exception as exc:  # noqa: BLE001 - keep other BOM lines usable
                     row = requested[index]
+                    saved = (report.get("supply_risk_live_evidence") or {}).get(snapshot_key(row["mpn"], row["manufacturer"])) or {}
                     results[index] = {
+                        **(saved if stage == "mitigations" else {}),
                         "mpn": row["mpn"],
                         "manufacturer": row["manufacturer"],
-                        "offers": [],
+                        "offers": saved.get("offers", []) if stage == "mitigations" else [],
                         "alternates": [],
-                        "stock_verified": False,
-                        "supplier_data_verified": False,
+                        "stock_verified": bool(saved.get("stock_verified")) if stage == "mitigations" else False,
+                        "supplier_data_verified": bool(saved.get("supplier_data_verified")) if stage == "mitigations" else False,
                         "supplier_diagnostics": [{
                             "supplier": "Refresh",
                             "reason": "api_timeout" if isinstance(exc, TimeoutError) else "refresh_failed",
@@ -4007,11 +4045,13 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     }
         return [item for item in results if item is not None]
 
+    batch_started = time.perf_counter()
     try:
         refreshed = await run_in_threadpool(refresh_batch)
     except Exception as exc:  # noqa: BLE001
         logging.exception("supply_risk_live_refresh_failed")
         return _json({"detail": str(exc)[:240] or "Live supplier refresh failed."}, 502)
+    batch_ms = round((time.perf_counter() - batch_started) * 1000)
     from src.normalizer import normalize_part_number
 
     persisted_evidence: dict[str, dict[str, Any]] = {}
@@ -4041,7 +4081,11 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         "processed_count": len(refreshed),
         "refreshed_count": sum(1 for item in refreshed if item.get("stock_verified")),
         "persisted_count": len(persisted_evidence),
-        "parts": refreshed,
+        "parts": [public_evidence(item) for item in refreshed],
+        "timings": {
+            "stage1_exact_ms": batch_ms if stage == "exact" else max((item.get("stage1_exact_ms", 0) for item in refreshed), default=0),
+            "stage2_mitigation_ms": batch_ms if stage == "mitigations" else max((item.get("stage2_mitigation_ms", 0) for item in refreshed), default=0),
+        },
         "gap": None if any(item.get("stock_verified") or item.get("alternates") for item in refreshed) else "Configured suppliers returned no verified stock or qualified alternate options for these lines.",
     })
 
@@ -4409,6 +4453,7 @@ async def edr_buying_evidence_post(request: Request) -> JSONResponse:
     def refresh():
         from apps.api.edr_buying_evidence import refresh_approved_evidence
         from integrations.supplier_aggregator import get_best_part_data
+        from integrations.supplier_request_manager import supplier_time_budget
         from src.parts_compare import _public_compare_supplier_evidence
 
         selected = set(ids)
@@ -4417,10 +4462,12 @@ async def edr_buying_evidence_post(request: Request) -> JSONResponse:
         scoped = [r for r in records if str(r.get("id") or r.get("decision_id") or "") in selected
                   and str(r.get("analysis_id") or "") == analysis_id
                   and (not r.get("revision") or str(r["revision"]) == revision)]
-        return refresh_approved_evidence(
-            scoped, lambda mpn, maker: get_best_part_data(mpn, manufacturer=maker, supplier_retry_limit=0),
-            _public_compare_supplier_evidence,
-        )
+        def lookup(mpn, maker):
+            if body.get("purpose") == "supply-risk":
+                with supplier_time_budget(5):
+                    return get_best_part_data(mpn, manufacturer=maker, supplier_retry_limit=0)
+            return get_best_part_data(mpn, manufacturer=maker, supplier_retry_limit=0)
+        return refresh_approved_evidence(scoped, lookup, _public_compare_supplier_evidence)
 
     return _json({"ok": True, "evidence": await run_in_threadpool(refresh)})
 

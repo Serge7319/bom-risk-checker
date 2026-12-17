@@ -27,6 +27,21 @@ export type CapacityLine = {
   lifecycleRisk: boolean; replacement: boolean;
 };
 
+export type DiscoveryBlocker = {
+  key: string; stock: number | null; quantityPerBuild: number; required: number;
+  lifecycleRisk: boolean; needsDiscovery: boolean; hasSufficientApprovedAlternate: boolean;
+};
+
+// Spend the discovery budget on the lowest production ceilings first.
+export function rankSupplyDiscovery(lines: DiscoveryBlocker[], limit = 15): DiscoveryBlocker[] {
+  return lines.filter(line => line.needsDiscovery && !line.hasSufficientApprovedAlternate)
+    .sort((a, b) => {
+      const capacity = (line: DiscoveryBlocker) => line.lifecycleRisk || line.stock == null || line.quantityPerBuild <= 0
+        ? 0 : Math.floor(line.stock / line.quantityPerBuild);
+      return capacity(a) - capacity(b) || a.key.localeCompare(b.key);
+    }).slice(0, Math.max(0, limit));
+}
+
 // Unknown stock and unresolved lifecycle risks cannot establish a verified
 // whole-BOM capacity, even if the selected line has ample inventory.
 export function verifiedScenarioCapacity(lines: CapacityLine[], target: number): number {
