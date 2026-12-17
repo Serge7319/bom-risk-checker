@@ -1,10 +1,65 @@
 from datetime import datetime, timedelta, timezone
 
-from apps.api.supply_refresh import fresh_snapshot, hydrate_candidates
+from apps.api.supply_refresh import classify_supply_blocker, fresh_snapshot, hydrate_candidates, simulation_fit_evidence
 from integrations import supplier_aggregator, supplier_request_manager
 import threading
 
 import pytest
+
+
+def test_readiness_uses_current_distinct_authorized_stock_and_horizon():
+    def offer(supplier, stock, lead):
+        return {"supplier": supplier, "stock": stock, "lead_time_weeks": lead,
+                "stock_verified": True, "is_current": True}
+
+    offers = [offer("DigiKey", 60, 2), offer("DigiKey", 50, 2),
+              offer("Mouser", 40, 10), offer("Unknown", 1000, 0)]
+    assert classify_supply_blocker(offers, "Active", False, 100, 16)["needs_alternates"] is False
+    result = classify_supply_blocker(offers, "Active", False, 100, 8)
+    assert result["reasons"] == ["lead_time_outside_horizon_or_unknown"]
+    assert result["verified_stock"] == 100 and result["within_horizon_stock"] == 60
+    assert classify_supply_blocker(offers, "Obsolete", False, 100, 0)["reasons"] == ["lifecycle_risk"]
+    assert classify_supply_blocker(offers, "Active", True, 101, 0)["reasons"] == [
+        "stock_shortfall", "lifecycle_conflict"]
+    assert classify_supply_blocker([{**offers[0], "is_current": False}], "Active", False, 1, 0)["reasons"] == [
+        "stock_unverified"]
+
+
+def test_hydration_uses_only_matching_compliance_and_lifecycle():
+    def listing(source, maker, rohs, lifecycle):
+        return {"source": source, "provider_status": "ok", "manufacturer_part_number": "ALT",
+                "manufacturer": maker, "stock_total": 100, "lead_time_weeks": 4,
+                "lifecycle_status": lifecycle, "compliance_evidence": {
+                    "rohs": {"reported_value": rohs, "evidence_class": "live-authorized-supplier"}}}
+
+    rows = [listing("DigiKey", "Maker", "RoHS compliant", "Active"),
+            listing("Mouser", "Other", "Not compliant", "Obsolete")]
+    candidate = {"mpn": "ALT", "manufacturer": "Maker", "drop_in_verified": True}
+    hydrated, _ = hydrate_candidates([candidate], lambda *a, **k: {"all_supplier_results": rows}, 50)
+    assert hydrated[0]["lifecycle_status"] == "Active"
+    assert hydrated[0]["rohs_status"] == "Supplier reports RoHS compliant"
+    assert hydrated[0]["rohs_evidence_class"] == "live-authorized-supplier"
+    rows.append(listing("Newark", "Maker", "Not compliant", "Obsolete"))
+    hydrated, _ = hydrate_candidates([candidate], lambda *a, **k: {"all_supplier_results": rows}, 50)
+    assert hydrated[0]["lifecycle_conflict"]
+    assert hydrated[0]["compliance_evidence"]["rohs"]["conflict"]
+
+
+def test_provisional_fit_requires_documented_matching_package_and_family():
+    candidate = {"mpn": "ALT", "manufacturer": "Maker", "comparison_family": "Capacitor",
+                 "comparison_rows": [{"Key": "package", "Status": "Match", "Part A MPN": "ORIG",
+                    "Part B MPN": "ALT", "OriginalSource": "Datasheet p. 2",
+                    "CandidateSource": "Datasheet p. 3"}]}
+    matched = [{"description": "ceramic capacitor"}]
+    assert simulation_fit_evidence(candidate, matched, "ORIG")
+    assert not simulation_fit_evidence(candidate, [{"description": "resistor"}], "ORIG")
+    assert not simulation_fit_evidence(candidate, matched, "OTHER")
+    row = candidate["comparison_rows"][0]
+    row["CandidateSource"] = "supplier catalog"
+    assert not simulation_fit_evidence(candidate, matched, "ORIG")
+    row["CandidateSource"] = "Datasheet p. 3"
+    candidate["comparison_rows"].append({**row, "Key": "rated_voltage", "Status": "Different"})
+    assert not simulation_fit_evidence(candidate, matched, "ORIG")
 
 
 def test_snapshot_expiry_and_missing_context():
