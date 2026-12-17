@@ -618,6 +618,22 @@ def _mlcc_tolerance_from_mpn(mpn: str) -> str:
     return ""
 
 
+
+def _discovery_supplier_evidence(result: dict) -> dict:
+    """Keep the identity-scoped supplier fields needed for later qualification."""
+    from copy import deepcopy
+    from integrations.compliance_evidence import stamp_supplier_compliance_evidence
+
+    evidence = {key: deepcopy(result.get(key)) for key in (
+        "source", "manufacturer_part_number", "manufacturer", "retrieved_at",
+        "retrieval_status", "provider_status", "stock_total", "unit_price",
+        "unit_price_currency", "currency", "lifecycle_status", "lead_time_weeks",
+        "compliance_evidence", "product_detail_url", "description", "package",
+        "primary_category", "architecture", "pin_count", "mounting_style",
+    )}
+    stamp_supplier_compliance_evidence(evidence, str(evidence.get("retrieved_at") or ""))
+    return evidence
+
 def _discovery_row_to_part_data(row: dict) -> dict:
     """Build comparison-ready supplier fields from DigiKey discovery evidence."""
     from src.datasheet_comparison import infer_component_family
@@ -1887,6 +1903,7 @@ def _suggest_alternatives_v2_uncached(
                 ),
                 # Preserve aggregator channel so post-family retained counts stay honest.
                 "discovery_channel": str(result.get("discovery_channel") or "catalog"),
+                "discovery_supplier_evidence": _discovery_supplier_evidence(result),
                 "_discovery_row": dict(result),
             }
         )

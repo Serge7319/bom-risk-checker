@@ -165,6 +165,8 @@ def normalize_candidate_evidence(value: Any, *, original_mpn: str = "") -> list[
             "field_sources": dict(_first(candidate, "field_sources") or {})
             if isinstance(_first(candidate, "field_sources"), dict) else {},
             "supplier_offers": supplier_offers,
+            "discovery_supplier_evidence": dict(candidate.get("discovery_supplier_evidence") or {})
+            if isinstance(candidate.get("discovery_supplier_evidence"), dict) else {},
             "compliance_evidence": dict(_first(candidate, "compliance_evidence") or {})
             if isinstance(_first(candidate, "compliance_evidence"), dict) else {},
             "product_url": _supplier_url(

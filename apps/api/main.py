@@ -3928,6 +3928,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                     "rohs_evidence_class": rohs_source_class,
                     "compliance_evidence": compliance,
                     "field_sources": field_sources,
+                    "discovery_supplier_evidence": candidate.get("discovery_supplier_evidence") or {},
                     "product_url": str(candidate.get("product_url") or ""),
                     "datasheet_url": str(candidate.get("datasheet_url") or ""),
                     "retrieved_at": str(candidate.get("retrieved_at") or exact.get("retrieved_at") or datetime.now(timezone.utc).isoformat()),

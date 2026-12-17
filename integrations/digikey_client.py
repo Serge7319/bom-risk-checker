@@ -484,6 +484,9 @@ def search_digikey_substitutions(part_number: str) -> list[dict]:
                 )
                 continue
 
+            from integrations.compliance_evidence import build_supplier_compliance_evidence
+            maker_name = (str(manufacturer.get("Name") or "") if isinstance(manufacturer, dict)
+                          else str(manufacturer))
             row = {
                 "source": "DigiKey",
                 "evidence_type": "Distributor-listed substitute",
@@ -513,6 +516,11 @@ def search_digikey_substitutions(part_number: str) -> list[dict]:
                 "supplier_part_id": digikey_part_number,
                 "source_url": product_url,
                 "lifecycle_status": lifecycle_status,
+                "lead_time_weeks": _digikey_lead_time_weeks(item),
+                "compliance_evidence": build_supplier_compliance_evidence(
+                    source="DigiKey", product=item, product_url=product_url,
+                    manufacturer=maker_name, mpn=mpn, retrieved_at=retrieved_at,
+                ),
                 "supplier_relationship_evidence": [relationship],
                 "retrieval_status": "ok",
                 "retrieved_at": retrieved_at,
@@ -669,6 +677,9 @@ def search_digikey_catalog_candidates(
                 "datasheet_url": normalized.get("datasheet_url", ""),
                 "digikey_part_number": normalized.get("digikey_part_number", ""),
                 "lifecycle_status": normalized.get("lifecycle_status", "Unknown"),
+                "lead_time_weeks": normalized.get("lead_time_weeks"),
+                "compliance_evidence": normalized.get("compliance_evidence") or {},
+                "unit_price_currency": normalized.get("unit_price_currency") or "",
                 "retrieval_status": "ok",
                 "retrieved_at": retrieved_at,
                 **fields,
