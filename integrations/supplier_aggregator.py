@@ -1667,6 +1667,21 @@ def _parametric_catalog_search_terms(source_part: dict | None) -> list[str]:
         "Inductor": ("inductance", "rated_current", "saturation_current", "package"),
     }
     keys = family_fields.get(family, ())
+    # Supplier descriptions sometimes carry the values when structured
+    # parameters are absent. Extract only explicit unit-bearing tokens.
+    part = dict(part)
+    description = str(part.get("description") or "")
+    if family == "Capacitor":
+        patterns = {
+            "capacitance": r"\b\d+(?:\.\d+)?\s*[uµμnpm]F\b",
+            "rated_voltage": r"\b\d+(?:\.\d+)?\s*V\b",
+            "dielectric": r"\b(?:X[5678][RSLTUV]|C0G|NP0|Y5V|Z5U)\b",
+            "package": r"\b(?:0201|0402|0603|0805|1206|1210|1812|2220)\b",
+        }
+        for key, pattern in patterns.items():
+            match = re.search(pattern, description, re.IGNORECASE)
+            if not part.get(key) and match:
+                part[key] = match.group()
     values: list[str] = []
     for key in keys:
         value = str(part.get(key) or "").strip()
@@ -1795,6 +1810,7 @@ def discover_alternative_candidates(
             status["substitutions"] = "ok"
         except Exception as error:
             status["substitutions"] = "error"
+            status["provider_status"] = classify_provider_exception(error)
             errors.append(sanitize_provider_message(error))
         if targeted_only:
             status["catalog"] = "not_requested"
@@ -1838,7 +1854,7 @@ def discover_alternative_candidates(
         return "DigiKey", status, explicit, catalog, None
 
     def _search_catalog_provider(
-        source_name: str, search_func
+        source_name: str, search_func, query: str | None = None, parametric: bool = False
     ) -> tuple[str, dict, list[dict], list[dict], Exception | None]:
         from integrations.newark_client import NewarkCatalogPartialResultsError
 
@@ -1849,12 +1865,17 @@ def discover_alternative_candidates(
         try:
             candidates = call_supplier_with_retry(
                 search_func,
-                requested,
-                include_family_search=include_family_search,
+                query or requested,
+                include_family_search=False if query else include_family_search,
                 retry_limit=supplier_retry_limit,
                 provider_name=source_name,
                 cache_operation=True,
             )
+            if parametric:
+                candidates = [{**row, "discovery_scope": "parametric_search",
+                               "discovery_query": query,
+                               "evidence_type": "Distributor parametric keyword match"}
+                              for row in candidates if isinstance(row, dict)]
             status.update({
                 "catalog": "ok",
                 "family_search": "ok" if include_family_search else "not_requested",
@@ -1914,18 +1935,52 @@ def discover_alternative_candidates(
     from contextvars import copy_context
 
     with ThreadPoolExecutor(max_workers=3) as executor:
+        catalog_futures = set()
         searches = [
             ("DigiKey", "DIGIKEY_CLIENT_ID", _search_digikey, ()),
             ("Mouser", "MOUSER_API_KEY", _search_catalog_provider, ("Mouser", search_mouser_catalog_candidates)),
             ("Newark", "NEWARK_API_KEY", _search_catalog_provider, ("Newark", search_newark_catalog_candidates)),
         ]
         if targeted_only:
-            # One logical discovery search per blocker. Exact stock hydration is
-            # a separate step and still checks all configured distributors.
-            searches = next(([item] for item in searches if _provider_configured(item[1])), [])
+            # Prefer actual substitute relationships. When unavailable, empty,
+            # or unstocked, search other distributors without waiting for a
+            # throttled DigiKey cooldown. Catalog matches remain unapproved leads.
+            futures = {}
+            def bounded_substitutes():
+                from integrations.supplier_request_manager import supplier_time_budget
+                # Reserve time in the discovery budget for other distributors.
+                with supplier_time_budget(2.5):
+                    return _search_digikey()
+            explicit = executor.submit(copy_context().run, bounded_substitutes)
+            result = explicit.result()
+            futures[explicit] = "DigiKey"
+            status, rows = result[1], result[2]
+            discovery["providers"]["DigiKey"] = dict(status)
+            def stocked(row):
+                try:
+                    required = max(1, int((original_data or {}).get("_discovery_required_units") or 1))
+                    return float(row.get("stock_total") or 0) >= required
+                except (TypeError, ValueError, OverflowError):
+                    return False
+            if status.get("substitutions") != "ok" or not any(stocked(row) for row in rows):
+                terms = _parametric_catalog_search_terms(original_data)
+                query = terms[0] if terms else requested
+                fallbacks = [
+                    ("Mouser", "MOUSER_API_KEY", search_mouser_catalog_candidates),
+                    ("Newark", "NEWARK_API_KEY", search_newark_catalog_candidates),
+                ]
+                if terms and status.get("substitutions") == "ok":
+                    fallbacks.append(("DigiKey", "DIGIKEY_CLIENT_ID", search_digikey_catalog_candidates))
+                for name, credential, search_func in fallbacks:
+                    if _provider_configured(credential):
+                        future = executor.submit(copy_context().run, _search_catalog_provider,
+                                                 name, search_func, query, bool(terms))
+                        futures[future] = name
+                        catalog_futures.add(future)
             discovery["has_incomplete_evidence"] = True
-        futures = {executor.submit(copy_context().run, func, *args): name
-                   for name, _, func, args in searches}
+        else:
+            futures = {executor.submit(copy_context().run, func, *args): name
+                       for name, _, func, args in searches}
         for future in as_completed(futures):
             try:
                 result = future.result()
@@ -1947,8 +2002,14 @@ def discover_alternative_candidates(
                 }
                 result = (source_name, status, [], [], error)
             source_name, status, primary_rows, secondary_rows, failure_exc = result
-            discovery["providers"][source_name] = status
-            if source_name == "DigiKey":
+            if targeted_only and source_name == "DigiKey":
+                if future in catalog_futures:
+                    discovery["providers"][source_name].update(
+                        {key: value for key, value in status.items() if key != "substitutions"}
+                    )
+            else:
+                discovery["providers"][source_name] = status
+            if source_name == "DigiKey" and future not in catalog_futures:
                 explicit_substitutes.extend(primary_rows)
                 catalog_candidates.extend(secondary_rows)
             else:
@@ -2057,7 +2118,7 @@ def discover_alternative_candidates(
     catalog_candidates = _tag_channel(catalog_candidates, "catalog")
 
     manufacturer_filtered_catalog = 0
-    if requested_mfr:
+    if requested_mfr and not targeted_only:
         try:
             from apps.api.manufacturer_identity import manufacturers_match
         except Exception:  # noqa: BLE001

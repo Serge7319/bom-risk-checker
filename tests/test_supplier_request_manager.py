@@ -185,3 +185,18 @@ def test_non_mapping_response_headers_do_not_break_lookup():
     from unittest.mock import Mock
     response = Mock(status_code=200)
     assert manager.supplier_http_request("DigiKey", lambda: response) is response
+
+
+def test_digikey_ceiling_and_shared_backoff(monkeypatch):
+    monkeypatch.setenv("CADIVOR_DIGIKEY_REQUESTS_PER_SECOND", "90")
+    assert manager.provider_interval("DigiKey") == 1
+    state = manager.shared_state()
+    monkeypatch.setattr(state, "reserve", lambda *args: 0)
+    response = SimpleNamespace(status_code=429, headers={})
+    manager.supplier_http_request("DigiKey", lambda: response)
+    first = state.next_at["digikey"] - time.monotonic()
+    manager.supplier_http_request("DigiKey", lambda: response)
+    second = state.next_at["digikey"] - time.monotonic()
+    assert 1 < first <= 2 and 3 < second <= 4
+    manager.supplier_http_request("DigiKey", lambda: SimpleNamespace(status_code=200, headers={}))
+    assert state.failures["digikey"] == 0

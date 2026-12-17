@@ -113,8 +113,84 @@ def simulation_fit_evidence(candidate: dict, matched: list[dict], original_mpn: 
     return package_match
 
 
+def passive_simulation_match(original: dict, offers: list[dict]) -> bool:
+    """Conservative catalog-only fit for simulation, never engineering approval."""
+    from src.datasheet_comparison import infer_component_family
+    from src.parametric_compare import parse_numeric_with_unit
+    from fractions import Fraction
+
+    fields = {
+        "Capacitor": ("capacitance", "rated_voltage", "dielectric", "package"),
+        "Resistor": ("resistance", "tolerance", "power_rating", "package"),
+        "Inductor": ("inductance", "rated_current", "package"),
+    }
+    def enriched(row):
+        description = str(row.get("description") or "")
+        patterns = {
+            "capacitance": r"\b\d+(?:\.\d+)?\s*[uµμnpm]F\b",
+            "rated_voltage": r"\b\d+(?:\.\d+)?\s*V\b",
+            "dielectric": r"\b(?:X[5678][RSLTUV]|C0G|NP0|Y5V|Z5U)\b",
+            "package": r"\b(?:0201|0402|0603|0805|1206|1210|1812|2220)\b",
+            "resistance": r"\b\d+(?:\.\d+)?\s*[kM]?\s*(?:ohms?|Ω)\b",
+            "tolerance": r"±?\d+(?:\.\d+)?\s*%",
+            "power_rating": r"\b\d+(?:/\d+|\.\d+)?\s*[m]?W\b",
+            "inductance": r"\b\d+(?:\.\d+)?\s*[uµμnm]H\b",
+            "rated_current": r"\b\d+(?:\.\d+)?\s*[munµμ]?A\b",
+        }
+        inferred = {key: match.group() for key, pattern in patterns.items()
+                    if (match := re.search(pattern, description, re.IGNORECASE))}
+        return {**inferred, **{key: value for key, value in row.items() if value not in (None, "")}}
+
+    original = enriched(original)
+    family = infer_component_family(original)
+    if family not in fields:
+        return False
+    def equal(key, a, b):
+        if not a or not b:
+            return False
+        if key == "package":
+            def code(value):
+                match = re.match(r"^(0201|0402|0603|0805|1206|1210|1812|2220)(?:\b|$)", str(value).strip())
+                return match.group(1) if match else ""
+            left, right = code(a), code(b)
+            return bool(left and left == right)
+        if key == "dielectric":
+            return str(a).strip().casefold() == str(b).strip().casefold()
+        if key == "tolerance":
+            try:
+                return "%" in str(a) and "%" in str(b) and float(re.search(r"\d+(?:\.\d+)?", str(a)).group()) == float(re.search(r"\d+(?:\.\d+)?", str(b)).group())
+            except (AttributeError, ValueError):
+                return False
+        if key == "power_rating":
+            def watts(value):
+                match = re.fullmatch(r"\s*(\d+(?:\.\d+)?(?:/\d+)?)\s*(m?)W\s*", str(value), re.I)
+                if not match:
+                    return None
+                try:
+                    return float(Fraction(match.group(1))) * (0.001 if match.group(2) else 1)
+                except (ValueError, ZeroDivisionError):
+                    return None
+            av, bv = watts(a), watts(b)
+            return av is not None and bv is not None and math.isclose(av, bv, rel_tol=1e-9)
+        av, au = parse_numeric_with_unit(a)
+        bv, bu = parse_numeric_with_unit(b)
+        return (av is not None and bv is not None and bool(au) and au == bu
+                and math.isclose(av, bv, rel_tol=1e-9, abs_tol=0))
+
+    complete_match = False
+    for offer in offers:
+        candidate = enriched(offer)
+        if infer_component_family(candidate) != family:
+            return False
+        for key in fields[family]:
+            if candidate.get(key) and original.get(key) and not equal(key, original[key], candidate[key]):
+                return False
+        complete_match |= all(equal(key, original.get(key), candidate.get(key)) for key in fields[family])
+    return complete_match
+
+
 def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, required: int,
-                       original_mpn: str = "") -> tuple[list[dict], list[dict]]:
+                       original_mpn: str = "", original_data: dict | None = None) -> tuple[list[dict], list[dict]]:
     """Refresh up to two candidate identities; stock alone never establishes fit."""
     def score(candidate):
         try:
@@ -203,9 +279,14 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
             currencies = {str(offer.get("unit_price_currency") or offer.get("currency") or "").upper() for _, offer in priced}
             best_price, price_offer = min(priced, key=lambda item: item[0]) if priced and len(currencies) == 1 and "" not in currencies else (None, {})
             identity_verified = bool(matched)
-            simulation_fit = simulation_fit_evidence(candidate, matched, original_mpn)
+            document_fit = simulation_fit_evidence(candidate, matched, original_mpn)
+            catalog_fit = bool(original_data and original_mpn and sum(stocks.values()) >= max(1, required)
+                               and passive_simulation_match(original_data, matched))
+            simulation_fit = document_fit or catalog_fit
             candidate.update({"source_identity_verified": identity_verified,
                               "simulation_fit_verified": simulation_fit,
+                              "simulation_fit_basis": "datasheet_package" if document_fit else
+                                  "category_package_value_match" if catalog_fit else "",
                               "stock": sum(stocks.values()) if stocks else None,
                               "stock_verified": bool(stocks),
                               "supplier_diagnostics": diag,

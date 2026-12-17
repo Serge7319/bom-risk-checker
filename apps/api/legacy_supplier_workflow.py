@@ -192,6 +192,8 @@ def _part_analysis(
     from src.risk_engine import calculate_risk
 
     part = dict(part_data) if isinstance(part_data, Mapping) else _part_data_for_row(row)
+    if reuse_original_data:
+        part["_discovery_required_units"] = max(1, int(row.get("required_units") or 1))
     mpn = str(row.get("mpn") or row.get("mpn_normalized") or "").strip()
     normalized = str(row.get("mpn_normalized") or mpn).strip()
     requested_manufacturer = str(part.get("bom_manufacturer") or "").strip()

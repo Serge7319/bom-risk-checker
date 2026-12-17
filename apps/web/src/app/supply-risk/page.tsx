@@ -1,6 +1,6 @@
 "use client";
 
-import { bestBlockerMitigation, formatLeadWeeks, mitigationRationale, rankSupplyDiscovery, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
+import { bestBlockerMitigation, formatLeadWeeks, mitigationGapReason, mitigationRationale, rankSupplyDiscovery, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
 import { approvedEdrOffers, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -400,7 +400,7 @@ function SupplyRiskInner() {
       mitigations.push({
         id: `${key}:live-alternate:${mpnKey(candidate.mpn)}`,
         kind: "live-alternate",
-        label: `${String(candidate.mpn)} · ${candidate.drop_in_verified ? "verified drop-in" : "provisional fit"} · ${Math.floor(stock).toLocaleString()} available`,
+        label: `${String(candidate.mpn)} · ${candidate.drop_in_verified ? "verified drop-in" : candidate.simulation_fit_basis === "category_package_value_match" ? "provisional category / package / value match" : "provisional fit"} · ${Math.floor(stock).toLocaleString()} available`,
         mpn: String(candidate.mpn),
         manufacturer: String(candidate.manufacturer || ""),
         supplier: String(candidate.source || "Authorized supplier"),
@@ -1196,7 +1196,7 @@ function SupplyRiskInner() {
                         <td><strong>{part.mpn}</strong><small>{cleanUserText(part.manufacturer || "Manufacturer not recorded")} · {part.quantityPerBuild.toLocaleString()} per build</small></td>
                         <td><div className="cv-supply-badges">{riskBadges.length ? riskBadges.map((badge) => <span key={badge} className={`cv-cost-pill ${badge === "Stock unverified" || badge === "Obsolete / EOL" ? "amber" : "blue"}`}>{badge}</span>) : <span className="cv-cost-pill green">No active trigger</span>}</div></td>
                         <td><strong>Req: {required.toLocaleString()}</strong><small>Avail: {available === null ? "Not recorded" : available.toLocaleString()} · {part.shortage === null ? "Shortfall unknown" : `Short ${part.shortage.toLocaleString()}`}</small></td>
-                        <td><strong>{selected?.label || recommended?.label || "No supplier option found"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} within horizon` : "Add on-hand or broker stock to model a mitigation"}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : null}{!selected && (part.shortfall || part.lifecycleRisk || part.unverified || !recommended) ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Enter Warehouse / Broker Stock</button> : null}</td>
+                        <td><strong>{selected?.label || recommended?.label || "No eligible mitigation"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} within horizon` : mitigationGapReason(liveEvidenceByKey[part.key])}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : null}{!selected && (part.shortfall || part.lifecycleRisk || part.unverified || !recommended) ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Enter Warehouse / Broker Stock</button> : null}</td>
                         <td>{part.leadWeeks === null ? "Not recorded" : selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${formatLeadWeeks(part.leadWeeks)} → ${formatLeadWeeks(selected.leadWeeks)}` : formatLeadWeeks(part.leadWeeks)}<small>{selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${selected.supplier} snapshot` : "Saved analysis"}</small></td>
                         <td><strong className={delta === null ? "" : delta <= 0 ? "cv-cost-positive" : "cv-cost-caution"}>{delta === null ? "Not recorded" : `${delta >= 0 ? "+" : "−"}${formatMoney(Math.abs(delta), part.currency)}`}</strong><small>at target build qty</small></td>
                         <td><span className={`cv-cost-pill ${part.unverified || part.lifecycleRisk || selected?.manual ? "amber" : "green"}`}>{part.lifecycleRisk ? part.lifecycle : selected?.manual ? "User-entered · verify" : part.unverified ? "Needs verification" : "Recorded"}</span><small>{part.sourceCount === null ? "Source count unknown" : `${part.sourceCount} source${part.sourceCount === 1 ? "" : "s"}`} · {cleanUserText(selected?.manual ? "manual stock is not verified" : part.stockEvidenceStatus)}</small></td>
