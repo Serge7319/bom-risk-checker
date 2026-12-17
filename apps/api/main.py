@@ -3934,7 +3934,8 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                 })
         if analysis:
             alternates, candidate_diagnostics = hydrate_candidates(
-                alternates, _part_data_for_row, int(row.get("required_units") or 0), original_mpn=mpn
+                alternates, _part_data_for_row, int(row.get("required_units") or 0),
+                original_mpn=mpn, original_data=exact
             )
         else:
             candidate_diagnostics = []
