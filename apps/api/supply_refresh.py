@@ -189,6 +189,26 @@ def passive_simulation_match(original: dict, offers: list[dict]) -> bool:
     return complete_match
 
 
+
+def _current_discovery_offer(candidate: dict, mpn: str, maker: str) -> dict | None:
+    """Reuse only recent, identity-scoped supplier catalog observations."""
+    offer = candidate.get("discovery_supplier_evidence")
+    if not isinstance(offer, dict) or not supplier_family(offer.get("source")):
+        return None
+    if str(offer.get("retrieval_status") or offer.get("provider_status") or "").casefold() not in {"ok", "available"}:
+        return None
+    if (normalize_part_number(str(offer.get("manufacturer_part_number") or "")) != normalize_part_number(mpn)
+            or not manufacturers_match(maker, str(offer.get("manufacturer") or ""), mpn=mpn)):
+        return None
+    try:
+        observed = datetime.fromisoformat(str(offer.get("retrieved_at") or "").replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - observed).total_seconds()
+        if not 0 <= age <= SNAPSHOT_MAX_AGE_SECONDS:
+            return None
+    except (ValueError, TypeError):
+        return None
+    return {**offer, "provider_status": "ok"}
+
 def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, required: int,
                        original_mpn: str = "", original_data: dict | None = None) -> tuple[list[dict], list[dict]]:
     """Refresh up to two candidate identities; stock alone never establishes fit."""
@@ -224,9 +244,20 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
             continue
         checked += 1
         try:
-            with supplier_time_budget(SUPPLIER_BUDGET_SECONDS):
-                exact = lookup({"mpn": mpn, "manufacturer": maker}, force_refresh=False, supplier_retry_limit=0)
-            rows = exact.get("all_supplier_results") or []
+            lookup_error = ""
+            try:
+                with supplier_time_budget(SUPPLIER_BUDGET_SECONDS):
+                    exact = lookup({"mpn": mpn, "manufacturer": maker}, force_refresh=False, supplier_retry_limit=0)
+                rows = exact.get("all_supplier_results") or []
+            except Exception as exc:
+                exact, rows = {}, []
+                lookup_error = "api_timeout" if isinstance(exc, TimeoutError) else "hydration_failed"
+            discovery_offer = _current_discovery_offer(candidate, mpn, maker)
+            # Discovery and exact lookup may observe different fields. Keep both
+            # identity-matched observations for conflict detection, counting
+            # each supplier's stock only once below.
+            if discovery_offer:
+                rows = [*rows, discovery_offer]
             diag = supplier_stock_diagnostics(mpn, maker, rows, str(exact.get("retrieved_at") or ""))
             stocks = {}
             matched = []
@@ -242,19 +273,21 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
                 try:
                     stock = int(float(offer["stock_total"]))
                     if stock >= 0:
-                        stocks[supplier] = max(stocks.get(supplier, 0), stock)
+                        # Exact lookup rows precede the older discovery snapshot.
+                        # Never count a second listing for the same distributor.
+                        stocks.setdefault(supplier, stock)
                 except (KeyError, TypeError, ValueError, OverflowError):
                     continue
             # Aggregate only the same identity-validated authorized listings.
             # An unrelated listing must never supply lifecycle or compliance.
             from integrations.supplier_aggregator import _aggregate_compliance_evidence, _resolve_lifecycle
             compliance = _aggregate_compliance_evidence(matched)
-            lifecycle, _, lifecycle_conflict = _resolve_lifecycle(matched)
+            lifecycle, lifecycle_evidence, lifecycle_conflict = _resolve_lifecycle(matched)
             rohs = compliance.get("rohs") or {}
             leads = []
             priced = []
             stock_dates = []
-            missing_stock_lead = False
+            lead_stock_by_supplier = {}
             for offer in matched:
                 try:
                     has_stock = float(offer.get("stock_total") or 0) > 0
@@ -266,10 +299,13 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
                     lead = float(offer["lead_time_weeks"])
                     if has_stock and math.isfinite(lead) and lead >= 0:
                         leads.append(lead)
-                    elif has_stock:
-                        missing_stock_lead = True
+                        supplier = supplier_family(offer.get("source") or offer.get("supplier"))
+                        lead_stock_by_supplier[supplier] = max(
+                            lead_stock_by_supplier.get(supplier, 0),
+                            min(stocks.get(supplier, 0), int(float(offer.get("stock_total") or 0)))
+                        )
                 except (KeyError, TypeError, ValueError, OverflowError):
-                    missing_stock_lead |= has_stock
+                    pass
                 try:
                     price = float(offer["unit_price"])
                     if math.isfinite(price) and price > 0:
@@ -291,7 +327,9 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
                               "stock_verified": bool(stocks),
                               "supplier_diagnostics": diag,
                               "retrieved_at": min(stock_dates) if stock_dates else exact.get("retrieved_at") or "",
-                              "lead_time_weeks": max(leads) if leads and not missing_stock_lead else None,
+                              "lead_time_weeks": max(leads) if leads and sum(lead_stock_by_supplier.values()) >= max(1, required) else None,
+                              "lifecycle_evidence": lifecycle_evidence,
+                              "qualification_lookup_error": lookup_error,
                               "unit_price": best_price,
                               "currency": price_offer.get("unit_price_currency") or price_offer.get("currency") or "USD",
                               "lifecycle_status": lifecycle,
@@ -302,7 +340,9 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
             reason = ("identity_unverified" if not identity_verified else
                       "stock_verified" if stocks and sum(stocks.values()) >= required else
                       "insufficient_stock" if stocks else "stock_unverified")
-            if not candidate.get("drop_in_verified") and not simulation_fit:
+            if lookup_error and not matched:
+                reason = lookup_error
+            if not (lookup_error and not matched) and not candidate.get("drop_in_verified") and not simulation_fit:
                 reason += "; qualification_required"
             elif simulation_fit and not candidate.get("drop_in_verified"):
                 reason += "; provisional_fit_review_required"
