@@ -54,7 +54,10 @@ def classify_supply_blocker(offers: list[dict], lifecycle: Any, conflict: bool,
         reasons.append("lifecycle_conflict")
     elif re.search(r"obsolete|eol|nrnd|not recommended", str(lifecycle or ""), re.I):
         reasons.append("lifecycle_risk")
-    return {"needs_alternates": bool(reasons), "reasons": reasons,
+    # A horizon-only shortfall remains a planning warning. It must not
+    # trigger catalog searches for an otherwise stocked, active part.
+    discovery_reasons = {"stock_unverified", "stock_shortfall", "lifecycle_conflict", "lifecycle_risk"}
+    return {"needs_alternates": any(reason in discovery_reasons for reason in reasons), "reasons": reasons,
             "verified_stock": sum(stocks.values()) if stocks else None,
             "within_horizon_stock": sum(usable.values()) if stocks else None}
 
