@@ -1,5 +1,6 @@
 import re
 
+from integrations.supplier_request_manager import supplier_http_request
 import requests
 
 from integrations.stock_coercion import parse_stock_total
@@ -159,7 +160,7 @@ def _mouser_search_parts(
     """Return catalog rows and whether the distributor request failed."""
     url = f"https://api.mouser.com/api/v1/search/{endpoint}?apiKey={api_key}"
     try:
-        response = requests.post(url, json=payload, timeout=15)
+        response = supplier_http_request("Mouser", requests.post, url, json=payload, timeout=15)
         response.raise_for_status()
         data = response.json()
     except Exception as exc:

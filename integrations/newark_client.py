@@ -6,6 +6,7 @@ from src.parsing.electrical_extractors import (
     extract_current_na,
     extract_current_ma,
 )
+from integrations.supplier_request_manager import supplier_http_request
 import requests
 from dotenv import load_dotenv
 
@@ -40,7 +41,7 @@ def search_newark_by_part_number(part_number: str) -> dict:
         "term": f"manuPartNum:{requested_part_number}",
     }
 
-    response = requests.get(url, params=params, timeout=15)
+    response = supplier_http_request("Newark", requests.get, url, params=params, timeout=15)
     response.raise_for_status()
 
     data = response.json()
@@ -66,13 +67,52 @@ def search_newark_by_part_number(part_number: str) -> dict:
             ),
             None,
         )
+        # A packaging suffix alone cannot establish component identity. Only
+        # accept a variant when the provider separately supplies the base MPN.
+        packaging_mpn = ""
+        if matched_part_number is None:
+            base = str(product.get("baseManufacturerPartNumber") or "").strip()
+            if base and normalize_part_number(base) == requested_match:
+                for candidate in candidate_part_numbers:
+                    candidate = str(candidate or "").strip()
+                    if re.fullmatch(re.escape(base) + r"(?:-TR|-CT|-RL|RL)", candidate, re.I):
+                        matched_part_number = base
+                        packaging_mpn = candidate
+                        break
         if matched_part_number is not None:
             normalized_product = normalize_newark_product(product)
             normalized_product["manufacturer_part_number"] = matched_part_number
+            if packaging_mpn:
+                normalized_product["supplier_packaging_mpn"] = packaging_mpn
+                normalized_product["packaging_identity_basis"] = "provider_explicit_base_mpn"
             normalized_product["requested_part_number"] = requested_part_number
             normalized_product["retrieved_at"] = _utc_now_iso()
             return normalized_product
 
+    if not requested_part_number.endswith(("*", "?")):
+        # Newark may index packaging variants separately. A wildcard result
+        # remains ineligible unless it carries the explicit base identity above.
+        params["term"] = f"manuPartNum:{requested_part_number}*"
+        response = supplier_http_request("Newark", requests.get, url, params=params, timeout=15)
+        response.raise_for_status()
+        data = response.json()
+        products = (data.get("manufacturerPartNumberSearchReturn", {}).get("products", [])
+                    or data.get("keywordSearchReturn", {}).get("products", []))
+        for product in products if isinstance(products, list) else []:
+            if not isinstance(product, dict):
+                continue
+            base = str(product.get("baseManufacturerPartNumber") or "").strip()
+            if not base or normalize_part_number(base) != requested_match:
+                continue
+            for field in ("translatedManufacturerPartNumber", "manufacturerPartNumber"):
+                candidate = str(product.get(field) or "").strip()
+                if re.fullmatch(re.escape(base) + r"(?:-TR|-CT|-RL|RL)", candidate, re.I):
+                    result = normalize_newark_product(product)
+                    result.update(manufacturer_part_number=base, requested_part_number=requested_part_number,
+                                  supplier_packaging_mpn=candidate,
+                                  packaging_identity_basis="provider_explicit_base_mpn",
+                                  retrieved_at=_utc_now_iso())
+                    return result
     return default_newark_result(requested_part_number)
 
 
@@ -144,7 +184,7 @@ def lookup_newark_official_listing_url(
         "term": f"id:{order_code}",
     }
     http = session or requests
-    response = http.get(
+    response = supplier_http_request("Newark", http.get,
         "https://api.element14.com/catalog/products",
         params=params,
         timeout=15,
@@ -335,7 +375,7 @@ def search_newark_catalog_candidates(
             "term": f"any:{term}",
         }
         try:
-            response = requests.get(
+            response = supplier_http_request("Newark", requests.get,
                 "https://api.element14.com/catalog/products",
                 params=params,
                 timeout=15,
@@ -549,6 +589,9 @@ def normalize_newark_product(product: dict) -> dict:
     }
     from integrations.compliance_evidence import build_supplier_compliance_evidence
 
+    normalized["packaging"] = extract_nested_value(product, ["packaging", "packagingType"]) or ""
+    normalized["minimum_order_quantity"] = product.get("minimumOrderQuantity") or product.get("minOrderQuantity")
+    normalized["pack_quantity"] = product.get("orderMultiple") or product.get("packSize")
     normalized["compliance_evidence"] = build_supplier_compliance_evidence(
         source="Newark",
         product=product,

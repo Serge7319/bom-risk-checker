@@ -67,7 +67,7 @@ jobs:
       - name: Test buying strategies and EDR eligibility
         run: node --experimental-strip-types --test apps/web/tests/*.test.mjs
       - name: Test portfolio query and shared supply evidence
-        run: python -m pytest tests/test_live_portfolio_and_supply_scenarios.py tests/test_shared_supply_evidence.py tests/test_edr_buying_evidence.py tests/test_supply_diagnostics.py -q
+        run: python -m pytest tests/test_live_portfolio_and_supply_scenarios.py tests/test_shared_supply_evidence.py tests/test_edr_buying_evidence.py tests/test_supply_diagnostics.py tests/test_supplier_request_manager.py tests/test_newark_packaging_identity.py tests/test_supply_refresh_stages.py -q
 
       - name: Build Next.js web app
         run: npm run build --prefix apps/web
@@ -143,3 +143,27 @@ jobs:
 
       - name: Run Supabase query schema compatibility tests
         run: python -m unittest tests.test_workspace_schema_columns
+
+  supplier-coordination-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cadivor_test
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: cadivor_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cadivor_test -d cadivor_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CADIVOR_TEST_SUPPLIER_POSTGRES_URL: postgresql://cadivor_test:local_test_only@127.0.0.1:5432/cadivor_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pytest streamlit==1.60.0 'psycopg[binary]>=3.1,<4'
+      - run: python -m pytest tests/test_supplier_request_manager.py -q

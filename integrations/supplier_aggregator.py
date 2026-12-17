@@ -4,8 +4,8 @@ from email.utils import parsedate_to_datetime
 import re
 import threading
 import time
+import random
 
-from src.runtime_cache import cache_data
 
 from integrations.pin_count import sanitize_stored_pin_count
 from integrations.stock_coercion import parse_stock_total
@@ -83,11 +83,11 @@ def _retryable_supplier_status(value: object) -> tuple[int | None, object | None
         status_code = int(status) if status is not None else None
     except (TypeError, ValueError):
         status_code = None
-    if status_code not in {429, 503}:
+    if status_code not in {429, 500, 502, 503, 504}:
         cause = getattr(value, "cause", None)
         if cause is not None and cause is not value:
             return _retryable_supplier_status(cause)
-    return (status_code if status_code in {429, 503} else None), headers
+    return (status_code if status_code in {429, 500, 502, 503, 504} else None), headers
 
 
 def _supplier_retry_delay(retry_index: int, headers: object | None) -> float:
@@ -107,7 +107,7 @@ def _supplier_retry_delay(retry_index: int, headers: object | None) -> float:
             except (TypeError, ValueError, OverflowError):
                 delay = None
     if delay is None:
-        delay = 0.75 * (2 ** retry_index)
+        delay = random.uniform(0.5, 1.5) * 0.75 * (2 ** retry_index)
     # Honor a provider's Retry-After window when it is reasonable, and bound
     # malformed or extreme values so one request cannot stall an entire BOM.
     return max(0.0, min(60.0, delay))
@@ -118,6 +118,7 @@ def call_supplier_with_retry(
     *args,
     retry_limit: int | None = None,
     provider_name: str = "",
+    cache_operation: bool = False,
     **kwargs,
 ):
     """Run a supplier API operation under the shared concurrency and retry policy.
@@ -126,6 +127,23 @@ def call_supplier_with_retry(
     recorded as unavailable instead of holding the whole report in backoff.
     Other callers keep the established retry policy.
     """
+    if cache_operation:
+        from integrations.supplier_request_manager import cached_supplier_operation
+        def valid_candidates(result):
+            return (isinstance(result, list) and bool(result)
+                    and all(isinstance(row, dict) and not row.get("error")
+                            and row.get("status_code") not in (429, 500, 502, 503, 504)
+                            and row.get("http_status") not in (429, 500, 502, 503, 504)
+                            and row.get("provider_status") in (None, PROVIDER_AVAILABLE)
+                            for row in result))
+        return cached_supplier_operation(
+            provider_name, "discovery:" + getattr(lookup_func, "__name__", "lookup"),
+            [args, kwargs],
+            lambda: call_supplier_with_retry(
+                lookup_func, *args, retry_limit=retry_limit, provider_name=provider_name, **kwargs
+            ),
+            valid_candidates,
+        )
     max_retries = (
         _SUPPLIER_RETRY_LIMIT
         if retry_limit is None
@@ -144,15 +162,22 @@ def call_supplier_with_retry(
                         result = lookup_func(*args, **kwargs)
         except Exception as exc:
             status, headers = _retryable_supplier_status(exc)
-            if status is None or retry_index >= max_retries:
+            try:
+                from requests.exceptions import Timeout as RequestsTimeout
+                timed_out = isinstance(exc, (TimeoutError, RequestsTimeout))
+            except ImportError:
+                timed_out = isinstance(exc, TimeoutError)
+            delay = _supplier_retry_delay(retry_index, headers)
+            if (status is None and not timed_out) or retry_index >= max_retries or delay > 8:
                 raise
         else:
             status, headers = _retryable_supplier_status(result)
-            if status is None or retry_index >= max_retries:
+            delay = _supplier_retry_delay(retry_index, headers)
+            if status is None or retry_index >= max_retries or delay > 8:
                 return result
-        # The semaphore is released before waiting, so other provider calls can
-        # use the slot while this operation backs off.
-        time.sleep(_supplier_retry_delay(retry_index, headers))
+        # Release concurrency slots before backoff. Long Retry-After windows
+        # are recorded by the HTTP layer and surfaced without holding a worker.
+        time.sleep(delay)
 
 try:
     from integrations.newark_client import search_newark_by_part_number
@@ -362,10 +387,34 @@ def _invoke_supplier_lookup(
                 return lookup_func(part_number, **kwargs)
         return lookup_func(part_number)
 
-    return call_supplier_with_retry(
-        call_once,
-        retry_limit=retry_limit,
-        provider_name=source_name,
+    from integrations.supplier_request_manager import cached_supplier_lookup
+
+    def valid(result):
+        if requested_mfr:
+            if not isinstance(result, dict):
+                return False
+            try:
+                from apps.api.manufacturer_identity import manufacturers_match
+                if not manufacturers_match(requested_mfr, result.get("manufacturer"), mpn=part_number):
+                    return False
+            except Exception:
+                return False
+        return (
+            isinstance(result, dict)
+            and not result.get("error")
+            and result.get("stock_total") is not None
+            and result.get("status_code") not in (429, 500, 502, 503, 504)
+            and result.get("provider_status") in (None, PROVIDER_AVAILABLE)
+            and bool(result.get("manufacturer_part_number"))
+            and _supplier_result_matches_request(source_name, part_number, result)
+        )
+
+    return cached_supplier_lookup(
+        source_name, part_number, requested_mfr,
+        lambda: call_supplier_with_retry(
+            call_once, retry_limit=retry_limit, provider_name=source_name,
+        ),
+        valid,
     )
 
 
@@ -1520,19 +1569,27 @@ def _get_best_part_data_uncached(
     return best_result
 
 
-@cache_data(ttl=300, show_spinner=False)
 def get_best_part_data(
     part_number: str,
     manufacturer: str = "",
     *,
     supplier_retry_limit: int | None = None,
 ) -> dict:
-    """Return cached supplier evidence for routine report and workspace reads."""
+    """Aggregate independently cached provider evidence, including current failures."""
     return _get_best_part_data_uncached(
         part_number,
         manufacturer,
         supplier_retry_limit=supplier_retry_limit,
     )
+
+
+# Compatibility for existing local test and development cache resets.
+def _clear_local_supplier_cache():
+    from integrations.supplier_request_manager import clear_local_cache
+    clear_local_cache()
+
+
+get_best_part_data.clear = _clear_local_supplier_cache
 
 
 def refresh_best_part_data(
@@ -1725,6 +1782,7 @@ def discover_alternative_candidates(
                 primary_query,
                 retry_limit=supplier_retry_limit,
                 provider_name="DigiKey",
+                cache_operation=True,
             )
             status["substitutions"] = "ok"
         except Exception as error:
@@ -1740,6 +1798,7 @@ def discover_alternative_candidates(
                 additional_search_terms=additional or None,
                 retry_limit=supplier_retry_limit,
                 provider_name="DigiKey",
+                cache_operation=True,
             )
             status["catalog"] = "ok"
             status["parametric_search"] = "ok" if parametric_terms else "not_requested"
@@ -1781,6 +1840,7 @@ def discover_alternative_candidates(
                 include_family_search=include_family_search,
                 retry_limit=supplier_retry_limit,
                 provider_name=source_name,
+                cache_operation=True,
             )
             status.update({
                 "catalog": "ok",
@@ -2148,7 +2208,6 @@ def discover_alternative_candidates(
     return discovery
 
 
-@cache_data(ttl=300, show_spinner=False)
 def search_supplier_alternatives(part_number: str) -> list[dict]:
     """Return ranked supplier evidence without treating catalog matches as direct substitutes.
 

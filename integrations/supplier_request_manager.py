@@ -1,0 +1,265 @@
+"""Shared supplier coordination.
+
+Postgres coordinates requests across API replicas when the workspace database is
+configured. Local development uses the same interface with process-local state.
+Only validated lookup payloads enter the evidence cache. Provider cooldowns are
+separate from that cache and never turn errors into stock observations.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import os
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+
+_LOG = logging.getLogger(__name__)
+_TTL = 900
+_SCHEMA_LOCK = threading.Lock()
+_SCHEMA_READY: set[str] = set()
+_LAST_PRUNE: dict[str, float] = {}
+
+
+def _key(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def retry_after_seconds(headers, default: float = 2.0) -> float:
+    raw = (headers or {}).get("Retry-After") or (headers or {}).get("retry-after")
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+        return max(0.0, min(value, 604800.0)) if math.isfinite(value) else default
+    except (TypeError, ValueError):
+        try:
+            date = parsedate_to_datetime(str(raw))
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return default
+
+
+def provider_interval(provider: str) -> float:
+    name = "".join(c for c in provider.upper() if c.isalnum())
+    raw = os.getenv(f"CADIVOR_{name}_REQUESTS_PER_SECOND", "2")
+    try:
+        rate = float(raw)
+        if not 0 < rate <= 100:
+            raise ValueError()
+    except ValueError:
+        raise ValueError(f"Invalid rate configuration for {name}") from None
+    return 1.0 / rate
+
+
+class LocalState:
+    def __init__(self):
+        self.guard = threading.Lock()
+        self.values = {}
+        self.next_at = {}
+        self.locks = {}
+
+    def get(self, key):
+        with self.guard:
+            item = self.values.get(key)
+            if item and item[0] > time.monotonic():
+                return json.loads(item[1])
+            self.values.pop(key, None)
+        return None
+
+    def put(self, key, value, ttl):
+        with self.guard:
+            now = time.monotonic()
+            if len(self.values) >= 4096:
+                self.values = {k: v for k, v in self.values.items() if v[0] > now}
+                if len(self.values) >= 4096:
+                    self.values.pop(next(iter(self.values)))
+            self.values[key] = (now + ttl, json.dumps(value))
+
+    @contextmanager
+    def flight(self, key, timeout):
+        with self.guard:
+            lock, count = self.locks.get(key, (threading.Lock(), 0))
+            self.locks[key] = (lock, count + 1)
+        acquired = lock.acquire(timeout=timeout)
+        try:
+            if not acquired:
+                raise TimeoutError("Supplier lookup is already in progress")
+            yield
+        finally:
+            if acquired:
+                lock.release()
+            with self.guard:
+                _, count = self.locks[key]
+                if count == 1:
+                    del self.locks[key]
+                else:
+                    self.locks[key] = (lock, count - 1)
+
+    def reserve(self, provider, interval):
+        with self.guard:
+            now = time.monotonic()
+            delay = self.next_at.get(provider, 0) - now
+            if delay <= 0:
+                self.next_at[provider] = now + interval
+                return 0.0
+            return delay
+
+    def defer(self, provider, seconds):
+        with self.guard:
+            self.next_at[provider] = max(self.next_at.get(provider, 0), time.monotonic() + seconds)
+
+
+class PostgresState:
+    def __init__(self, dsn):
+        self.dsn = dsn
+
+    def connect(self):
+        import psycopg
+        return psycopg.connect(self.dsn, autocommit=True, connect_timeout=5)
+
+    def ensure(self):
+        with _SCHEMA_LOCK:
+            if self.dsn in _SCHEMA_READY:
+                return
+            with self.connect() as conn, conn.transaction():
+                conn.execute("SELECT pg_advisory_xact_lock(1748293101)")
+                conn.execute("""CREATE TABLE IF NOT EXISTS cadivor_supplier_cache (
+                    cache_key text PRIMARY KEY, payload jsonb NOT NULL, expires_at timestamptz NOT NULL)""")
+                conn.execute("CREATE INDEX IF NOT EXISTS cadivor_supplier_cache_expiry ON cadivor_supplier_cache (expires_at)")
+                conn.execute("DELETE FROM cadivor_supplier_cache WHERE expires_at < clock_timestamp()")
+                conn.execute("""CREATE TABLE IF NOT EXISTS cadivor_supplier_pacing (
+                    provider text PRIMARY KEY, next_at timestamptz NOT NULL)""")
+            _SCHEMA_READY.add(self.dsn)
+
+    def get(self, key):
+        with self.connect() as conn:
+            row = conn.execute("SELECT payload FROM cadivor_supplier_cache WHERE cache_key=%s AND expires_at > clock_timestamp()", (key,)).fetchone()
+            return row[0] if row else None
+
+    def put(self, key, value, ttl):
+        with self.connect() as conn:
+            conn.execute("""INSERT INTO cadivor_supplier_cache VALUES (%s,%s::jsonb,clock_timestamp() + %s * interval '1 second')
+                ON CONFLICT (cache_key) DO UPDATE SET payload=EXCLUDED.payload, expires_at=EXCLUDED.expires_at""",
+                (key, json.dumps(value), ttl))
+            with _SCHEMA_LOCK:
+                now = time.monotonic()
+                prune = now - _LAST_PRUNE.get(self.dsn, 0) > 300
+                if prune:
+                    _LAST_PRUNE[self.dsn] = now
+            if prune:
+                conn.execute("DELETE FROM cadivor_supplier_cache WHERE expires_at < clock_timestamp()")
+
+    @contextmanager
+    def flight(self, key, timeout):
+        lock_id = int.from_bytes(bytes.fromhex(key[:16]), "big", signed=True)
+        with self.connect() as conn:
+            deadline = time.monotonic() + timeout
+            while not conn.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,)).fetchone()[0]:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Supplier lookup is already in progress")
+                time.sleep(0.15)
+            try:
+                yield
+            finally:
+                conn.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
+
+    def reserve(self, provider, interval):
+        with self.connect() as conn:
+            row = conn.execute("""INSERT INTO cadivor_supplier_pacing VALUES (%s, clock_timestamp() + %s * interval '1 second')
+                ON CONFLICT (provider) DO UPDATE SET next_at=EXCLUDED.next_at
+                WHERE cadivor_supplier_pacing.next_at <= clock_timestamp() RETURNING next_at""", (provider, interval)).fetchone()
+            if row:
+                return 0.0
+            row = conn.execute("SELECT greatest(0, extract(epoch FROM next_at - clock_timestamp())) FROM cadivor_supplier_pacing WHERE provider=%s", (provider,)).fetchone()
+            return float(row[0]) if row else 0.01
+
+    def defer(self, provider, seconds):
+        with self.connect() as conn:
+            conn.execute("""INSERT INTO cadivor_supplier_pacing VALUES (%s, clock_timestamp() + %s * interval '1 second')
+                ON CONFLICT (provider) DO UPDATE SET next_at=greatest(cadivor_supplier_pacing.next_at, EXCLUDED.next_at)""", (provider, seconds))
+
+
+_LOCAL = LocalState()
+
+
+def shared_state():
+    dsn = (os.getenv("CADIVOR_MIGRATION_DATABASE_URL") or "").strip()
+    if not dsn:
+        if os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_ENVIRONMENT_ID"):
+            raise RuntimeError("Shared supplier coordination requires CADIVOR_MIGRATION_DATABASE_URL")
+        return _LOCAL
+    state = PostgresState(dsn)
+    state.ensure()
+    return state
+
+
+def cached_supplier_operation(provider, namespace, arguments, operation, valid):
+    """Single-flight successful provider responses without caching failures."""
+    state = shared_state()
+    key = _key("supplier-v3", provider.casefold(), namespace, arguments)
+    cached = state.get(key)
+    if cached is not None:
+        return cached
+    with state.flight(key, 65):
+        cached = state.get(key)
+        if cached is not None:
+            return cached
+        result = operation()
+        if valid(result):
+            try:
+                state.put(key, result, _TTL)
+            except (TypeError, ValueError):
+                _LOG.warning("Supplier result is not JSON serializable")
+        return result
+
+
+def cached_supplier_lookup(provider, mpn, manufacturer, operation, valid):
+    return cached_supplier_operation(
+        provider, "exact", [str(mpn).strip().upper(), str(manufacturer).strip().casefold()],
+        operation, valid,
+    )
+
+
+def supplier_http_request(provider, request, *args, **kwargs):
+    """Pace each actual HTTP request, including catalog pagination and token calls."""
+    state = shared_state()
+    interval = provider_interval(provider)
+    deadline = time.monotonic() + 65
+    while True:
+        delay = state.reserve(provider.casefold(), interval)
+        if not delay:
+            break
+        if delay > 5 or time.monotonic() + delay > deadline:
+            raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
+        time.sleep(max(0.01, min(delay, 1.0)))
+    response = request(*args, **kwargs)
+    headers = getattr(response, "headers", None) or {}
+    if getattr(response, "status_code", None) in (429, 503):
+        state.defer(provider.casefold(), retry_after_seconds(headers))
+    # DigiKey publishes separate minute and daily quota windows in seconds.
+    # Stop issuing calls when a successful response consumes the last slot.
+    if provider.casefold() == "digikey" and hasattr(headers, "items"):
+        normalized = {str(k).casefold(): v for k, v in headers.items()}
+        for remaining, reset in (("x-burstlimit-remaining", "x-burstlimit-reset"),
+                                 ("x-ratelimit-remaining", "x-ratelimit-reset")):
+            try:
+                if int(normalized[remaining]) <= 0:
+                    seconds = float(normalized[reset])
+                    if math.isfinite(seconds) and seconds > 0:
+                        state.defer(provider.casefold(), min(seconds, 604800.0))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                pass
+    return response
+
+
+def clear_local_cache():
+    """Clear development state without touching shared production evidence."""
+    global _LOCAL
+    _LOCAL = LocalState()

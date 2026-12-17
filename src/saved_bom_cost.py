@@ -656,6 +656,7 @@ def collect_supplier_offers(results: Any, *, mpn: str) -> list[dict[str, Any]]:
                     or result.get("packaging_type")
                     or result.get("package_style")
                     or result.get("shipment_type")
+                    or result.get("supplier_packaging_mpn")
                 ),
             )
             if offer:

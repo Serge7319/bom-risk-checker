@@ -6,6 +6,7 @@ import threading
 import time
 from typing import Any
 
+from integrations.supplier_request_manager import supplier_http_request
 import requests
 
 from integrations.stock_coercion import coerce_stock_total
@@ -213,7 +214,7 @@ def _access_token() -> str:
         ):
             return str(_TOKEN_CACHE["access_token"])
 
-        response = requests.post(
+        response = supplier_http_request("Nexar Supply", requests.post,
             TOKEN_URL,
             data={
                 "grant_type": "client_credentials",
@@ -785,7 +786,7 @@ def search_octopart_by_part_number(part_number: str) -> dict:
         empty["octopart_subreason"] = SUBREASON_ZERO_RESULTS
         return empty
 
-    response = requests.post(
+    response = supplier_http_request("Nexar Supply", requests.post,
         GRAPHQL_URL,
         json=build_nexar_sup_search_mpn_request(requested),
         headers=nexar_authorization_headers(_access_token()),

@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Iterator, Optional
 
+from integrations.supplier_request_manager import supplier_http_request
 import requests
 from urllib.parse import quote
 
@@ -66,7 +67,7 @@ def get_digikey_access_token() -> str:
             "grant_type": "client_credentials",
         }
 
-        response = requests.post(url, data=data, timeout=15)
+        response = supplier_http_request("DigiKey", requests.post, url, data=data, timeout=15)
         response.raise_for_status()
         payload = response.json()
         token = str(payload.get("access_token") or "").strip()
@@ -270,7 +271,7 @@ def _search_digikey_exact_product(
         "Limit": 12,
         "Offset": 0,
     }
-    response = requests.post(url, headers=headers, json=payload, timeout=15)
+    response = supplier_http_request("DigiKey", requests.post, url, headers=headers, json=payload, timeout=15)
     response.raise_for_status()
     products = (response.json() or {}).get("Products") or []
     requested_mfr = str(manufacturer or "").strip() or _DIGIKEY_REQUESTED_MANUFACTURER.get()
@@ -437,7 +438,7 @@ def search_digikey_substitutions(part_number: str) -> list[dict]:
     )
 
     for product_number in product_numbers:
-        response = requests.get(
+        response = supplier_http_request("DigiKey", requests.get,
             "https://api.digikey.com/products/v4/search/"
             f"{quote(product_number, safe='')}/substitutions",
             headers=_digikey_headers(client_id, access_token),
@@ -612,7 +613,7 @@ def search_digikey_catalog_candidates(
     additional_term_keys = {term.casefold() for term in additional_terms}
     family_key = _mpn_key(_catalog_family_search_term(requested))
     for search_term in search_terms:
-        response = requests.post(
+        response = supplier_http_request("DigiKey", requests.post,
             "https://api.digikey.com/products/v4/search/keyword",
             headers=_digikey_headers(client_id, access_token),
             json={"Keywords": search_term, "Limit": max(1, min(int(limit), 25)), "Offset": 0},

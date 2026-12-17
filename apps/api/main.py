@@ -3682,6 +3682,9 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         return _json({"detail": "Invalid JSON"}, 400)
     if not isinstance(body, dict):
         return _json({"detail": "Refresh payload must be an object."}, 400)
+    stage = str(body.get("stage") or "both").strip()
+    if stage not in {"exact", "mitigations", "both"}:
+        return _json({"detail": "Unknown supplier refresh stage."}, 400)
     analysis_id = str(body.get("analysis_id") or "").strip()
     raw_parts = body.get("parts")
     if not analysis_id or not isinstance(raw_parts, list) or not raw_parts or len(raw_parts) > 100:
@@ -3798,8 +3801,8 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         analysis = _part_analysis(
             lookup_row,
             part_data=exact,
-            search_alternatives=needs_alternates,
-            force_refresh=needs_alternates,
+            search_alternatives=needs_alternates and stage != "exact",
+            force_refresh=needs_alternates and stage != "exact",
         )
         # Overall supplier health is intentionally stricter than an individual
         # stock observation: a Newark timeout must not erase a verified exact
@@ -3857,6 +3860,9 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             )
             offers.append({
                 "supplier": source,
+                "packaging": item.get("packaging") or item.get("supplier_packaging_mpn") or "",
+                "minimum_order_quantity": item.get("minimum_order_quantity"),
+                "pack_quantity": item.get("pack_quantity"),
                 "price_breaks": [
                     {"quantity": b.get("price_break_quantity"), "unit_price": b.get("unit_price"),
                      "currency": b.get("currency")}
@@ -3936,6 +3942,8 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             "mpn": mpn,
             "manufacturer": manufacturer,
             "stock_total": stock_total,
+            "needs_alternates": needs_alternates,
+            "refresh_stage": stage,
             # A verified reading from one exact supplier is usable stock
             # evidence. `stock_data_complete` separately reports whether all
             # returned exact listings included a stock quantity.
@@ -3974,7 +3982,7 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         if not requested:
             return []
         results: list[dict[str, Any] | None] = [None] * len(requested)
-        with ThreadPoolExecutor(max_workers=min(5, len(requested)), thread_name_prefix="supply-risk-refresh") as executor:
+        with ThreadPoolExecutor(max_workers=min(3, len(requested)), thread_name_prefix="supply-risk-refresh") as executor:
             futures = {executor.submit(refresh_one, row): index for index, row in enumerate(requested)}
             for future in as_completed(futures):
                 index = futures[future]
