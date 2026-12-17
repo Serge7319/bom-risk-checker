@@ -1254,7 +1254,7 @@ function SupplyRiskInner() {
                   </div> : null}
                   <p className="cv-cost-drawer-note">Saved aggregate stock: {drawerPart.baseStock === null ? "Not recorded" : drawerPart.baseStock.toLocaleString()} · source count: {drawerPart.sourceCount === null ? "Not recorded" : drawerPart.sourceCount}</p>
                 </section>
-                <section className="cv-cost-drawer-section"><div className="cv-cost-drawer-section-heading"><div><h3>Eligible mitigations</h3><p>Choose one option for the what-if calculation. Alternate stock replaces the original part's stock; entered inventory is modeled as an additional planning pool.</p></div></div>
+                <section className="cv-cost-drawer-section"><div className="cv-cost-drawer-section-heading"><div><h3>Eligible mitigations</h3><p>Choose one option for the what-if calculation. Alternate stock replaces the original stock; entered inventory is modeled as an additional planning pool.</p></div></div>
                   {drawerPart.mitigations.length ? <div className="cv-cost-table-wrap"><table className="cv-cost-table cv-supply-option-table"><thead><tr><th>Option</th><th>Available</th><th>Lead time</th><th>Price</th><th>Evidence</th><th></th></tr></thead><tbody>{drawerPart.mitigations.map((option) => {
                     const selected = selectedMitigations[drawerPart.key] === option.id;
                     const evidenceLabel = option.manual ? "User-entered; verify source" : option.kind === "live-alternate" ? `Live drop-in verified · ${option.rohsStatus || "RoHS evidence"}` : option.kind === "approved-alternate" ? "Approved EDR snapshot" : "Current authorized exact-MPN stock";
