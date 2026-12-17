@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -245,7 +246,7 @@ def supplier_http_request(provider, request, *args, **kwargs):
         state.defer(provider.casefold(), retry_after_seconds(headers))
     # DigiKey publishes separate minute and daily quota windows in seconds.
     # Stop issuing calls when a successful response consumes the last slot.
-    if provider.casefold() == "digikey" and hasattr(headers, "items"):
+    if provider.casefold() == "digikey" and isinstance(headers, Mapping):
         normalized = {str(k).casefold(): v for k, v in headers.items()}
         for remaining, reset in (("x-burstlimit-remaining", "x-burstlimit-reset"),
                                  ("x-ratelimit-remaining", "x-ratelimit-reset")):

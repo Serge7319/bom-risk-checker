@@ -179,3 +179,9 @@ def test_digikey_quota_headers_pause_future_requests():
     manager.supplier_http_request("DigiKey", lambda: response)
     with pytest.raises(RuntimeError, match="rate limited"):
         manager.supplier_http_request("DigiKey", lambda: response)
+
+
+def test_non_mapping_response_headers_do_not_break_lookup():
+    from unittest.mock import Mock
+    response = Mock(status_code=200)
+    assert manager.supplier_http_request("DigiKey", lambda: response) is response
