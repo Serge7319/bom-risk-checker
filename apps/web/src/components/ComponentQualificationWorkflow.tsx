@@ -223,6 +223,7 @@ export function ComponentQualificationWorkflow({
   const [selectedForApproval, setSelectedForApproval] = useState("");
   const [checks, setChecks] = useState<string[]>([]);
   const [evidence, setEvidence] = useState("");
+  const [residualRisk, setResidualRisk] = useState("unknown");
   const [rationale, setRationale] = useState("");
   const [savedDecision, setSavedDecision] = useState<DecisionRecord | null>(null);
   
@@ -426,7 +427,7 @@ export function ComponentQualificationWorkflow({
           validation_checks: checks,
           verification_evidence: evidence.trim(),
           qualification_workflow: "component-qualification-v1",
-          residual_risk: "unknown",
+          residual_risk: residualRisk,
           decision_candidate_scope: "primary",
           comparison_snapshot: comparisonSnapshot,
         });
@@ -566,6 +567,9 @@ export function ComponentQualificationWorkflow({
                 <div><h3>Engineering sign-off & evidence log</h3><p>Approval selected: {selectedForApproval}. The EDR stores the signed comparison snapshot and your verification.</p></div>
               </div>
               <div className="cv-qualification-checks"><strong>Verify before approval</strong>{VERIFY_CHECKS.map(([key, label]) => <label key={key}><input type="checkbox" checked={checks.includes(key)} onChange={(event) => setChecks((current) => event.target.checked ? [...current, key] : current.filter((item) => item !== key))} disabled={Boolean(savedDecision) || saving} />{label}</label>)}</div>
+              <label className="cv-qualification-field"><span>Post-decision risk</span><select value={residualRisk} onChange={event => setResidualRisk(event.target.value)} disabled={Boolean(savedDecision) || saving}>
+                <option value="unknown">Not specified</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+              </select></label>
               <label className="cv-qualification-field"><span>Verification evidence <em>Required</em></span><textarea value={evidence} onChange={(event) => setEvidence(event.target.value)} disabled={Boolean(savedDecision) || saving} placeholder="Bench test notes, datasheet section, PLM ECO link, or other evidence reference" maxLength={2000} required /></label>
               <label className="cv-qualification-field"><span>Rationale <em>Editable</em></span><textarea value={rationale} onChange={(event) => setRationale(event.target.value)} disabled={Boolean(savedDecision) || saving} maxLength={3000} required /></label>
               <p className="cv-qualification-update-note">Saving logs the signed EDR against this report. Apply one or more approved alternates together in the revision editor; the source report remains unchanged.</p>
