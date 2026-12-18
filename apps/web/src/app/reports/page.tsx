@@ -7,6 +7,7 @@ import { Icon } from "@/components/Icons";
 import { ReportsPublicAudit } from "@/components/ReportsPublicAudit";
 import { LoadingCard } from "@/components/GapBanner";
 import { useRequireSession } from "@/lib/session";
+import { useReleaseTiming } from "@/lib/releaseTiming";
 import { cachedQuery, invalidateWorkspaceQueries, invalidateWorkspaceQuery } from "@/lib/queryCache";
 import { deleteProject, deleteReport, fetchReportDirectory, moveBom, renameBom, renameProject,
   renameReportDisplay, type DirectoryRun } from "@/lib/api";
@@ -202,6 +203,8 @@ function Directory() {
       {menuFor(run, projectId, isProject)}
     </div>;
   }
+  useReleaseTiming("/reports", !busy && !error);
+
   if (!session) return null;
   const latestBoms = new Set(runs.map(r => r.bom_id)).size;
   const revisionCount = new Set(runs.map(r => `${r.bom_id}:${r.revision || r.id}`)).size;

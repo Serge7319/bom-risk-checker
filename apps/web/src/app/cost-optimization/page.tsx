@@ -19,6 +19,7 @@ import {
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
+import { useReleaseTiming } from "@/lib/releaseTiming";
 
 type CostRow = Record<string, unknown>;
 type OpportunityGroup = { key: string; primary: CostRow; options: CostRow[]; levers: string[] };
@@ -440,6 +441,8 @@ function CostOptimizationInner() {
       setDecisionBusy(false);
     }
   }
+
+  useReleaseTiming("/cost-optimization", Boolean(data) && !busy);
 
   if (!session) return null;
   const opt = (data?.optimization || {}) as CostRow;

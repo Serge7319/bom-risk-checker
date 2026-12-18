@@ -7443,11 +7443,76 @@ async def monitoring_live_refresh_post(request: Request) -> JSONResponse:
     part_number = str(body.get("part_number") or "").strip() or None
     if not analysis_id:
         return _json({"detail": "analysis_id is required for live supplier refresh"}, 400)
-    result = monitoring_scheduler.run_live_analysis_refresh(
-        ctx["workspace_id"], analysis_id, part_number=part_number
+    result = await run_in_threadpool(
+        monitoring_scheduler.run_live_analysis_refresh,
+        ctx["workspace_id"], analysis_id, part_number=part_number,
     )
     status = 200 if result.get("ok") else (404 if result.get("status") == "not_found" else 409)
     return _json(result, status)
+
+
+async def _run_monitoring_refresh_job(job_id: str, workspace_id: str, analysis_id: str, part_number: str | None):
+    def progress(processed: int, total: int) -> None:
+        bom_analysis_jobs.update_job(
+            job_id, workspace_id, stage="suppliers", processed=processed, total=total,
+            status_message=f"Checked {processed} of {total} parts.",
+        )
+
+    try:
+        result = await run_in_threadpool(
+            monitoring_scheduler.run_live_analysis_refresh,
+            workspace_id, analysis_id, part_number=part_number, on_progress=progress,
+        )
+        if not result.get("ok"):
+            status = str(result.get("status") or "unavailable")
+            message = "Saved analysis was not found." if status == "not_found" else "Live supplier refresh is unavailable for this analysis."
+            bom_analysis_jobs.fail_job(job_id, workspace_id, status_message=message, error_status=409)
+            return
+        bom_analysis_jobs.complete_job(
+            job_id, workspace_id, report_url="/monitoring?analysis_id=" + analysis_id,
+            total=int(result.get("supplier_calls") or 0), result=result,
+        )
+    except Exception:  # noqa: BLE001
+        logging.exception("Monitoring refresh job failed: %s", job_id)
+        bom_analysis_jobs.fail_job(
+            job_id, workspace_id, status_message="Supplier refresh did not complete. Please retry.",
+            error_status=500,
+        )
+
+
+async def monitoring_live_refresh_job_post(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return _json({"detail": "Invalid request."}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Invalid request."}, 400)
+    analysis_id = str(body.get("analysis_id") or "").strip()
+    part_number = str(body.get("part_number") or "").strip() or None
+    if not analysis_id:
+        return _json({"detail": "analysis_id is required."}, 400)
+    workspace_id = str(ctx["workspace_id"])
+    job_id = "monitor-" + str(uuid.uuid4())
+    bom_analysis_jobs.create_job(job_id, workspace_id, status_message="Preparing supplier refresh.")
+    return JSONResponse(
+        {"job_id": job_id, "status": "running"}, status_code=202,
+        headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(_run_monitoring_refresh_job, job_id, workspace_id, analysis_id, part_number),
+    )
+
+
+async def monitoring_live_refresh_job_get(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    job_id = str(request.path_params.get("job_id") or "")
+    job = bom_analysis_jobs.get_job(job_id, str(ctx["workspace_id"])) if job_id.startswith("monitor-") else None
+    if not job:
+        return _json({"detail": "Supplier refresh job not found."}, 404)
+    return JSONResponse(job, headers={"Cache-Control": "no-store"})
 
 
 async def monitoring_scheduled_post(request: Request) -> JSONResponse:
@@ -8619,6 +8684,8 @@ app = Starlette(
         Route("/tools/monitoring/notify", monitoring_notify_post, methods=["POST"]),
         Route("/tools/monitoring/refresh", monitoring_refresh_post, methods=["POST"]),
         Route("/tools/monitoring/live-refresh", monitoring_live_refresh_post, methods=["POST"]),
+        Route("/tools/monitoring/live-refresh-jobs", monitoring_live_refresh_job_post, methods=["POST"]),
+        Route("/tools/monitoring/live-refresh-jobs/{job_id}", monitoring_live_refresh_job_get, methods=["GET"]),
         Route("/tools/monitoring/scheduled-run", monitoring_scheduled_post, methods=["POST"]),
         Route("/tools/monitoring/scheduled-run/{run_id}", monitoring_scheduled_get, methods=["GET"]),
         Route("/billing/status", billing_status_get, methods=["GET"]),

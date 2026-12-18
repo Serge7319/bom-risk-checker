@@ -8,6 +8,7 @@ import { compareBomParts, fetchPortfolioSummary, fetchPortfolioDetails, fetchPor
 import { cachedQuery, watchWorkspaceQuery } from "@/lib/queryCache";
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
+import { useReleaseTiming } from "@/lib/releaseTiming";
 import type { PortfolioPart, PortfolioProject, PortfolioSummary } from "@/lib/portfolioTypes";
 import styles from "./portfolio.module.css";
 
@@ -248,6 +249,8 @@ export default function PortfolioPage() {
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [panel]);
+  useReleaseTiming("/portfolio-intelligence", Boolean(data));
+
   if (!session) return null;
   const m = data?.metrics;
   const risk: Array<[string, number, string]> = [["Low", m?.low || 0, "#249673"], ["Medium", m?.medium || 0, "#d28a18"], ["High", m?.high || 0, "#c64d58"], ["Verify", (m?.unique_parts || 0) - (m?.assessed || 0), "#95a2b3"]];

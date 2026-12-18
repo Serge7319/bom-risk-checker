@@ -72,6 +72,60 @@ class MonitoringLiveSchedulerTests(unittest.TestCase):
         get_store().upsert_analysis_report(report, workspace_id=self.workspace_id)
         return report["id"]
 
+    def test_live_refresh_reports_progress_and_bounds_parallel_lookups(self):
+        import threading
+        import time
+
+        os.environ["CADIVOR_MONITORING_LIVE_SUPPLIER_REFRESH_ENABLED"] = "1"
+        report = {
+            "id": "parallel-monitor-test",
+            "parts": [{"MPN": f"TEST{i:02d}"} for i in range(12)] + [{"MPN": "TEST00"}],
+        }
+        get_store().upsert_analysis_report(report, workspace_id=self.workspace_id)
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+        progress = []
+
+        def lookup(_mpn):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.03)
+            with lock:
+                active -= 1
+            return {}
+
+        result = monitoring_scheduler.run_live_analysis_refresh(
+            self.workspace_id, report["id"], supplier_lookup=lookup,
+            on_progress=lambda done, total: progress.append((done, total)),
+        )
+        self.assertEqual(result["supplier_calls"], 12)
+        self.assertGreater(peak, 1)
+        self.assertLessEqual(peak, 6)
+        self.assertEqual(progress, [(i, 12) for i in range(13)])
+        self.assertEqual(len(result["failed_parts"]), 12)
+
+    def test_live_refresh_job_is_workspace_scoped(self):
+        from apps.api import bom_analysis_jobs
+
+        analysis_id = self._analysis()
+        with patch.object(monitoring_scheduler, "run_live_analysis_refresh", return_value={
+            "ok": True, "supplier_calls": 1, "updated_parts": 0, "alerts": [],
+        }):
+            response = self.client.post(
+                "/tools/monitoring/live-refresh-jobs", headers=self.headers,
+                json={"analysis_id": analysis_id},
+            )
+        self.assertEqual(response.status_code, 202, response.text)
+        job_id = response.json()["job_id"]
+        status = self.client.get("/tools/monitoring/live-refresh-jobs/" + job_id, headers=self.headers)
+        self.assertEqual(status.status_code, 200, status.text)
+        self.assertEqual(status.json()["status"], "succeeded")
+        self.assertIsNone(bom_analysis_jobs.get_job(job_id, "another-workspace"))
+        self.assertEqual(self.client.get("/tools/monitoring/live-refresh-jobs/" + job_id).status_code, 401)
+
     def test_member_preferences_bind_email_to_verified_auth_context(self):
         result = self.client.put(
             "/tools/monitoring/preferences",
