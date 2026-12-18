@@ -27,6 +27,7 @@ import {
 import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { PAGE_META } from "@/lib/routes";
 import { readLastAnalysis, useRequireSession } from "@/lib/session";
+import { useReleaseTiming } from "@/lib/releaseTiming";
 
 function analysisLabel(row: Record<string, unknown>) {
   const project = userFacingLabel(row.project_name, "");
@@ -1416,6 +1417,8 @@ function ProcurementPageInner() {
       setBulkImportBusy(false);
     }
   }
+
+  useReleaseTiming("/procurement", Boolean(data) && !busy);
 
   if (!session) return null;
 

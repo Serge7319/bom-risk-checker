@@ -330,7 +330,6 @@ export default function AdminUsersPage() {
     ["Current activity", selectedProfile.activity_status],
     ["Signed up", selectedProfile.signup_at ? formatDate(selectedProfile.signup_at) : null],
     ["Last sign-in", selectedProfile.last_sign_in_at ? formatDate(selectedProfile.last_sign_in_at) : null],
-    ["Last active", selectedProfile.last_active_at ? formatDate(selectedProfile.last_active_at) : null],
     ["Trial started", selectedProfile.trial_started_at ? formatDate(selectedProfile.trial_started_at) : null],
     ["Trial ends", selectedProfile.trial_ends_at ? formatDate(selectedProfile.trial_ends_at) : null],
     ["Plan last changed", selectedProfile.plan_changed_at ? formatDate(selectedProfile.plan_changed_at) : null],

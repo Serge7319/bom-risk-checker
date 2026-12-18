@@ -41,6 +41,7 @@ function MonitoringPageInner() {
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [activeAnalysisId, setActiveAnalysisId] = useState<string>("");
   const [refreshing, setRefreshing] = useState<string>("");
+  const [liveProgress, setLiveProgress] = useState<{ processed: number; total: number } | null>(null);
   const [notifying, setNotifying] = useState<string>("");
   const [slackIntegration, setSlackIntegration] = useState<{
     enabled: boolean; configured: boolean; encryption_ready: boolean; can_manage: boolean;
@@ -255,12 +256,13 @@ function MonitoringPageInner() {
     setRefreshNote("");
     setMonitoringActionNote("");
     setLiveRefreshOutcome(null);
+    setLiveProgress(null);
     setError("");
     try {
       const result = await refreshLiveMonitoring(session.access_token, {
         analysis_id: activeAnalysisId,
         part_number: partNumber,
-      });
+      }, progress => setLiveProgress({ processed: progress.processed, total: progress.total }));
       setLiveRefreshOutcome({ result, partNumber });
       setReloadTick((n) => n + 1);
     } catch (err) {
@@ -270,6 +272,7 @@ function MonitoringPageInner() {
       });
     } finally {
       setRefreshing("");
+      setLiveProgress(null);
     }
   }
 
@@ -419,6 +422,14 @@ function MonitoringPageInner() {
               </button>
               {!activeAnalysisId ? <span className="cv-card-subtitle"> Select an analysis to refresh it.</span> : null}
             </div>
+            {refreshing === "__live_analysis__" || (refreshing && refreshing === requestedPartNumber) ? (
+              <div role="status" style={{ marginTop: 12 }}>
+                {liveProgress?.total
+                  ? <><span>{liveProgress.processed} of {liveProgress.total} parts checked · {Math.round(100 * liveProgress.processed / liveProgress.total)}%</span>
+                    <progress aria-label="Supplier refresh progress" value={liveProgress.processed} max={liveProgress.total} style={{ display: "block", width: "100%", marginTop: 6 }} /></>
+                  : <span>Preparing supplier refresh…</span>}
+              </div>
+            ) : null}
             {monitoringActionNote ? <div className="cv-evidence-context" role="status" style={{ marginTop: 10 }}>{monitoringActionNote}</div> : null}
             {liveRefreshOutcome ? (
               <div
@@ -446,6 +457,7 @@ function MonitoringPageInner() {
                             exact_supplier_match_unavailable: "No exact part-number match was returned.",
                             manufacturer_identity_mismatch: "The returned listing did not verify the requested manufacturer.",
                             no_usable_measurements: "An exact match was found, but no usable stock, price, lead-time, or lifecycle value was returned.",
+                            processing_failed: "The supplier result could not be saved. Retry this part.",
                           };
                           return (
                             <li key={index}>

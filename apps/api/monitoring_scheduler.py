@@ -11,6 +11,7 @@ import hmac
 import inspect
 import json
 import os
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -284,6 +285,7 @@ def run_live_analysis_refresh(
     dry_run: bool = False,
     scheduled: bool = False,
     progress_callback: Callable[[], None] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Poll exact MPNs, persist matched snapshots and change alerts.
 
@@ -327,19 +329,12 @@ def run_live_analysis_refresh(
 
     checked: list[dict[str, Any]] = []
     new_alerts: list[dict[str, Any]] = []
-    calls = 0
-    for part in parts:
-        if progress_callback is not None:
-            try:
-                progress_callback()
-            except Exception:  # noqa: BLE001
-                # Heartbeat bookkeeping must not interrupt supplier polling.
-                pass
+
+    def process_part(part: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         mpn = str(part.get("MPN") or part.get("mpn") or "").strip()
         requested_manufacturer = str(
             part.get("Manufacturer") or part.get("manufacturer") or ""
         ).strip()
-        calls += 1
         try:
             try:
                 signature = inspect.signature(lookup)
@@ -358,15 +353,13 @@ def run_live_analysis_refresh(
                 else lookup(mpn)
             ) or {}
         except Exception:  # noqa: BLE001
-            checked.append({"part_number": mpn, "status": "supplier_unavailable"})
-            continue
+            return {"part_number": mpn, "status": "supplier_unavailable"}, []
         returned = str(fresh.get("manufacturer_part_number") or "").strip()
         if (
             not fresh.get("supplier_data_verified")
             or normalize_part_number(returned) != normalize_part_number(mpn)
         ):
-            checked.append({"part_number": mpn, "status": "exact_supplier_match_unavailable"})
-            continue
+            return {"part_number": mpn, "status": "exact_supplier_match_unavailable"}, []
         returned_manufacturer = str(fresh.get("manufacturer") or "").strip()
         if requested_manufacturer:
             try:
@@ -381,8 +374,7 @@ def run_live_analysis_refresh(
                     and returned_manufacturer.casefold() == requested_manufacturer.casefold()
                 )
             if not maker_matches:
-                checked.append({"part_number": mpn, "status": "manufacturer_identity_mismatch"})
-                continue
+                return {"part_number": mpn, "status": "manufacturer_identity_mismatch"}, []
 
         stock = _optional_number(_first_value(
             fresh, "total_market_stock", "stock_total", "stock", "Stock", "Stock Available"
@@ -524,8 +516,7 @@ def run_live_analysis_refresh(
             comparison_current["risk_level"] = current["risk_level"]
             observed_fields.append("risk_level")
         if not observed_fields:
-            checked.append({"part_number": mpn, "status": "no_usable_measurements"})
-            continue
+            return {"part_number": mpn, "status": "no_usable_measurements"}, []
         current.update({
             "stock": comparison_current.get("stock"),
             "unit_price": comparison_current.get("unit_price"),
@@ -591,16 +582,62 @@ def run_live_analysis_refresh(
         saved_alerts = monitoring_store.reconcile_alerts(
             wid, analysis_id=aid, active_alerts=active_alerts, part_number=mpn
         )
-        new_alerts.extend(
+        part_alerts = [
             row for row in saved_alerts
             if (str(row.get("part_number") or "").casefold(), str(row.get("alert_type") or "")) in change_alert_keys
-        )
-        checked.append({
+        ]
+        return {
             "part_number": mpn,
             "status": "updated",
             "alert_count": len(change_alert_keys),
             "retrieved_at": retrieved_at,
-        })
+        }, part_alerts
+
+    # One snapshot exists per MPN. Avoid concurrent writes for duplicate BOM lines.
+    unique_parts = {}
+    for part in parts:
+        key = normalize_part_number(str(part.get("MPN") or part.get("mpn") or ""))
+        unique_parts.setdefault(key, part)
+    parts = list(unique_parts.values())
+    results: dict[int, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+
+    def heartbeat() -> None:
+        if progress_callback:
+            try:
+                progress_callback()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def report_progress(count: int) -> None:
+        if on_progress:
+            try:
+                on_progress(count, len(parts))
+            except Exception:  # noqa: BLE001
+                pass
+
+    report_progress(0)
+    heartbeat()
+    if parts:
+        # Bound concurrent distributor calls and database writes. Provider pacing
+        # remains enforced by the shared supplier request manager.
+        with ThreadPoolExecutor(max_workers=min(6, len(parts))) as executor:
+            pending = {executor.submit(process_part, part): index for index, part in enumerate(parts)}
+            while pending:
+                done, _ = wait(pending, timeout=5, return_when=FIRST_COMPLETED)
+                heartbeat()
+                for future in done:
+                    index = pending.pop(future)
+                    try:
+                        results[index] = future.result()
+                    except Exception:  # noqa: BLE001
+                        mpn = str(parts[index].get("MPN") or parts[index].get("mpn") or "")
+                        results[index] = ({"part_number": mpn, "status": "processing_failed"}, [])
+                    report_progress(len(results))
+    for index in sorted(results):
+        outcome, alerts = results[index]
+        checked.append(outcome)
+        new_alerts.extend(alerts)
+    calls = len(checked)
 
     refresh = monitoring_store.record_refresh(
         wid,

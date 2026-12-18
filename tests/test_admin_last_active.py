@@ -14,6 +14,8 @@ class LastActiveTests(unittest.TestCase):
             self.assertEqual(intelligence.history("user")["overview"]["last_active_at"], identity["last_sign_in_at"])
             data["events"].append({"created_at": "2026-12-02T12:00:00Z", "event_type": "page_view"})
             self.assertEqual(intelligence.history("user")["overview"]["last_active_at"], "2026-12-02T12:00:00Z")
+            identity["last_sign_in_at"] = "2026-12-03T12:00:00Z"
+            self.assertEqual(intelligence.history("user")["overview"]["last_active_at"], identity["last_sign_in_at"])
 
 
 if __name__ == "__main__":

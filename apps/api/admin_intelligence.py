@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from apps.api import supabase_auth, workspace_store
@@ -191,6 +191,21 @@ def _workspace_history(user_id: str) -> dict[str, Any]:
             "decisions": decisions, "events": events, "credits": int(credits)}
 
 
+def _latest_activity_timestamp(values: list[Any]) -> str | None:
+    candidates = []
+    for value in values:
+        if not value:
+            continue
+        try:
+            parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            candidates.append((parsed, json_safe(value)))
+        except (ValueError, TypeError):
+            continue
+    return max(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
 def history(user_id: str) -> dict[str, Any]:
     profile, identity = _identity(user_id)
     free = _free_history(identity["email"])
@@ -208,7 +223,10 @@ def history(user_id: str) -> dict[str, Any]:
         "overview": {**profile, "email": identity["email"],
             "company_domain": identity["email"].split("@")[-1], "source": source,
             "utm": identity["utm"], "plan": plan,
-            "last_active_at": max([str(e["created_at"]) for e in events], default=None) or profile.get("last_active_at") or identity.get("last_sign_in_at"),
+            "last_active_at": _latest_activity_timestamp(
+                [event.get("created_at") for event in events]
+                + [profile.get("last_active_at"), identity.get("last_sign_in_at")]
+            ),
             "credits": data["credits"],
             "supplier_lookups": sum(e["event_type"] == "supplier_lookup" for e in events)},
         "boms": data["boms"] + free, "decisions": data["decisions"],
@@ -311,7 +329,10 @@ def lead_rows(users: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "Free Audit Only" if plan in {"", "Free", "Subscription inactive", "Free Audit Only"} else
                 "Paid" if plan in {"Starter", "Professional", "Business", "Enterprise"} else plan,
             "Account Status": user.get("account_status"), "Signup Date": user.get("signup_at"),
-            "Last Active": json_safe(activity.get("last_active")) or user.get("last_active_at"),
+            "Last Active": _latest_activity_timestamp([
+                activity.get("last_active"), user.get("last_active_at"),
+                identity.get("last_sign_in_at"), user.get("last_sign_in_at"),
+            ]),
             "Acquisition Source / UTM": " | ".join([source] + [
                 f"{k}={str(v)[:80]}" for k, v in sorted(utm.items()) if k.startswith("utm_")]),
             "Total BOMs Analyzed": int(activity.get("boms") or 0), "Free Audits Run": len(audits),

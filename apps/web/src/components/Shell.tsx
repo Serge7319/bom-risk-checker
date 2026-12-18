@@ -22,6 +22,7 @@ import {
 import { workspaceDisplayName } from "@/lib/display";
 import { NAV_GROUPS, SIDEBAR_GROUPS } from "@/lib/routes";
 import styles from "./ShellSidebar.module.css";
+import { markSidebarNavigation } from "@/lib/releaseTiming";
 import { clearFinishedAnalyzeJob, markAnalyzeJobNotificationShown, subscribeAnalyzeJob, type AnalyzeJob } from "@/lib/bomDraft";
 
 // Each page mounts its own Shell. Keep short-lived account-scoped snapshots so
@@ -352,7 +353,7 @@ export function Shell({
                         href={item.href}
                         className={active ? "active" : undefined}
                         aria-current={active ? "page" : undefined}
-                        onClick={() => setNavOpen(false)}
+                        onClick={() => { markSidebarNavigation(item.href); setNavOpen(false); }}
                       >
                         <Icon name={NAV_ICONS[item.id] || "spark"} />
                         <span>{item.label}</span>

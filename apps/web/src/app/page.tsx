@@ -11,6 +11,7 @@ import { Shell } from "@/components/Shell";
 import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
+import { useReleaseTiming } from "@/lib/releaseTiming";
 import { cachedQuery, watchWorkspaceQuery } from "@/lib/queryCache";
 import "./home-dashboard-fixes.css";
 
@@ -186,6 +187,8 @@ export default function HomePage() {
       });
     return () => { active = false; };
   }, [accessToken, data, latestAnalysisId]);
+
+  useReleaseTiming("/", Boolean(data) && !busy);
 
   if (!session) return null;
 

@@ -1376,15 +1376,49 @@ export async function updateMonitoringSlack(
   });
 }
 
+export type MonitoringRefreshProgress = {
+  status: "running" | "succeeded" | "failed";
+  processed: number;
+  total: number;
+  percent: number;
+  status_message: string;
+  result?: Record<string, unknown>;
+};
+
 export async function refreshLiveMonitoring(
   token: string,
   payload: { analysis_id: string; part_number?: string },
-) {
-  return apiJson<Record<string, unknown>>("/tools/monitoring/live-refresh", {
-    method: "POST",
-    token,
-    body: JSON.stringify(payload),
+  onProgress?: (progress: MonitoringRefreshProgress) => void,
+): Promise<Record<string, unknown>> {
+  const accepted = await apiJson<{ job_id: string }>("/tools/monitoring/live-refresh-jobs", {
+    method: "POST", token, body: JSON.stringify(payload),
   });
+  if (!accepted.job_id) throw new Error("Supplier refresh could not be started.");
+  let failures = 0;
+  while (true) {
+    let progress: MonitoringRefreshProgress;
+    try {
+      progress = await apiJson<MonitoringRefreshProgress>(
+        "/tools/monitoring/live-refresh-jobs/" + encodeURIComponent(accepted.job_id),
+        { token, cache: "no-store" },
+      );
+      failures = 0;
+    } catch (error) {
+      failures++;
+      if ((error instanceof ApiError && [401, 403, 404].includes(error.status)) || failures >= 20) {
+        throw new Error("Could not retrieve supplier refresh progress. Check Monitoring before retrying.");
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 1000));
+      continue;
+    }
+    onProgress?.(progress);
+    if (progress.status === "succeeded") {
+      if (!progress.result) throw new Error("Supplier refresh finished without a result.");
+      return progress.result;
+    }
+    if (progress.status === "failed") throw new Error(progress.status_message || "Supplier refresh did not complete.");
+    await new Promise(resolve => window.setTimeout(resolve, 1000));
+  }
 }
 
 /**
