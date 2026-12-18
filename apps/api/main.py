@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from apps.api import migration_tools  # noqa: E402
+from apps.api import migration_tools, report_directory  # noqa: E402
 from apps.api.report_visibility import (
     customer_visible_analyses,
     customer_visible_projects,
@@ -1343,6 +1343,42 @@ async def _analyze_bom_form(
             "top_rolled_risk": top.get("rolled_risk_level"),
         }
     )
+
+
+@offload_sync_handler
+def report_directory_get(request: Request) -> JSONResponse:
+    ctx, denied = _auth_context(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        rows = report_directory.directory(store=get_store(), workspace_id=ctx["workspace_id"],
+                                          production=is_production_runtime())
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    return _json({"ok": True, "runs": rows})
+
+
+async def report_display_update(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or not isinstance(body.get("name"), str):
+            return _json({"detail": "A report title is required."}, 400)
+        result = await run_in_threadpool(
+            lambda: report_directory.rename_snapshot(store=get_store(), workspace_id=ctx["workspace_id"],
+                analysis_id=request.path_params["analysis_id"], name=body["name"])
+        )
+    except (ValueError, TypeError) as exc:
+        return _json({"detail": str(exc)}, 400)
+    except (WorkspaceAccessError, LookupError):
+        return _json({"detail": "Report not found"}, 404)
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    if not result:
+        return _json({"detail": "Report not found"}, 404)
+    return _json({"ok": True, "report": result})
 
 
 @offload_sync_handler
@@ -4175,6 +4211,8 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
         return _json({"detail": str(exc)}, 503)
     if saved_evidence is None:
         return _json({"detail": "Report not found."}, 404)
+    if on_part is None:
+        await run_in_threadpool(recalculate_report_health, analysis_id, workspace_id=ctx["workspace_id"])
     return _json({
         "ok": True,
         "analysis_id": analysis_id,
@@ -8197,6 +8235,7 @@ app = Starlette(
         Route("/boms/validate", boms_validate, methods=["POST"]),
         Route("/boms/jobs/{job_id}", boms_analyze_job, methods=["GET"]),
         Route("/boms/analyze", boms_analyze, methods=["POST"]),
+        Route("/report-directory", report_directory_get, methods=["GET"]),
         Route("/reports", reports_list, methods=["GET"]),
         Route("/report-presets", report_presets_get, methods=["GET"]),
         Route("/report-presets", report_presets_post, methods=["POST"]),
@@ -8207,6 +8246,7 @@ app = Starlette(
         Route("/reports/{analysis_id}/export/{file_format}", reports_export, methods=["GET"]),
         Route("/reports/{analysis_id}", reports_get, methods=["GET"]),
         Route("/reports/{analysis_id}", reports_delete, methods=["DELETE"]),
+        Route("/reports/{analysis_id}", report_display_update, methods=["PATCH"]),
         Route("/projects", projects_list, methods=["GET"]),
         Route("/projects/{project_id}", projects_update, methods=["PATCH"]),
         Route("/projects/{project_id}", projects_delete, methods=["DELETE"]),

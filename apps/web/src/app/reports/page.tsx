@@ -1,738 +1,296 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import { EmptyState } from "@/components/EmptyState";
-import { EvidenceNotice, LoadingCard } from "@/components/GapBanner";
-import { PageHeader, PrimaryLink } from "@/components/PageHeader";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Shell } from "@/components/Shell";
-import {
-  deleteBom,
-  deleteReport,
-  listProjects,
-  listReports,
-  moveBom,
-  renameBom,
-  renameProject,
-} from "@/lib/api";
-import {
-  cacheVerifiedPublicBomReport,
-  completePublicBomAudit,
-  fetchVerifiedPublicBomReport,
-  normalizeStressReportId,
-  peekStressReportId,
-  readCachedVerifiedPublicBomReport,
-  verifiedReportExportHref,
-  type PublicBomVerifiedReport,
-} from "@/lib/publicBomStress";
-import { PAGE_META } from "@/lib/routes";
-import { userFacingLabel } from "@/lib/display";
+import { Icon } from "@/components/Icons";
+import { ReportsPublicAudit } from "@/components/ReportsPublicAudit";
+import { LoadingCard } from "@/components/GapBanner";
 import { useRequireSession } from "@/lib/session";
-import { cachedQuery } from "@/lib/queryCache";
+import { cachedQuery, invalidateWorkspaceQueries, invalidateWorkspaceQuery } from "@/lib/queryCache";
+import { deleteProject, deleteReport, fetchReportDirectory, moveBom, renameBom, renameProject,
+  renameReportDisplay, type DirectoryRun } from "@/lib/api";
+import { formatDirectoryCost, groupDirectory, matchesDirectory, riskStatus, runTitle } from "@/lib/reportDirectory";
 
-function projectNameDraftsFor(projects: Array<Record<string, unknown>>): Record<string, string> {
-  const drafts: Record<string, string> = {};
-  for (const project of projects) drafts[String(project.id || "")] = String(project.name || "");
-  return drafts;
-}
+type Save = (name: string) => Promise<void>;
 
-function bomNameDraftsFor(projects: Array<Record<string, unknown>>): Record<string, string> {
-  const drafts: Record<string, string> = {};
-  for (const project of projects) {
-    const boms = (project.boms || []) as Array<Record<string, unknown>>;
-    for (const bom of boms) drafts[String(bom.id || "")] = String(bom.name || "");
+function InlineName({ value, onSave, label, startEditing, onEnd }: { value: string; onSave: Save; label: string; startEditing: boolean; onEnd: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const [saving, setSaving] = useState(false);
+  const finished = useRef(false);
+  useEffect(() => {
+    if (startEditing) { finished.current = false; setDraft(value); setEditing(true); }
+  }, [startEditing, value]);
+  async function finish(cancel = false) {
+    if (finished.current) return;
+    finished.current = true;
+    const next = draft.trim();
+    if (cancel || !next || next === value) { setEditing(false); onEnd(); return; }
+    setSaving(true);
+    try { await onSave(next); setEditing(false); onEnd(); }
+    catch { setEditing(true); finished.current = false; }
+    finally { setSaving(false); }
   }
-  return drafts;
+  return editing ? (
+    <input className="rd-inline-input" aria-label={label} autoFocus maxLength={160} value={draft}
+      disabled={saving} onClick={e => e.stopPropagation()} onChange={e => setDraft(e.target.value)}
+      onBlur={() => void finish()} onKeyDown={e => {
+        e.stopPropagation();
+        if (e.key === "Enter") { e.preventDefault(); void finish(); }
+        if (e.key === "Escape") { e.preventDefault(); void finish(true); }
+      }} />
+  ) : (
+    <button type="button" className="rd-name" title={label} onClick={e => {
+      e.stopPropagation(); finished.current = false; setDraft(value); setEditing(true);
+    }}>{value}<span className="rd-pencil" aria-hidden="true">✎</span></button>
+  );
 }
 
-function reportRecordId(report: Record<string, unknown>): string {
-  return String(report.analysis_id || report.id || "").trim();
+function RiskBar({ run }: { run: DirectoryRun }) {
+  const high = run.high_risk_count ?? 0, medium = run.medium_risk_count ?? 0, low = run.low_risk_count ?? 0;
+  const unknown = Math.max(0, (run.total_parts ?? 0) - high - medium - low);
+  const status = riskStatus(run);
+  const total = high + medium + low + unknown;
+  return <div className="rd-risk" title={`High: ${high} · Medium: ${medium} · Low: ${low} · Unverified: ${unknown}`}>
+    <div className="rd-risk-track" aria-label="Risk distribution">
+      {[[low, "low"], [medium, "medium"], [high, "high"], [unknown, "unknown"]].map(([n, color]) =>
+        Number(n) > 0 && <span key={String(color)} className={String(color)} style={{ flex: Number(n) }} />)}
+    </div>
+    <span className={`rd-badge ${status === "High risk" ? "red" : status === "Medium risk" || status === "Needs verification" ? "amber" : "green"}`}>
+      {high ? `${high} High Risk` : status === "Medium risk" ? `${medium} Medium Risk` : status}
+    </span>
+    {!total && <span className="rd-muted">No risk data</span>}
+  </div>;
 }
 
-function reportRevisionLabel(report: Record<string, unknown>): string {
-  const revision = String(report.revision || "").trim();
-  if (revision) return `Rev ${revision}`;
-  const saved = report.created_at ? new Date(String(report.created_at)).toLocaleDateString() : "Saved report";
-  return saved;
+function downloadSummary(runs: DirectoryRun[]) {
+  const cell = (v: unknown) => {
+    let text = String(v ?? "");
+    if (/^[=+@\-\t\r]/.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
+  };
+  const rows = [["Project", "BOM", "Revision", "Report title", "Total cost USD", "Priced lines", "Total parts", "Risk", "Saved"],
+    ...runs.map(r => [r.project_name, r.bom_name, r.revision, runTitle(r), r.total_cost, r.priced_lines, r.total_parts, riskStatus(r), r.created_at])];
+  const blob = new Blob([rows.map(row => row.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob), a = document.createElement("a");
+  a.href = url; a.download = "cadivor-project-summary.csv"; a.click(); URL.revokeObjectURL(url);
 }
 
-function reportSavedDate(report: Record<string, unknown>): string {
-  if (!report.created_at) return "Date not recorded";
-  const date = new Date(String(report.created_at));
-  return Number.isNaN(date.getTime()) ? "Date not recorded" : date.toLocaleString();
-}
-
-function healthLabel(value: unknown): string {
-  if (value === null || value === undefined || String(value).trim() === "") return "Not scored";
-  const score = Number(value);
-  return Number.isFinite(score) ? `${score}/100` : "Not scored";
-}
-
-function ReportsInner() {
+function Directory() {
   const session = useRequireSession();
-  const search = useSearchParams();
-  const stressHandoff =
-    (search.get("public_bom_stress") || "").trim() === "1";
-  const reportIdFromQuery = normalizeStressReportId(search.get("report_id"));
-
-  const [reports, setReports] = useState<Array<Record<string, unknown>>>([]);
-  const [projects, setProjects] = useState<Array<Record<string, unknown>>>([]);
-  const [projectDrafts, setProjectDrafts] = useState<Record<string, string>>({});
-  const [bomDrafts, setBomDrafts] = useState<Record<string, string>>({});
-  const [bomProjectDrafts, setBomProjectDrafts] = useState<Record<string, string>>({});
-  const [managementBusy, setManagementBusy] = useState("");
-  const [managementError, setManagementError] = useState("");
-  const [managementNotice, setManagementNotice] = useState("");
-  const [gap, setGap] = useState("");
-  const [error, setError] = useState("");
+  const token = session?.access_token || "";
+  const [runs, setRuns] = useState<DirectoryRun[]>([]);
   const [busy, setBusy] = useState(true);
-  const [stressReport, setStressReport] =
-    useState<PublicBomVerifiedReport | null>(null);
-  const [stressError, setStressError] = useState("");
-  const [stressBusy, setStressBusy] = useState(false);
-  const [completeBusy, setCompleteBusy] = useState(false);
-
+  const [error, setError] = useState("");
+  const [toast, setToast] = useState("");
+  const [mode, setMode] = useState<"projects" | "runs">("projects");
+  const [query, setQuery] = useState("");
+  const [projectFilter, setProjectFilter] = useState("all");
+  const [status, setStatus] = useState("all");
+  const [sort, setSort] = useState("modified");
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [menu, setMenu] = useState("");
+  const [renameTarget, setRenameTarget] = useState("");
+  const [moveTarget, setMoveTarget] = useState("");
+  const [moveProject, setMoveProject] = useState("");
+  const request = useRef(0);
+  const lastSnapshot = useRef("");
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(""), 3500);
+  }, []);
+  const load = useCallback(async (fresh = false) => {
+    if (!token) return;
+    const seq = ++request.current;
+    if (fresh) invalidateWorkspaceQuery(token, "/report-directory");
+    try {
+      const result = await fetchReportDirectory(token);
+      if (seq !== request.current) return;
+      const next = result.runs || [];
+      const fingerprint = JSON.stringify(next);
+      if (lastSnapshot.current && lastSnapshot.current !== fingerprint) invalidateWorkspaceQueries();
+      lastSnapshot.current = fingerprint;
+      setRuns(next); setError("");
+    } catch (e) {
+      if (seq === request.current) setError(e instanceof Error ? e.message : "Reports could not load.");
+      throw e;
+    } finally { if (seq === request.current) setBusy(false); }
+  }, [token]);
   useEffect(() => {
-    if (!session) return;
-    const saved = cachedQuery<Awaited<ReturnType<typeof listReports>>>(session.access_token, "/reports");
-    const projects = cachedQuery<Awaited<ReturnType<typeof listProjects>>>(session.access_token, "/projects");
-    if (saved && projects) {
-      setReports(saved.reports || []);
-      setGap(saved.gap || "");
-      setProjects(projects.projects || []);
-      setProjectDrafts(projectNameDraftsFor(projects.projects || []));
-      setBomDrafts(bomNameDraftsFor(projects.projects || []));
-      setBomProjectDrafts(Object.fromEntries((projects.projects || []).flatMap(project =>
-        ((project.boms || []) as Array<Record<string, unknown>>).map(bom =>
-          [String(bom.id || ""), String(project.id || "")] as const))));
-    }
-    setBusy(!(saved && projects));
-    Promise.all([
-      listReports(session.access_token),
-      listProjects(session.access_token),
-    ])
-      .then(([reportPayload, projectPayload]) => {
-        setReports(reportPayload.reports || []);
-        setGap(reportPayload.gap || "");
-        const nextProjects = projectPayload.projects || [];
-        setProjects(nextProjects);
-        setProjectDrafts(projectNameDraftsFor(nextProjects));
-        setBomDrafts(bomNameDraftsFor(nextProjects));
-        setBomProjectDrafts(Object.fromEntries(
-          nextProjects.flatMap((project) =>
-            ((project.boms || []) as Array<Record<string, unknown>>).map((bom) => [
-              String(bom.id || ""),
-              String(project.id || ""),
-            ] as const),
-          ),
-        ));
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : "Saved BOMs could not load."))
-      .finally(() => setBusy(false));
-  }, [session]);
-
-  async function reloadSavedBoms() {
-    if (!session) return;
-    const [reportPayload, projectPayload] = await Promise.all([
-      listReports(session.access_token),
-      listProjects(session.access_token),
-    ]);
-    setReports(reportPayload.reports || []);
-    setGap(reportPayload.gap || "");
-    const nextProjects = projectPayload.projects || [];
-    setProjects(nextProjects);
-    setProjectDrafts(projectNameDraftsFor(nextProjects));
-    setBomDrafts(bomNameDraftsFor(nextProjects));
-    setBomProjectDrafts(Object.fromEntries(
-      nextProjects.flatMap((project) =>
-        ((project.boms || []) as Array<Record<string, unknown>>).map((bom) => [
-          String(bom.id || ""),
-          String(project.id || ""),
-        ] as const),
-      ),
-    ));
-  }
-
-  async function onRenameProject(projectId: string) {
-    if (!session) return;
-    const name = String(projectDrafts[projectId] || "").trim();
-    if (!name) {
-      setManagementError("Enter a project name before saving.");
-      return;
-    }
-    setManagementBusy(projectId);
-    setManagementError("");
-    setManagementNotice("");
-    try {
-      await renameProject(session.access_token, projectId, name);
-      await reloadSavedBoms();
-      setManagementNotice("Project name updated.");
-    } catch (err) {
-      setManagementError(err instanceof Error ? err.message : "Project name could not be updated.");
-    } finally {
-      setManagementBusy("");
-    }
-  }
-
-  async function onRenameBom(bomId: string) {
-    if (!session) return;
-    const name = String(bomDrafts[bomId] || "").trim();
-    if (!name) {
-      setManagementError("Enter a BOM name before saving.");
-      return;
-    }
-    setManagementBusy(bomId);
-    setManagementError("");
-    setManagementNotice("");
-    try {
-      await renameBom(session.access_token, bomId, name);
-      await reloadSavedBoms();
-      setManagementNotice("BOM name updated for all saved revisions.");
-    } catch (err) {
-      setManagementError(err instanceof Error ? err.message : "BOM name could not be updated.");
-    } finally {
-      setManagementBusy("");
-    }
-  }
-
-  async function onMoveBom(bomId: string, currentProjectId: string) {
-    if (!session) return;
-    const projectId = String(bomProjectDrafts[bomId] || "");
-    if (!projectId || projectId === currentProjectId) return;
-    setManagementBusy(bomId);
-    setManagementError("");
-    setManagementNotice("");
-    try {
-      await moveBom(session.access_token, bomId, projectId);
-      await reloadSavedBoms();
-      const target = projects.find((project) => String(project.id || "") === projectId);
-      setManagementNotice(`BOM moved to ${userFacingLabel(target?.name, "the selected project")}; its report history is preserved.`);
-    } catch (err) {
-      setManagementError(err instanceof Error ? err.message : "BOM could not be moved to that project.");
-    } finally {
-      setManagementBusy("");
-    }
-  }
-
-  async function onDeleteBom(bom: Record<string, unknown>) {
-    if (!session) return;
-    const bomId = String(bom.id || "");
-    const bomName = userFacingLabel(bom.name, "this BOM");
-    const revisions = Number(bom.revision_count || 0);
-    const reportCount = Number(bom.analysis_count || (bom.latest_analysis_id ? 1 : 0));
-    const confirmed = window.confirm(
-      `Delete “${bomName}” and all ${reportCount} saved report${reportCount === 1 ? "" : "s"}, revisions, engineering decisions, quotes, and monitoring history? This cannot be undone.`,
-    );
-    if (!confirmed) return;
-    setManagementBusy(bomId);
-    setManagementError("");
-    setManagementNotice("");
-    try {
-      const deleted = await deleteBom(session.access_token, bomId);
-      await reloadSavedBoms();
-      setManagementNotice(
-        `Deleted ${bomName} and ${deleted.deleted_analysis_count} saved report${deleted.deleted_analysis_count === 1 ? "" : "s"}${revisions ? ` across ${revisions} revision${revisions === 1 ? "" : "s"}` : ""}.`,
-      );
-    } catch (err) {
-      setManagementError(err instanceof Error ? err.message : "BOM could not be deleted.");
-    } finally {
-      setManagementBusy("");
-    }
-  }
-
-  async function onDeleteSavedReport(savedReport: Record<string, unknown>, bomName: string) {
-    if (!session) return;
-    const savedId = reportRecordId(savedReport);
-    if (!savedId) return;
-    const revisionLabel = reportRevisionLabel(savedReport);
-    const savedAt = reportSavedDate(savedReport);
-    const confirmed = window.confirm(
-      `Delete the ${revisionLabel} snapshot saved ${savedAt} from “${bomName}”? The snapshot’s decisions, quotes, and monitoring history will also be deleted. The BOM and its other saved snapshots will remain. This cannot be undone.`,
-    );
-    if (!confirmed) return;
-    const busyKey = `report:${savedId}`;
-    setManagementBusy(busyKey);
-    setManagementError("");
-    setManagementNotice("");
-    try {
-      await deleteReport(session.access_token, savedId);
-      await reloadSavedBoms();
-      setManagementNotice(`Deleted ${revisionLabel} from ${bomName}. Other saved report snapshots remain.`);
-    } catch (err) {
-      setManagementError(err instanceof Error ? err.message : "Saved report snapshot could not be deleted.");
-    } finally {
-      setManagementBusy("");
-    }
-  }
-
+    if (!token) return;
+    const cached = cachedQuery<{ runs: DirectoryRun[] }>(token, "/report-directory");
+    lastSnapshot.current = cached ? JSON.stringify(cached.runs || []) : "";
+    setRuns(cached?.runs || []); setBusy(!cached);
+    void load(true).catch(() => undefined);
+    const refresh = () => { if (document.visibilityState === "visible") void load(true).catch(() => undefined); };
+    const timer = window.setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh);
+    return () => { ++request.current; clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
+  }, [token, load]);
   useEffect(() => {
-    if (!session) return;
-    const identity = session.user_id || session.email;
-    // Prefer the handoff selector, then the last opened report id (reload).
-    const selectedReportId = reportIdFromQuery || peekStressReportId();
-    const cached = readCachedVerifiedPublicBomReport(
-      identity,
-      selectedReportId,
-    );
-    if (cached) setStressReport(cached);
-
-    let cancelled = false;
-    setStressBusy(true);
-    setStressError("");
-    setCompleteBusy(false);
-
-    (async () => {
-      try {
-        let report = await fetchVerifiedPublicBomReport(
-          session.access_token,
-          selectedReportId,
-        );
-        const pending = (report.results || []).some(
-          (row) => row.enrichment_pending,
-        );
-        if (!report.full_enriched || pending) {
-          setCompleteBusy(true);
-          report = await completePublicBomAudit(
-            session.access_token,
-            report.id || selectedReportId,
-          );
-        }
-        if (cancelled) return;
-        setStressReport(report);
-        cacheVerifiedPublicBomReport(identity, report);
-      } catch (err) {
-        if (cancelled) return;
-        if (!cached) setStressReport(null);
-        if (stressHandoff || selectedReportId) {
-          setStressError(
-            err instanceof Error
-              ? err.message
-              : "Your verified public audit is not available yet.",
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setStressBusy(false);
-          setCompleteBusy(false);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
+    if (!menu) return;
+    const close = (event: PointerEvent) => {
+      if (!(event.target as HTMLElement).closest("[data-directory-menu]")) setMenu("");
     };
-  }, [session, stressHandoff, reportIdFromQuery]);
-
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setMenu(""); };
+    document.addEventListener("pointerdown", close); document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", escape); };
+  }, [menu]);
+  const projects = useMemo(() => groupDirectory(runs), [runs]);
+  const filteredRuns = useMemo(() => runs.filter(r => (projectFilter === "all" || r.project_id === projectFilter)
+    && (status === "all" || riskStatus(r) === status)), [runs, projectFilter, status]);
+  const visibleProjects = useMemo(() => {
+    const ids = new Set(filteredRuns.map(r => r.project_id));
+    const result = projects.filter(p => ids.has(p.id) && p.runs.some(r => matchesDirectory(r, query)));
+    return result.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) :
+      sort === "risk" ? (b.latest.high_risk_count || 0) - (a.latest.high_risk_count || 0) :
+      b.modifiedAt - a.modifiedAt);
+  }, [projects, filteredRuns, query, sort]);
+  const visibleRuns = useMemo(() => filteredRuns.filter(r => matchesDirectory(r, query)).sort((a, b) =>
+    sort === "name" ? a.project_name.localeCompare(b.project_name) :
+    sort === "risk" ? (b.high_risk_count || 0) - (a.high_risk_count || 0) :
+    Date.parse(b.created_at) - Date.parse(a.created_at)), [filteredRuns, query, sort]);
+  async function mutate(action: () => Promise<unknown>, message: string) {
+    try { await action(); setMenu(""); notify(message); await load(true).catch(() => undefined); }
+    catch (e) { notify(e instanceof Error ? e.message : "The change could not be saved."); throw e; }
+  }
+  function toggle(id: string) {
+    setExpanded(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  }
+  function renameProjectInline(id: string): Save {
+    return name => mutate(() => renameProject(token, id, name), "Saved");
+  }
+  function renameRunInline(id: string): Save {
+    return name => mutate(() => renameReportDisplay(token, id, name), "Saved");
+  }
+  function menuFor(run: DirectoryRun, projectId: string, isProject: boolean) {
+    const key = isProject ? `project:${projectId}` : `run:${run.id}`;
+    return <div className="rd-menu-wrap" data-directory-menu onClick={e => e.stopPropagation()}>
+      <button className="rd-more" type="button" aria-label="More actions" aria-expanded={menu === key}
+        onClick={() => { setMenu(menu === key ? "" : key); setMoveTarget(""); }}>···</button>
+      {menu === key && <div className="rd-menu">
+        <button onClick={() => { setRenameTarget(isProject ? `project:${projectId}` : `run:${run.id}`); setMenu(""); if (isProject) setExpanded(prev => new Set(prev).add(projectId)); }}>
+          {isProject ? "Rename Project" : "Rename revision title"}</button>
+        {!isProject && <button onClick={() => { setRenameTarget(`bom:${run.bom_id}`); setMenu(""); }}>Rename BOM</button>}
+        <Link href={`/bom-analyzer?source_analysis_id=${encodeURIComponent(run.id)}&reanalyze=1`}>Re-analyze BOM</Link>
+        <button onClick={() => { setMoveTarget(key); setMoveProject(""); }}>{isProject ? "Move latest BOM to Project" : "Move to Project"}</button>
+        <Link href={`/reports/${encodeURIComponent(run.id)}?export=1`}>Export PDF / XLSX</Link>
+        <button className="rd-delete" onClick={() => {
+          const what = isProject ? "this project and all its BOMs and saved reports" : "this saved report snapshot";
+          if (!window.confirm(`Delete ${what}? This cannot be undone.`)) return;
+          void mutate(() => isProject ? deleteProject(token, projectId) : deleteReport(token, run.id), "Deleted").catch(() => undefined);
+        }}>{isProject ? "Delete project" : "Delete snapshot"}</button>
+        {moveTarget === key && <div className="rd-move">
+          <label>Destination project<select value={moveProject} onChange={e => setMoveProject(e.target.value)}>
+            <option value="">Choose project</option>
+            {projects.filter(p => p.id !== projectId).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select></label>
+          <button disabled={!moveProject} onClick={() => void mutate(() => moveBom(token, run.bom_id, moveProject), "BOM moved").catch(() => undefined)}>Move BOM</button>
+        </div>}
+      </div>}
+    </div>;
+  }
+  function editableName(target: string, value: string, save: Save, label: string) {
+    return <InlineName key={target} value={value} label={label} onSave={save} startEditing={renameTarget === target} onEnd={() => setRenameTarget("")} />;
+  }
+  function actions(run: DirectoryRun, projectId: string, isProject: boolean) {
+    return <div className="rd-actions" onClick={e => e.stopPropagation()}>
+      <Link className="rd-open" href={`/reports/${encodeURIComponent(run.id)}`}>Open Report</Link>
+      {menuFor(run, projectId, isProject)}
+    </div>;
+  }
   if (!session) return null;
-
-  return (
-    <Shell session={session}>
-      <PageHeader
-        meta={PAGE_META.reports}
-        actions={<PrimaryLink href="/bom-analyzer">New BOM analysis</PrimaryLink>}
-      />
-      {<EvidenceNotice gap={gap} />}
-
-      {!busy && projects.length ? (
-        <section className="cv-card pad cv-saved-bom-management" style={{ marginBottom: 18 }} data-testid="saved-bom-management">
-          <div className="cv-section-heading cv-section-heading--card">
-            <div>
-              <h2>Manage saved BOMs</h2>
-              <p>Rename projects and BOMs, edit a BOM as a new revision, or delete a BOM and its saved history.</p>
-            </div>
+  const latestBoms = new Set(runs.map(r => r.bom_id)).size;
+  const revisionCount = new Set(runs.map(r => `${r.bom_id}:${r.revision || r.id}`)).size;
+  const ready = [...new Map([...runs].reverse().map(r => [r.bom_id, r])).values()].filter(r => (r.total_parts || 0) > 0).length;
+  return <Shell session={session}>
+    <div className="rd-page">
+      <header className="rd-header">
+        <div><h1>Reports</h1><p>Saved BOM analyses, revision history, and stakeholder exports</p></div>
+        <div className="rd-header-actions">
+          <div className="rd-segment" aria-label="Directory view">
+            <button className={mode === "projects" ? "active" : ""} aria-pressed={mode === "projects"} onClick={() => setMode("projects")}>Projects</button>
+            <button className={mode === "runs" ? "active" : ""} aria-pressed={mode === "runs"} onClick={() => setMode("runs")}>All Runs</button>
           </div>
-          {managementError ? <div className="cv-error" role="alert">{managementError}</div> : null}
-          {managementNotice ? <p className="cv-small-note" role="status">{managementNotice}</p> : null}
-          {projects.map((project) => {
-            const projectId = String(project.id || "");
-            const projectName = userFacingLabel(project.name, "Project");
-            const boms = (project.boms || []) as Array<Record<string, unknown>>;
-            if (!boms.length) return null;
-            return (
-              <div key={projectId} className="cv-saved-project" data-testid={`saved-project-${projectId}`}>
-                <div className="cv-saved-project-heading">
-                  <label className="cv-field">
-                    <span>Project name</span>
-                    <input
-                      value={projectDrafts[projectId] ?? projectName}
-                      onChange={(event) => setProjectDrafts((current) => ({ ...current, [projectId]: event.target.value }))}
-                      maxLength={120}
-                      aria-label={`Project name for ${projectName}`}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="cv-button secondary"
-                    disabled={managementBusy !== "" || !String(projectDrafts[projectId] ?? projectName).trim()}
-                    onClick={() => void onRenameProject(projectId)}
-                  >
-                    {managementBusy === projectId ? "Saving…" : "Save project name"}
-                  </button>
+          <Link className="rd-primary" href="/bom-analyzer">+ New Analysis</Link>
+        </div>
+      </header>
+      <section className="rd-kpis" aria-label="Directory summary">
+        {[["Active Projects", projects.length, "Projects"], ["Saved Revisions", revisionCount, "Revisions"], ["Ready for Export", ready, "Reports"]].map(([label, n, unit]) =>
+          <div className="rd-kpi" key={String(label)}><span>{label}</span><strong>{n} <small>{unit}</small></strong></div>)}
+      </section>
+      <section className="rd-directory">
+        <div className="rd-toolbar">
+          <label className="rd-search"><Icon name="search" /><input placeholder="Search projects, BOMs, or MPNs..." value={query} onChange={e => setQuery(e.target.value)} /></label>
+          <select aria-label="Filter project" value={projectFilter} onChange={e => setProjectFilter(e.target.value)}>
+            <option value="all">All Projects</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          <select aria-label="Filter status" value={status} onChange={e => setStatus(e.target.value)}>
+            <option value="all">Status: All</option>{["High risk", "Medium risk", "Needs verification", "Healthy"].map(s => <option key={s}>{s}</option>)}
+          </select>
+          <select aria-label="Sort reports" value={sort} onChange={e => setSort(e.target.value)}>
+            <option value="modified">Sort: Last modified</option><option value="name">Sort: Name</option><option value="risk">Sort: Highest risk</option>
+          </select>
+          <button className="rd-open" onClick={() => downloadSummary(mode === "projects" ? visibleProjects.map(p => p.latest) : visibleRuns)}>Export Summary</button>
+        </div>
+        {error && <p className="rd-error" role="alert">{error}</p>}
+        {busy ? <LoadingCard label="Loading project directory…" /> : <>
+          <div className="rd-table-head"><span>{mode === "projects" ? "Project" : "Saved run"}</span><span>{mode === "projects" ? "Latest revision" : "Revision"}</span><span>Total cost</span><span>Health & Risk</span><span>Actions</span></div>
+          {mode === "projects" ? visibleProjects.map(project => {
+            const run = project.latest, open = expanded.has(project.id);
+            const bomGroups = new Map<string, DirectoryRun[]>();
+            for (const r of project.runs) bomGroups.set(r.bom_id, [...(bomGroups.get(r.bom_id) || []), r]);
+            return <div key={project.id} className="rd-project">
+              <div className="rd-row" onClick={() => toggle(project.id)}>
+                <div className="rd-project-name">
+                  <button className="rd-expand" aria-label={open ? "Collapse project" : "Expand project"} aria-expanded={open}
+                    onClick={e => { e.stopPropagation(); toggle(project.id); }}>{open ? "⌄" : "›"}</button>
+                  <div>{editableName(`project:${project.id}`, project.name, renameProjectInline(project.id), "Rename project")}
+                    <small>{bomGroups.size} BOM{bomGroups.size === 1 ? "" : "s"} · {project.runs.length} saved run{project.runs.length === 1 ? "" : "s"}</small></div>
                 </div>
-                <div className="cv-saved-bom-list">
-                  {boms.map((bom) => {
-                    const bomId = String(bom.id || "");
-                    const bomName = userFacingLabel(bom.name, "Saved BOM");
-                    const bomReports = reports
-                      .filter((report) => String(report.bom_id || "") === bomId && reportRecordId(report))
-                      .sort((a, b) => Date.parse(String(b.created_at || "")) - Date.parse(String(a.created_at || "")));
-                    const latest = (bom.latest_analysis || {}) as Record<string, unknown>;
-                    const latestId = String(bom.latest_analysis_id || latest.id || "");
-                    const revisionCount = new Set(bomReports.map((report) => reportRevisionLabel(report))).size;
-                    return (
-                      <article key={bomId} className="cv-saved-bom-card" data-testid={`saved-bom-${bomId}`}>
-                        <div className="cv-saved-bom-heading">
-                          <div>
-                            <span className="cv-eyebrow">Saved BOM</span>
-                            <h3>{bomName}</h3>
-                          </div>
-                          <span className="cv-saved-bom-count">{revisionCount} revision{revisionCount === 1 ? "" : "s"}</span>
-                        </div>
-                        <div className="cv-saved-bom-name-row">
-                          <label className="cv-field">
-                            <span>BOM name</span>
-                            <input
-                              value={bomDrafts[bomId] ?? bomName}
-                              onChange={(event) => setBomDrafts((current) => ({ ...current, [bomId]: event.target.value }))}
-                              maxLength={160}
-                              aria-label={`BOM name for ${bomName}`}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            className="cv-button secondary"
-                            disabled={managementBusy !== "" || !String(bomDrafts[bomId] ?? bomName).trim()}
-                            onClick={() => void onRenameBom(bomId)}
-                          >
-                            {managementBusy === bomId ? "Saving…" : "Save BOM name"}
-                          </button>
-                          {latestId ? (
-                            <>
-                              <Link className="cv-button primary" href={`/reports/${encodeURIComponent(latestId)}`}>
-                                Open to edit BOM
-                              </Link>
-                              <Link className="cv-button" href={`/bom-analyzer?source_analysis_id=${encodeURIComponent(latestId)}`}>
-                                Analyze this BOM again
-                              </Link>
-                            </>
-                          ) : null}
-                        </div>
-                        <div className="cv-saved-revisions">
-                          <div className="cv-saved-revisions-title">
-                            <strong>Open a saved revision</strong>
-                            <span>Each link opens that exact report snapshot.</span>
-                          </div>
-                          {bomReports.length ? (
-                            <div className="cv-revision-links" aria-label={`Saved revisions for ${bomName}`}>
-                              {bomReports.map((savedReport) => {
-                                const savedId = reportRecordId(savedReport);
-                                const revisionLabel = reportRevisionLabel(savedReport);
-                                const savedAt = reportSavedDate(savedReport);
-                                const deleteBusy = managementBusy === `report:${savedId}`;
-                                return (
-                                  <div className="cv-revision-item" key={savedId}>
-                                    <Link
-                                      className="cv-revision-link"
-                                      href={`/reports/${encodeURIComponent(savedId)}`}
-                                      aria-label={`Open ${revisionLabel} of ${bomName}, saved ${savedAt}`}
-                                    >
-                                      <strong>{revisionLabel}</strong>
-                                      <span>{savedAt}</span>
-                                    </Link>
-                                    <button
-                                      type="button"
-                                      className="cv-button cv-button-danger cv-revision-delete"
-                                      disabled={managementBusy !== ""}
-                                      aria-label={`Delete ${revisionLabel} snapshot of ${bomName}, saved ${savedAt}`}
-                                      onClick={() => void onDeleteSavedReport(savedReport, bomName)}
-                                    >
-                                      {deleteBusy ? "Deleting…" : "Delete snapshot"}
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <p className="cv-small-note">No saved report revisions are available yet.</p>
-                          )}
-                        </div>
-                        <div className="cv-saved-bom-actions">
-                          <label className="cv-field">
-                            <span>Move to project</span>
-                            <select
-                              aria-label={`Move ${bomName} to project`}
-                              value={bomProjectDrafts[bomId] ?? projectId}
-                              onChange={(event) => setBomProjectDrafts((current) => ({ ...current, [bomId]: event.target.value }))}
-                            >
-                              {projects.map((option) => (
-                                <option key={String(option.id)} value={String(option.id)}>
-                                  {userFacingLabel(option.name, "Project")}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <button
-                            type="button"
-                            className="cv-button secondary"
-                            disabled={managementBusy !== "" || (bomProjectDrafts[bomId] ?? projectId) === projectId}
-                            onClick={() => void onMoveBom(bomId, projectId)}
-                          >
-                            {managementBusy === bomId ? "Saving…" : "Move BOM"}
-                          </button>
-                          <button
-                            type="button"
-                            className="cv-button cv-button-danger"
-                            disabled={managementBusy !== ""}
-                            onClick={() => void onDeleteBom({
-                              ...bom,
-                              analysis_count: bomReports.length,
-                              revision_count: revisionCount,
-                            })}
-                          >
-                            Delete BOM
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                <div><button className="rd-revision" onClick={e => { e.stopPropagation(); toggle(project.id); }}><i />Rev {run.revision || "—"} · Latest</button></div>
+                <div className="rd-cost" title={`${run.priced_lines}/${run.total_parts ?? run.projected_lines} parts priced in USD`}>{formatDirectoryCost(run)}
+                  {run.priced_lines < (run.total_parts || run.projected_lines) && <small>Partial · {run.priced_lines}/{run.total_parts || run.projected_lines} priced</small>}</div>
+                <RiskBar run={run} />{actions(run, project.id, true)}
               </div>
-            );
-          })}
-        </section>
-      ) : null}
-
-      {stressHandoff || stressReport || stressBusy || stressError ? (
-        <section
-          className="cv-card pad"
-          data-testid="public-bom-verified-report"
-          style={{ marginBottom: 18 }}
-        >
-          <div className="cv-section-heading cv-section-heading--card">
-            <div>
-              <h2>Free BOM audit</h2>
-              <p>
-                Complete supplier-backed results unlocked after email
-                verification. This audit stays available here after reload.
-              </p>
-            </div>
-          </div>
-          {stressBusy && !stressReport ? (
-            <LoadingCard
-              label={
-                completeBusy
-                  ? "Finishing supplier lookups for remaining components…"
-                  : "Loading your verified public audit…"
-              }
-            />
-          ) : null}
-          {stressError && !stressReport ? (
-            <div className="cv-error" role="alert">
-              {stressError}
-            </div>
-          ) : null}
-          {stressReport ? (
-            <>
-              <p className="cv-small-note" style={{ marginTop: 0 }}>
-                {userFacingLabel(stressReport.filename, "Uploaded BOM")} ·{" "}
-                {stressReport.row_count ?? stressReport.results?.length ?? 0}{" "}
-                components
-                {stressReport.created_at
-                  ? ` · ${new Date(stressReport.created_at).toLocaleString()}`
-                  : ""}
-                {stressReport.full_enriched ? " · Complete" : ""}
-              </p>
-              {completeBusy ? (
-                <LoadingCard label="Finishing supplier lookups for remaining components…" />
-              ) : null}
-              <div className="cv-table-wrap">
-                <table className="cv-table" data-testid="public-bom-verified-table">
-                  <thead>
-                    <tr>
-                      <th>MPN</th>
-                      <th>Manufacturer</th>
-                      <th>Qty</th>
-                      <th>Lifecycle</th>
-                      <th>Reported stock</th>
-                      <th>Lead time (weeks)</th>
-                      <th>Matching suppliers</th>
-                      <th>Risk</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(stressReport.results || []).map((row, index) => (
-                      <tr key={`${row.mpn || "row"}-${index}`}>
-                        <td>{row.mpn || ""}</td>
-                        <td>{row.manufacturer || "Not matched"}</td>
-                        <td>
-                          {row.quantity == null ? "—" : String(row.quantity)}
-                        </td>
-                        <td>{row.lifecycle || "Unverified"}</td>
-                        <td>{row.stock == null ? "—" : String(row.stock)}</td>
-                        <td>
-                          {row.lead_time_weeks == null
-                            ? "—"
-                            : String(row.lead_time_weeks)}
-                        </td>
-                        <td>
-                          {row.supplier_count == null
-                            ? "—"
-                            : String(row.supplier_count)}
-                        </td>
-                        <td>{row.risk || "Needs verification"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {stressReport.full_enriched !== false ? (
-                <div
-                  className="cv-actions"
-                  style={{ marginTop: 12, display: "flex", gap: 8 }}
-                >
-                  <a
-                    className="cv-button small"
-                    data-testid="public-bom-download-csv"
-                    href={verifiedReportExportHref(stressReport.id, "csv")}
-                    onClick={async (event) => {
-                      event.preventDefault();
-                      if (!session) return;
-                      const res = await fetch(
-                        verifiedReportExportHref(stressReport.id, "csv"),
-                        {
-                          headers: {
-                            Authorization: `Bearer ${session.access_token}`,
-                          },
-                        },
-                      );
-                      if (!res.ok) return;
-                      const blob = await res.blob();
-                      const url = URL.createObjectURL(blob);
-                      const link = document.createElement("a");
-                      link.href = url;
-                      link.download = "bom-audit-complete.csv";
-                      link.click();
-                      URL.revokeObjectURL(url);
-                    }}
-                  >
-                    Download CSV
-                  </a>
-                  <a
-                    className="cv-button small"
-                    data-testid="public-bom-download-xlsx"
-                    href={verifiedReportExportHref(stressReport.id, "xlsx")}
-                    onClick={async (event) => {
-                      event.preventDefault();
-                      if (!session) return;
-                      const res = await fetch(
-                        verifiedReportExportHref(stressReport.id, "xlsx"),
-                        {
-                          headers: {
-                            Authorization: `Bearer ${session.access_token}`,
-                          },
-                        },
-                      );
-                      if (!res.ok) return;
-                      const blob = await res.blob();
-                      const url = URL.createObjectURL(blob);
-                      const link = document.createElement("a");
-                      link.href = url;
-                      link.download = "bom-audit-complete.xlsx";
-                      link.click();
-                      URL.revokeObjectURL(url);
-                    }}
-                  >
-                    Download Excel
-                  </a>
-                </div>
-              ) : null}
-            </>
-          ) : null}
-        </section>
-      ) : null}
-
-      {busy ? <LoadingCard label="Loading saved reports…" /> : null}
-      {error ? <div className="cv-error" role="alert">Reports could not load. {error}</div> : null}
-      {!busy && !error ? (
-        reports.length ? (
-          <section className="cv-card pad">
-            <div className="cv-section-heading cv-section-heading--card">
-              <div>
-                <h2>Saved analyses</h2>
-                <p>Open a report to review its evidence and download PDF, Excel, or CSV copies.</p>
-              </div>
-              <span className="cv-data-note">{reports.length} report{reports.length === 1 ? "" : "s"}</span>
-            </div>
-            <div className="cv-table-wrap cv-saved-reports-table-wrap">
-              <table className="cv-table cv-saved-reports-table">
-                <thead>
-                  <tr>
-                    <th>Analysis</th>
-                    <th>Health</th>
-                    <th>Components</th>
-                    <th>High risk</th>
-                    <th>Saved</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {reports.map((row) => {
-                    const id = String(row.id || row.analysis_id || "");
-                    const score = healthLabel(row.health_score);
-                    const scored = score !== "Not scored";
-                    const revision = row.revision ? `Rev ${String(row.revision)}` : "Saved analysis";
-                    return (
-                      <tr key={id}>
-                        <td>
-                          <strong>{userFacingLabel(row.bom_name || row.filename || row.project_name, "Saved analysis")}</strong>
-                          <small className="cv-saved-report-revision">{revision}{row.project_label ? ` · ${userFacingLabel(row.project_label, "Project")}` : ""}</small>
-                        </td>
-                        <td>
-                          <div className="cv-report-health-cell">
-                            <strong>{score}</strong>
-                            <span className={`cv-badge ${scored ? "green" : "amber"}`}>
-                              {userFacingLabel(row.health_status, scored ? "Scored" : "Needs verification")}
-                            </span>
-                            {!scored ? (
-                              <small title={String(row.summary_message || "A complete evidence check is required for every BOM line before Cadivor calculates the overall score.")}>
-                                {Number(row.needs_verification_count) > 0
-                                  ? `${String(row.needs_verification_count)} component${Number(row.needs_verification_count) === 1 ? "" : "s"} need evidence verification`
-                                  : "Score withheld until evidence is complete"}
-                              </small>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td>{String(row.total_parts ?? "—")}</td>
-                        <td>{String(row.high_risk_count ?? "—")}</td>
-                        <td>{row.created_at ? new Date(String(row.created_at)).toLocaleDateString() : "—"}</td>
-                        <td><Link className="cv-button secondary" href={`/reports/${encodeURIComponent(id)}`}>Open report</Link></td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        ) : (
-          !stressReport ? (
-            <EmptyState
-              icon="report"
-              title="No saved reports yet"
-              body="Completed BOM analyses are saved to this workspace and appear here for you to reopen."
-              action={<PrimaryLink href="/bom-analyzer">Start a BOM analysis</PrimaryLink>}
-            />
-          ) : null
-        )
-      ) : null}
-    </Shell>
-  );
+              {open && <div className="rd-history">
+                {[...bomGroups.entries()].map(([bomId, entries]) => <div className="rd-bom-group" key={bomId}>
+                  <div className="rd-bom-title">{editableName(`bom:${bomId}`, entries[0].bom_name, name => mutate(() => renameBom(token, bomId, name), "Saved"), "Rename BOM")}</div>
+                  {entries.map((r, index) => <div className="rd-child" key={r.id}>
+                    <div><span className="rd-revision">{index === 0 && <i />}Rev {r.revision || "—"}{index === 0 ? " · Latest" : ""}</span>
+                      <div>{editableName(`run:${r.id}`, runTitle(r), renameRunInline(r.id), "Rename revision title")}</div>
+                      <small>{new Date(r.created_at).toLocaleDateString()}</small></div>
+                    <div className="rd-child-actions">
+                      {entries.length > 1 && <Link href={`/reports/${encodeURIComponent(r.id)}?compare=1`}>Compare Revisions</Link>}
+                      {actions(r, project.id, false)}
+                    </div>
+                  </div>)}
+                </div>)}
+              </div>}
+            </div>;
+          }) : visibleRuns.map(run => <div className="rd-row" key={run.id}>
+            <div>{editableName(`run:${run.id}`, runTitle(run), renameRunInline(run.id), "Rename revision title")}
+              <small>{run.project_name} · {new Date(run.created_at).toLocaleDateString()}</small></div>
+            <div><span className="rd-revision">Rev {run.revision || "—"}</span></div>
+            <div className="rd-cost" title={`${run.priced_lines} parts priced`}>{formatDirectoryCost(run)}</div>
+            <RiskBar run={run} />{actions(run, run.project_id, false)}
+          </div>)}
+          {(mode === "projects" ? visibleProjects.length : visibleRuns.length) === 0 && <div className="rd-empty">
+            <strong>{latestBoms ? "No matching reports" : "No saved reports yet"}</strong>
+            <p>{latestBoms ? "Try a different search or filter." : "Run a BOM analysis to add it to this directory."}</p>
+            {!latestBoms && <Link className="rd-primary" href="/bom-analyzer">New Analysis</Link>}
+          </div>}
+        </>}
+      </section>
+      <ReportsPublicAudit session={session} />
+      {toast && <div className="rd-toast" role="status">{toast}</div>}
+    </div>
+  </Shell>;
 }
 
-export default function ReportsIndexPage() {
-  return (
-    <Suspense fallback={<div className="cv-card pad">Loading reports…</div>}>
-      <ReportsInner />
-    </Suspense>
-  );
+export default function ReportsPage() {
+  return <Suspense fallback={<LoadingCard label="Loading reports…" />}><Directory /></Suspense>;
 }

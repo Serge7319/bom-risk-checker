@@ -622,3 +622,6 @@ $$;
 
 CREATE INDEX IF NOT EXISTS migration_decision_records_ws_analysis_part_idx
   ON migration_decision_records (workspace_id, analysis_id, upper(payload->>'part_a'));
+
+-- Editable display labels leave the immutable revision identifier and evidence untouched.
+ALTER TABLE migration_analyses ADD COLUMN IF NOT EXISTS display_name TEXT;

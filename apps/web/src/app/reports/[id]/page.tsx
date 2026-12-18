@@ -106,7 +106,7 @@ const REPORT_TITLE_SUGGESTIONS = [
 
 function defaultReportTitle(report: Report, template: GuidedReportTemplate): string {
   const project = String(report.project_name || "").trim() || "Engineering workspace";
-  const bom = String(report.bom_name || report.filename || "").trim() || "Saved BOM";
+  const bom = String((report as Report & { display_name?: string }).display_name || report.bom_name || report.filename || "").trim() || "Saved BOM";
   const templateTitle = REPORT_TEMPLATES.find((item) => item.id === template)?.title || template;
   const titleKey = (value: string) => value
     .normalize("NFKD")
@@ -397,6 +397,17 @@ function ReportPageInner() {
     setReportBuilderConfig((current) => ({ ...current, scope: "compare" }));
     setReportBuilderStep(2);
   }
+
+  const directoryActionHandled = useRef("");
+  useEffect(() => {
+    if (!report || !session) return;
+    const action = searchParams.get("export") === "1" ? "export" : searchParams.get("compare") === "1" ? "compare" : "";
+    const key = String(report.id) + ":" + action;
+    if (!action || directoryActionHandled.current === key) return;
+    directoryActionHandled.current = key;
+    if (action === "compare") void openRevisionCompare();
+    else void openReportBuilder();
+  }, [report, session, searchParams]);
 
   function updateReportTemplate(template: GuidedReportTemplate) {
     const selected = REPORT_TEMPLATES.find((item) => item.id === template)!;

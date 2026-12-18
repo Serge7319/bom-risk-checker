@@ -411,7 +411,10 @@ class PostgresWorkspaceStore:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT workspace_id, payload FROM migration_reports WHERE id = %s
+                SELECT r.workspace_id, r.payload, a.display_name
+                FROM migration_reports r LEFT JOIN migration_analyses a
+                  ON a.id = r.id AND a.workspace_id = r.workspace_id
+                WHERE r.id = %s
                 """,
                 (analysis_id,),
             ).fetchone()
@@ -424,7 +427,21 @@ class PostgresWorkspaceStore:
             payload = row["payload"]
             if isinstance(payload, str):
                 payload = json.loads(payload)
-            return dict(payload)
+            result = dict(payload)
+            if row.get("display_name"):
+                result["display_name"] = row["display_name"]
+            return result
+
+    def rename_report_display(self, analysis_id: str, *, workspace_id: str, name: str) -> dict[str, Any] | None:
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "UPDATE migration_analyses SET display_name = %s, updated_at = NOW() "
+                "WHERE id = %s AND workspace_id = %s RETURNING id, display_name",
+                (name, analysis_id, wid),
+            ).fetchone()
+            conn.commit()
+            return dict(row) if row else None
 
     def save_supply_risk_live_evidence(
         self,
@@ -518,13 +535,12 @@ class PostgresWorkspaceStore:
                 (json.dumps(safe_report, allow_nan=False), analysis_id, wid),
             )
             conn.execute(
-                "UPDATE migration_analyses SET health_score = %s, health_status = %s WHERE id = %s AND workspace_id = %s",
-                (
-                    health.get("health_score"),
-                    health.get("health_status"),
-                    analysis_id,
-                    wid,
-                ),
+                """UPDATE migration_analyses SET health_score = %s, health_status = %s,
+                     high_risk_count = %s, medium_risk_count = %s, low_risk_count = %s, updated_at = NOW()
+                     WHERE id = %s AND workspace_id = %s""",
+                (health.get("health_score"), health.get("health_status"),
+                 health.get("high_risk_count"), health.get("medium_risk_count"),
+                 health.get("low_risk_count"), analysis_id, wid),
             )
             conn.commit()
             return dict(safe_report)

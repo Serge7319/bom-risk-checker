@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Shell } from "@/components/Shell";
 import { PageHeader } from "@/components/PageHeader";
 import { compareBomParts, fetchPortfolioSummary, fetchPortfolioDetails, recordDecision } from "@/lib/api";
-import { cachedQuery } from "@/lib/queryCache";
+import { cachedQuery, watchWorkspaceQuery } from "@/lib/queryCache";
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 import type { PortfolioPart, PortfolioProject, PortfolioSummary } from "@/lib/portfolioTypes";
@@ -180,6 +180,10 @@ export default function PortfolioPage() {
   const [selected, setSelected] = useState<PortfolioPart | null>(null);
   const [refresh, setRefresh] = useState(0);
   const token = session?.access_token;
+  useEffect(() => {
+    if (!token) return;
+    return watchWorkspaceQuery(token, "/api/portfolio/summary", fetchPortfolioSummary, setData);
+  }, [token]);
   useEffect(() => {
     if (!token) return;
     let active = true;

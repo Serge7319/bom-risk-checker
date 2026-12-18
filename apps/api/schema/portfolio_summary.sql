@@ -1,16 +1,18 @@
 -- All aggregates operate on the latest visible analysis per distinct project.
-WITH history AS (
+WITH /* REPORT_PRICING */, history AS (
   SELECT a.id, a.project_id, a.bom_id, a.revision, a.created_at, a.health_score,
     a.health_status, a.total_parts, a.high_risk_count, a.filename, a.bom_name,
+    rev.created_at AS revision_created_at,
     coalesce(p.name, a.project_name, 'Unassigned project') AS project
   FROM migration_analyses a
+  JOIN migration_revisions rev ON rev.workspace_id = a.workspace_id AND rev.id = a.revision_id
   JOIN migration_portfolio_snapshots s ON s.workspace_id = a.workspace_id
     AND s.analysis_id = a.id AND NOT s.internal_fixture
   LEFT JOIN migration_projects p ON p.id = a.project_id AND p.workspace_id = a.workspace_id
   WHERE a.workspace_id = %(workspace)s
 ), latest AS (
   SELECT DISTINCT ON (project_id) * FROM history
-  ORDER BY project_id, created_at DESC, id DESC
+  ORDER BY project_id, revision_created_at DESC, created_at DESC, id DESC
 ), lines AS (
   SELECT l.project_id, l.project, p.*
   FROM latest l JOIN migration_portfolio_parts p
@@ -41,9 +43,9 @@ WITH history AS (
     max(lead_weeks) AS worst_lead
   FROM parts
 ), spend AS (
-  SELECT sum(quantity * unit_price_usd) FILTER (WHERE quantity > 0 AND unit_price_usd > 0) AS total,
-    count(*) FILTER (WHERE quantity > 0 AND unit_price_usd > 0) AS priced, count(*) AS lines
-  FROM lines
+  SELECT sum(l.quantity * pr.price) FILTER (WHERE l.quantity > 0 AND pr.price > 0) AS total,
+    count(*) FILTER (WHERE l.quantity > 0 AND pr.price > 0) AS priced, count(*) AS lines
+  FROM lines l LEFT JOIN priced_lines pr ON pr.analysis_id = l.analysis_id AND pr.line_no = l.line_no
 ), shared AS (
   SELECT * FROM parts WHERE projects >= 2 ORDER BY projects DESC, risk_score DESC NULLS LAST, mpn
 ), decisions AS (

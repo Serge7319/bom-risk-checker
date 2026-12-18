@@ -167,6 +167,7 @@ function clearSavedBomSourceQuery(): void {
   const url = new URL(window.location.href);
   if (!url.searchParams.has("source_analysis_id")) return;
   url.searchParams.delete("source_analysis_id");
+  url.searchParams.delete("reanalyze");
   window.history.replaceState(
     window.history.state,
     "",
@@ -349,6 +350,7 @@ export default function BomAnalyzerPage() {
   const [ignoredTestDraft, setIgnoredTestDraft] = useState(false);
   const ignoredTestDraftRef = useRef(false);
   const [draftPersistNotice, setDraftPersistNotice] = useState("");
+  const directoryReanalysisStarted = useRef(false);
   const [validatedFileKey, setValidatedFileKey] = useState("");
   const [fileContentKey, setFileContentKey] = useState("");
   const validationRequestIdRef = useRef(0);
@@ -982,6 +984,18 @@ export default function BomAnalyzerPage() {
     setAnalysisJob(job);
     setAnalyzing(true);
   }
+
+  useEffect(() => {
+    if (directoryReanalysisStarted.current || !sourceAnalysisId || !session || !file ||
+      !validation?.can_analyze || validating || analyzing || intakeDirty ||
+      !fileContentKey || validatedFileKey !== fileContentKey) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("reanalyze") !== "1" || params.get("source_analysis_id") !== sourceAnalysisId) return;
+    directoryReanalysisStarted.current = true;
+    onAnalyze();
+    // The validated file and its source determine this one-time handoff.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceAnalysisId, session, file, validation, validating, analyzing, intakeDirty, fileContentKey, validatedFileKey]);
 
   function onContinueInBackground() {
     if (!analyzing) return;

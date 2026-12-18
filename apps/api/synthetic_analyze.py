@@ -103,6 +103,10 @@ def assess_saved_report(report: dict[str, Any] | None) -> dict[str, Any]:
         row for row in ((report or {}).get("parts") or [])
         if isinstance(row, dict)
     ]
+    if (report or {}).get("supply_risk_live_evidence"):
+        from apps.api.supply_evidence import apply_live_supply_evidence
+        parts = [dict(part) for part in parts]
+        apply_live_supply_evidence(parts, report["supply_risk_live_evidence"])
     assessments = [calculate_risk(part) for part in parts]
     health = calculate_bom_health_score(pd.DataFrame(parts))
     needs_verification = sum(
