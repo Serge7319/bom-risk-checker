@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AnalysisStageNavigation } from "@/components/AnalysisStageNavigation";
 import { Shell } from "@/components/Shell";
+import { useReleaseTiming } from "@/lib/releaseTiming";
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { EmptyState } from "@/components/EmptyState";
 import { EvidenceNotice, LoadingCard } from "@/components/GapBanner";
@@ -148,6 +149,7 @@ function MonitoringPageInner() {
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [requestedAlertId, requestedPartNumber, data, busy]);
 
+  useReleaseTiming("/monitoring", Boolean(data) && !busy && !error);
   if (!session) return <WorkspacePageSkeleton title="Monitoring" />;
   const metrics = (data?.metrics || {}) as Record<string, number>;
   const alerts = (Array.isArray(data?.alerts) ? data.alerts.filter((row: unknown) => row && typeof row === "object") : []) as Array<Record<string, unknown>>;

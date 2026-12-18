@@ -44,6 +44,9 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           console.info("[cadivor-release-timing]", JSON.stringify({
             kind: "document", path, readyMs: Math.round(performance.now()),
             navigationType: navigation.type, documentTransferBytes: navigation.transferSize,
+            documentResponseMs: Math.round(navigation.responseEnd),
+            ttfbMs: Math.round(navigation.responseStart),
+            domContentLoadedMs: Math.round(navigation.domContentLoadedEventEnd),
           }));
         }
       });
