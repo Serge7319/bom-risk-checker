@@ -11,13 +11,13 @@ import { ReportBentoDashboard } from "@/components/ReportBentoDashboard";
 import { ComponentQualificationWorkflow } from "@/components/ComponentQualificationWorkflow";
 import {
   analyzeBom,
+  checkBomRevision,
   deleteReportPreset,
   downloadGuidedReport,
   fetchReport,
   fetchReportRevisions,
   getDecisionCandidates,
   listProjects,
-  listReports,
   listCostOptimizationDecisions,
   listReportPresets,
   listDecisionRecords,
@@ -137,28 +137,6 @@ function editableRows(parts: Array<Record<string, unknown>>): EditableBomRow[] {
 
 function csvCell(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
-}
-
-function revisionCandidate(current: string, used: Set<string>): string {
-  const base = current.trim() || "A";
-  if (/^[A-Z]$/i.test(base)) {
-    for (let code = base.toUpperCase().charCodeAt(0) + 1; code <= "Z".charCodeAt(0); code += 1) {
-      const candidate = String.fromCharCode(code);
-      if (!used.has(candidate.toLowerCase())) return candidate;
-    }
-  }
-  if (/^\d+$/.test(base)) {
-    let number = Number(base) + 1;
-    while (used.has(String(number).toLowerCase())) number += 1;
-    return String(number);
-  }
-  let suffix = 2;
-  let candidate = `${base}-next`;
-  while (used.has(candidate.toLowerCase())) {
-    candidate = `${base}-next-${suffix}`;
-    suffix += 1;
-  }
-  return candidate;
 }
 
 function ReportPageInner() {
@@ -549,8 +527,7 @@ function ReportPageInner() {
           setRevisionSupplyPlan(null);
         }
       }
-      const [{ reports }, { projects }, currentDecisionPayload, costDecisionPayload] = await Promise.all([
-        listReports(session.access_token),
+      const [{ projects }, currentDecisionPayload, costDecisionPayload] = await Promise.all([
         listProjects(session.access_token),
         listDecisionRecords(session.access_token, currentId).catch(() => ({ records: decisions })),
         listCostOptimizationDecisions(session.access_token, currentId).catch(() => ({ decisions: [] })),
@@ -563,15 +540,14 @@ function ReportPageInner() {
       ]);
       setDecisionHistoryLoaded(true);
       const bomId = String(report.bom_id || "");
-      const used = new Set(
-        (reports || [])
-          .filter((row) => String(row.bom_id || "") === bomId)
-          .map((row) => String(row.revision || "").trim().toLowerCase())
-          .filter(Boolean),
-      );
       const projectName = projects.find(
         (project) => String(project.id || "") === String(report.project_id || ""),
       )?.name;
+      const draftProject = userFacingLabel(projectName || String(report.project_name || "").split(" — ")[0], "General");
+      const draftBom = userFacingLabel(report.bom_name || report.filename, "Saved BOM");
+      const revisionCheck = await checkBomRevision(
+        session.access_token, draftProject, draftBom, String(report.revision || "A"),
+      );
       let initialRows = editableRows(report.parts || []);
       const proposedAlternateRows = (supplyPlanForDraft?.selected || []).filter((item) =>
         String(item.mitigation_type || "") === "live-alternate"
@@ -697,9 +673,9 @@ function ReportPageInner() {
           initialAppliedCandidates[selectedDecision.id] = candidate.mpn;
         }
       }
-      setProjectNameDraft(userFacingLabel(projectName || String(report.project_name || "").split(" — ")[0], "General"));
-      setBomNameDraft(userFacingLabel(report.bom_name || report.filename, "Saved BOM"));
-      setRevisionDraft(revisionCandidate(String(report.revision || "A"), used));
+      setProjectNameDraft(draftProject);
+      setBomNameDraft(draftBom);
+      setRevisionDraft(revisionCheck.suggested_revision);
       setBomEditorRows(initialRows);
       setUsedDecisionIds(initialUsedDecisionIds);
       setDecisionCandidateSelection(initialCandidateSelection);
@@ -869,6 +845,12 @@ function ReportPageInner() {
     setRevisionNotice("");
     setRevisionProgress(null);
     try {
+      const revisionCheck = await checkBomRevision(
+        session.access_token, projectNameDraft.trim(), bomNameDraft.trim(), revisionDraft.trim(),
+      );
+      if (!revisionCheck.available) {
+        throw new Error(revisionCheck.detail || "This revision already exists. Enter a unique revision name.");
+      }
       const currentMpns = new Set(cleanRows.map((row) => row.mpn.trim().toLowerCase()));
       const decisionById = new Map<string, DecisionRecord>(
         revisionDecisionRecords.map((decision): [string, DecisionRecord] => [decision.id || decision.decision_id, decision]),
@@ -1061,7 +1043,7 @@ function ReportPageInner() {
                 </div>
                 <label className="cv-field">
                   <span>New revision</span>
-                  <input value={revisionDraft} onChange={(event) => setRevisionDraft(event.target.value)} maxLength={80} required />
+                  <input value={revisionDraft} onChange={(event) => { setRevisionDraft(event.target.value); setRevisionError(""); }} maxLength={80} required />
                 </label>
               </div>
               <p className="cv-small-note" style={{ margin: "8px 0 12px" }}>

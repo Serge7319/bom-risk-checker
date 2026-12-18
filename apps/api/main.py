@@ -73,6 +73,7 @@ from apps.api.sandbox_auth import (  # noqa: E402
 )
 from apps.api import supabase_auth  # noqa: E402
 from apps.api import admin_intelligence  # noqa: E402
+from apps.api import revision_preflight  # noqa: E402
 from apps.api.workspace_store import (  # noqa: E402
     PersistenceNotConfiguredError,
     WorkspaceAccessError,
@@ -866,6 +867,33 @@ async def _run_boms_analyze_job(
                 pass
 
 
+async def boms_revision_preflight(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return _json({"detail": "Invalid revision details."}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Invalid revision details."}, 400)
+    project = str(body.get("project_name") or "").strip()
+    bom = str(body.get("bom_name") or "").strip()
+    revision = str(body.get("revision") or "").strip()
+    if not project or not bom or not revision or len(revision) > 80:
+        return _json({"detail": "Enter a project, BOM and revision label of up to 80 characters."}, 400)
+    try:
+        result = await run_in_threadpool(
+            lambda: revision_preflight.revision_check(get_store(), ctx["workspace_id"], project, bom, revision)
+        )
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    if not result["available"]:
+        result["detail"] = revision_preflight.conflict_detail(revision, result["suggested_revision"])
+        result["code"] = "revision_already_exists"
+    return _json(result)
+
+
 async def boms_analyze(request: Request) -> JSONResponse:
     ctx, denied = await _auth_context_async(request)
     if denied or not ctx:
@@ -1121,6 +1149,19 @@ async def _analyze_bom_form(
         )
         if not source_report:
             return _json({"detail": "Source BOM report not found"}, 404)
+        # Check before reserving credits or starting any supplier requests.
+        check = await run_in_threadpool(
+            lambda: revision_preflight.revision_check(
+                get_store(), ctx["workspace_id"],
+                project_name or "General", bom_name or filename, revision or "A",
+            )
+        )
+        if not check["available"]:
+            return _json({
+                "code": "revision_already_exists",
+                "detail": revision_preflight.conflict_detail(revision or "A", check["suggested_revision"]),
+                "suggested_revision": check["suggested_revision"],
+            }, 409)
         if applied_decision_ids or used_decision_ids:
             decisions_by_id: dict[str, dict[str, Any]] = {}
             # Carry decision records as review context across same-BOM history.
@@ -1325,6 +1366,22 @@ async def _analyze_bom_form(
                 analysis_id=analysis_id,
                 workspace_id=ctx["workspace_id"],
             )
+        if revision_preflight.is_revision_unique_violation(exc):
+            try:
+                check = await run_in_threadpool(
+                    lambda: revision_preflight.revision_check(
+                        get_store(), ctx["workspace_id"],
+                        project_name or "General", bom_name or filename, revision or "A",
+                    )
+                )
+                suggestion = check["suggested_revision"]
+            except Exception:  # noqa: BLE001 - retain a safe message if storage is unavailable
+                suggestion = revision_preflight.next_revision(revision or "A", [revision or "A"])
+            return _json({
+                "code": "revision_already_exists",
+                "detail": revision_preflight.conflict_detail(revision or "A", suggestion),
+                "suggested_revision": suggestion,
+            }, 409)
         return _json({"detail": str(exc)}, 400)
 
     if not report.get("persisted"):
@@ -8494,6 +8551,7 @@ app = Starlette(
         Route("/settings/security", security_status_get, methods=["GET"]),
         Route("/boms/validate", boms_validate, methods=["POST"]),
         Route("/boms/jobs/{job_id}", boms_analyze_job, methods=["GET"]),
+        Route("/boms/revision-preflight", boms_revision_preflight, methods=["POST"]),
         Route("/boms/analyze", boms_analyze, methods=["POST"]),
         Route("/report-directory", report_directory_get, methods=["GET"]),
         Route("/reports", reports_list, methods=["GET"]),
