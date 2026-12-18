@@ -29,6 +29,8 @@ INVITEE_PASSWORD = "InviteePassword!12"
 
 @pytest.fixture
 def sink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # These tests exercise consent storage. Work-email policy has its own tests.
+    monkeypatch.setattr(api_main.supabase_auth, "require_work_email", lambda email: email)
     monkeypatch.setenv("CADIVOR_SANDBOX_AUTH_SECRET", "test-sandbox-auth-secret-key")
     monkeypatch.setenv("CADIVOR_ALLOW_EPHEMERAL_FILE_STORE", "1")
     monkeypatch.setenv("CADIVOR_ALLOW_SANDBOX_JWT", "1")
