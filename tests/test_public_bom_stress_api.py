@@ -27,7 +27,9 @@ HMAC_SECRET = "a" * 48
 
 
 @pytest.fixture()
-def client() -> TestClient:
+def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    # Public audit tests exercise the funnel without a hosted Supabase instance.
+    monkeypatch.setattr("apps.api.supabase_auth.require_work_email", lambda email: email)
     return TestClient(app)
 
 
