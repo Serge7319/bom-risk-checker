@@ -17,6 +17,7 @@ export type BuyingDecision = {
   created_at?: string;
   decision_candidate_scope?: string;
   decision_candidate_mpns?: string[];
+  carried_avl_backup?: boolean;
   validation_checks?: string[];
   residual_risk?: string;
   comparison_snapshot?: Row;
@@ -142,7 +143,7 @@ export function approvedEdrOffers(
           stock, stockVerified: true, verified: true,
           leadTimeWeeks: lead !== null && lead >= 0 ? lead : null,
           leadTimeVerified: lead !== null && lead >= 0,
-          source: "Approved EDR alternate · saved authorized offer",
+          source: record.carried_avl_backup ? "Approved AVL Backup · linked source EDR" : "Approved EDR alternate · saved authorized offer",
           retrievedAt: String(offer.retrieved_at || evidence.retrieved_at || ""),
           sourceUrl: String(offer.product_url), quoteReference: "",
           priceBreakQuantity: tier, isApprovedAlternate: true, approvedAlternateMpn: mpn,

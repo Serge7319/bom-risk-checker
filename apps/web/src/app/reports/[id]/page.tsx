@@ -674,8 +674,7 @@ function ReportPageInner() {
         if (!initialRows.some((row) => row.mpn.trim().toLowerCase() === currentMpn)) {
           throw new Error(`The current part ${selectedDecision.part_a} is not present in this saved BOM report.`);
         }
-        initialCandidateSelection[selectedDecision.id] = candidates.find((candidate) => candidate.mpn.toLowerCase() === selectedDecision.part_b.trim().toLowerCase())?.mpn
-          || (candidates.length === 1 ? candidates[0].mpn : "");
+        initialCandidateSelection[selectedDecision.id] = candidates.length === 1 ? candidates[0].mpn : "";
         if (candidates.length === 1) {
           const candidate = candidates[0];
           if (initialRows.some((row) => row.mpn.trim().toLowerCase() === candidate.mpn.toLowerCase())) {
@@ -1158,17 +1157,19 @@ function ReportPageInner() {
                               <span className="cv-small-note" style={{ display: "block" }}>{alternativeLabel} · {decision.reviewer} · {decision.decision === "approve_alternate" ? "Approved" : "Not approved"}</span>
                             </span>
                             {candidates.length > 1 ? (
-                              <label className="cv-field" style={{ margin: 0, flex: "1 1 220px", minWidth: 0 }}>
-                                <span className="cv-small-note">Choose one for this BOM</span>
-                                <select
-                                  value={selectedMpn}
-                                  aria-label={`Choose replacement for ${decision.part_a}`}
-                                  onChange={(event) => setDecisionCandidateSelection((current) => ({ ...current, [decision.id]: event.target.value }))}
-                                >
-                                  <option value="">Choose a replacement</option>
-                                  {candidates.map((candidate) => <option key={candidate.mpn} value={candidate.mpn}>{candidate.mpn}{candidate.manufacturer ? ` · ${candidate.manufacturer}` : ""}</option>)}
-                                </select>
-                              </label>
+                              <fieldset className="cv-qualification-checks" style={{ flex: "1 1 260px" }}>
+                                <legend>Set Primary MPN</legend>
+                                {candidates.map((candidate) => <label key={candidate.mpn}>
+                                  <input type="radio" name={`primary-${decision.id}`}
+                                    checked={selectedMpn.toLowerCase() === candidate.mpn.toLowerCase()}
+                                    onChange={() => {
+                                      setDecisionCandidateSelection(current => ({ ...current, [decision.id]: candidate.mpn }));
+                                      applyDecisionCandidate(decision, candidate.mpn);
+                                    }} />
+                                  Set Primary MPN: {candidate.mpn}
+                                </label>)}
+                                {selectedMpn ? <small>Other approved candidates remain linked as AVL backups.</small> : null}
+                              </fieldset>
                             ) : <span className="cv-small-note">One available candidate</span>}
                             <button
                               type="button"
@@ -1507,4 +1508,5 @@ export default function ReportPage() {
     </Suspense>
   );
 }
+
 

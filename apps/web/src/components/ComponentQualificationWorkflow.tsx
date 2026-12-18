@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import Link from "next/link";
 import {
   ApiError,
   compareBomParts,
@@ -14,6 +15,8 @@ type ComparisonItem = { candidate: Candidate; comparison: Record<string, unknown
 type Props = {
   part: Part;
   analysisId: string;
+  bomId?: string;
+  initialCandidate?: { mpn: string; manufacturer: string } | null;
   accessToken: string;
   reviewer: string;
   onDecisionRecorded: (record: DecisionRecord) => void;
@@ -185,7 +188,7 @@ const VERIFY_CHECKS = [
 ] as const;
 
 export function ComponentQualificationWorkflow({
-  part, analysisId, accessToken, reviewer, onDecisionRecorded, onOpenRevision, onNextUnresolvedPart, hasNextUnresolvedPart, onClose,
+  part, analysisId, bomId, initialCandidate, accessToken, reviewer, onDecisionRecorded, onOpenRevision, onNextUnresolvedPart, hasNextUnresolvedPart, onClose,
 }: Props) {
   const originalMpn = mpnOf(part);
   const originalManufacturer = manufacturerOf(part);
@@ -242,6 +245,22 @@ export function ComponentQualificationWorkflow({
     setSavedDecision(null);
     setError("");
   }, [analysisId, originalMpn]);
+
+  const incomingMpn = String(initialCandidate?.mpn || "").trim();
+  const incomingMaker = String(initialCandidate?.manufacturer || "").trim();
+  useEffect(() => {
+    if (!incomingMpn || incomingMpn.toLowerCase() === originalMpn.toLowerCase()
+        || isNonComponent(incomingMpn, "", "")) return;
+    const existing = availableCandidates.find(c => c.mpn.toLowerCase() === incomingMpn.toLowerCase());
+    if (!existing) setSelectedCandidates([{ mpn: incomingMpn, manufacturer: incomingMaker, description: "", category: "" }]);
+    setSelectedMpns([existing?.mpn || incomingMpn]);
+  }, [analysisId, originalMpn, incomingMpn, incomingMaker, availableCandidates]);
+
+  const replacementSearchQuery = new URLSearchParams({
+    mpn: originalMpn, manufacturer: originalManufacturer, bomId: bomId || analysisId,
+    analysis_id: analysisId, autoSearch: "true",
+  });
+  const replacementSearchHref = `/find-replacement?${replacementSearchQuery.toString()}`;
 
   const candidateByMpn = useMemo(() => {
     const map = new Map<string, Candidate>();
@@ -524,8 +543,12 @@ export function ComponentQualificationWorkflow({
             <input type="checkbox" checked={selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())} disabled={Boolean(savedDecision) || saving} onChange={(event) => toggleCandidate(candidate, event.target.checked)} />
             <span><strong>{candidate.mpn}</strong><small>{candidate.manufacturer || "Manufacturer unconfirmed"}{candidate.description ? ` · ${candidate.description}` : ""}</small></span>
           </label>
-        )) : <p className="cv-qualification-empty">No prelisted alternate passed the component filter. Add a custom MPN below.</p>}
+        )) : <div className="cv-qualification-empty">
+          <p>No prelisted alternate passed the component filter. Search for candidates or add a custom MPN below.</p>
+          <Link className="cv-button cv-qualification-primary" href={replacementSearchHref}>Search in Find a Replacement ({originalMpn}) →</Link>
+        </div>}
       </div>
+      {availableCandidates.length ? <Link className="cv-link-button" href={replacementSearchHref}>Search more replacements →</Link> : null}
       <div className="cv-qualification-custom">
         <label><span>Custom MPN</span><input value={customMpn} onChange={(event) => setCustomMpn(event.target.value)} disabled={Boolean(savedDecision) || saving} placeholder="Enter an AVL or engineer-sourced MPN" maxLength={160} /></label>
         <label><span>Manufacturer (optional)</span><input value={customManufacturer} onChange={(event) => setCustomManufacturer(event.target.value)} disabled={Boolean(savedDecision) || saving} placeholder="Manufacturer" maxLength={120} /></label>

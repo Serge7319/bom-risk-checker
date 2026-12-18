@@ -550,7 +550,7 @@ async def auth_google_signup_complete(request: Request) -> JSONResponse:
         return _json({"detail": "Enter a workspace name of 1 to 80 characters."}, 400)
     try:
         user_id, email = await run_in_threadpool(supabase_auth.verified_google_user, token)
-        await run_in_threadpool(partial(legal_acceptance.record_acceptance_for_signup,
+        acceptance = await run_in_threadpool(partial(legal_acceptance.record_acceptance_for_signup,
             email=email, user_id=user_id, source="signup", workspace_name=name,
             terms_version=str(body.get("terms_version") or "") or None,
             privacy_version=str(body.get("privacy_version") or "") or None))
@@ -2292,6 +2292,28 @@ _DECISION_VALIDATION_CHECKS = {
 _DECISION_RISK_LEVELS = {"unknown", "low", "medium", "high"}
 
 
+def _carried_avl_for_report(report: dict, workspace_id: str) -> list[dict]:
+    from apps.api.carried_avl import carried_avl_records
+    bom_id = str(report.get("bom_id") or "")
+    if not bom_id or not (report.get("used_decision_ids") or report.get("applied_decision_ids")):
+        return []
+    ancestors: set[str] = set()
+    cursor = report
+    for _ in range(12):
+        parent_id = str(cursor.get("derived_from_analysis_id") or "")
+        if not parent_id or parent_id in ancestors:
+            break
+        parent = _get_visible_report(parent_id, workspace_id=workspace_id)
+        if not parent or str(parent.get("bom_id") or "") != bom_id:
+            break
+        ancestors.add(parent_id)
+        cursor = parent
+    records = []
+    for ancestor in ancestors:
+        records.extend(get_store().list_decision_records(workspace_id=workspace_id, analysis_id=ancestor))
+    return carried_avl_records(report, ancestors, records)
+
+
 @offload_sync_handler
 def decision_records_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
@@ -2299,12 +2321,15 @@ def decision_records_get(request: Request) -> JSONResponse:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = (request.query_params.get("analysis_id") or "").strip()
     try:
-        if analysis_id and not _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"]):
+        report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"]) if analysis_id else None
+        if analysis_id and not report:
             return _json({"detail": "Report not found"}, 404)
         records = get_store().list_decision_records(
             workspace_id=ctx["workspace_id"],
             analysis_id=analysis_id or None,
         )
+        if report and request.query_params.get("include_avl_backups") == "true":
+            records.extend(_carried_avl_for_report(report, ctx["workspace_id"]))
         if not analysis_id and is_production_runtime():
             visible_ids = {
                 str(row.get("id") or row.get("analysis_id") or "")
@@ -4742,6 +4767,7 @@ async def edr_buying_evidence_post(request: Request) -> JSONResponse:
 
         selected = set(ids)
         records = get_store().list_decision_records(workspace_id=ctx["workspace_id"], analysis_id=analysis_id)
+        records.extend(_carried_avl_for_report(report, ctx["workspace_id"]))
         revision = str(report.get("revision") or "")
         scoped = [r for r in records if str(r.get("id") or r.get("decision_id") or "") in selected
                   and str(r.get("analysis_id") or "") == analysis_id
