@@ -1,10 +1,11 @@
 "use client";
 
-import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
+import { FormEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { TermsAcceptance } from "@/components/TermsAcceptance";
 import { TurnstileWidget } from "@/components/TurnstileWidget";
 import { getSession, validateWorkEmail } from "@/lib/api";
+import { copyText } from "@/lib/copyText";
 import {
   analyticsSessionId,
   marketingAnalyticsAllowed,
@@ -71,8 +72,10 @@ function PublicBomAuditInner() {
   const [leadError, setLeadError] = useState("");
   const [turnstileToken, setTurnstileToken] = useState("");
   const [shareBusy, setShareBusy] = useState(false);
+  const shareRequestVersion = useRef(0);
   const [shareUrl, setShareUrl] = useState("");
   const [shareError, setShareError] = useState("");
+  const [shareCopyStatus, setShareCopyStatus] = useState<"idle" | "copied" | "manual">("idle");
 
   useEffect(() => {
     let cancelled = false;
@@ -178,6 +181,10 @@ function PublicBomAuditInner() {
 
   async function onLead(event: FormEvent) {
     event.preventDefault();
+    shareRequestVersion.current += 1;
+    setShareBusy(false);
+    setShareError("");
+    setShareCopyStatus("idle");
     if (!report || leadBusy || status?.enabled !== true) return;
     setLeadBusy(true);
     setLeadError("");
@@ -207,25 +214,34 @@ function PublicBomAuditInner() {
 
   async function onShareSummary() {
     if (!report || shareBusy) return;
+    const requestVersion = ++shareRequestVersion.current;
     setShareBusy(true);
     setShareError("");
+    setShareCopyStatus("idle");
     try {
-      const result = await createPublicBomSummaryShare(report.id);
-      const url = `${window.location.origin}/audit-share/${encodeURIComponent(result.token)}`;
-      setShareUrl(url);
-      await navigator.clipboard.writeText(url);
-    } catch (err) {
-      setShareError(
-        err instanceof Error
-          ? err.message
-          : "Could not create or copy the share link.",
-      );
+      let url = shareUrl;
+      if (!url) {
+        const result = await createPublicBomSummaryShare(report.id);
+        if (requestVersion !== shareRequestVersion.current) return;
+        url = `${window.location.origin}/audit-share/${encodeURIComponent(result.token)}`;
+        setShareUrl(url);
+      }
+      const copied = await copyText(url);
+      if (requestVersion === shareRequestVersion.current) {
+        setShareCopyStatus(copied ? "copied" : "manual");
+      }
+    } catch {
+      if (requestVersion === shareRequestVersion.current) {
+        setShareError("Could not create the share link. Please try again.");
+      }
     } finally {
-      setShareBusy(false);
+      if (requestVersion === shareRequestVersion.current) setShareBusy(false);
     }
   }
 
   function resetAudit() {
+    shareRequestVersion.current += 1;
+    setShareBusy(false);
     setReport(null);
     setFile(null);
     setError("");
@@ -236,6 +252,7 @@ function PublicBomAuditInner() {
     setAcceptedTerms(false);
     setShareUrl("");
     setShareError("");
+    setShareCopyStatus("idle");
   }
 
   function selectBomFile(selectedFile: File | null) {
@@ -526,7 +543,15 @@ function PublicBomAuditInner() {
               >
                 {shareBusy ? "Creating link…" : shareUrl ? "Copy link again" : "Create share link"}
               </button>
-              {shareUrl ? <p className="cv-success-note" role="status">Copied: <a href={shareUrl}>{shareUrl}</a></p> : null}
+              {shareUrl && shareCopyStatus === "copied" ? (
+                <p className="cv-success-note" role="status">Copied! <a href={shareUrl}>{shareUrl}</a></p>
+              ) : null}
+              {shareUrl && shareCopyStatus === "manual" ? (
+                <label className="cv-field">
+                  <span>Select and copy the share link below</span>
+                  <input type="text" value={shareUrl} readOnly onFocus={(event) => event.currentTarget.select()} />
+                </label>
+              ) : null}
               {shareError ? <p className="cv-error" role="alert">{shareError}</p> : null}
             </div>
 
@@ -610,3 +635,4 @@ export default function PublicBomAuditPage() {
     </Suspense>
   );
 }
+
