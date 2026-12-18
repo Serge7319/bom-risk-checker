@@ -306,7 +306,7 @@ def supplier_http_request(provider, request, *args, **kwargs):
         cooldown = state.cooldown("digikey")
         if cooldown > 2:
             raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(cooldown)} seconds")
-    slot = (state.flight(_key("supplier-http-slot", "digikey"), min(2, remaining) if remaining is not None else 2)
+    slot = (state.flight(_key("supplier-http-slot", "digikey"), remaining if remaining is not None else 2)
             if provider.casefold() == "digikey" else nullcontext())
     with slot:
         return _paced_supplier_http_request(state, provider, request, *args, **kwargs)
@@ -315,13 +315,14 @@ def supplier_http_request(provider, request, *args, **kwargs):
 def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
     interval = provider_interval(provider)
     # Never tie up a request or worker for a provider's long cooldown.
-    deadline = time.monotonic() + 2
+    remaining_budget = supplier_seconds_remaining()
+    deadline = time.monotonic() + (remaining_budget if remaining_budget is not None else 2)
     while True:
         remaining = supplier_seconds_remaining()
         delay = state.reserve(provider.casefold(), interval)
         if not delay:
             break
-        if delay > 2 or time.monotonic() + delay > deadline:
+        if time.monotonic() + delay > deadline:
             raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
         time.sleep(max(0.001, min(delay, 1.0, remaining if remaining is not None else 1.0)))
     remaining = supplier_seconds_remaining()

@@ -321,7 +321,7 @@ def run_job(queue, job, owner, execute, finalize=None):
             from datetime import datetime, timedelta, timezone
             from integrations.supplier_request_manager import shared_state
             try:
-                delay = max([60.0] + [shared_state().cooldown(provider) for provider in providers])
+                delay = max([1.0] + [shared_state().cooldown(provider) for provider in providers])
             except Exception:
                 delay = 60.0
             retry_at = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()

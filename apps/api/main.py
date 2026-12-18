@@ -4100,7 +4100,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             # Provider-level single-flight caching also applies to normal
             # lookups. Avoid retry storms during a whole-BOM refresh.
             from integrations.supplier_request_manager import supplier_time_budget
-            with supplier_time_budget(12):
+            with supplier_time_budget(30):
                 exact = _part_data_for_row(lookup_row, force_refresh=False, supplier_retry_limit=0)
             exact_ms = round((time.perf_counter() - started) * 1000)
             snapshot_at = datetime.now(timezone.utc).isoformat()

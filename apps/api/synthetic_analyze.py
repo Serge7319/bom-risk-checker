@@ -22,7 +22,7 @@ from apps.api.bom_hierarchy import (
 from apps.api.json_safe import json_safe
 from apps.api.workspace_store import PersistenceNotConfiguredError, get_store
 from src.bom_intake import BomIntakeError, IntakeResult, parse_intake
-from src.health_score import calculate_bom_health_score
+from src.health_score import calculate_bom_health_score, summarize_risk_assessments
 from src.risk_engine import calculate_risk
 
 # Process-local mirror kept for backward compatibility with in-flight callers.
@@ -108,7 +108,7 @@ def assess_saved_report(report: dict[str, Any] | None) -> dict[str, Any]:
         parts = [dict(part) for part in parts]
         apply_live_supply_evidence(parts, report["supply_risk_live_evidence"])
     assessments = [calculate_risk(part) for part in parts]
-    health = calculate_bom_health_score(pd.DataFrame(parts))
+    health = summarize_risk_assessments(assessments)
     needs_verification = sum(
         not bool(item.get("evidence_coverage_complete")) for item in assessments
     )

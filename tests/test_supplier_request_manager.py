@@ -215,3 +215,29 @@ def test_long_digikey_cooldown_does_not_sleep_or_call_provider(monkeypatch):
         manager.supplier_http_request("DigiKey", lambda: calls.append(1))
     assert not calls
     assert manager.supplier_http_request("Mouser", lambda: SimpleNamespace(status_code=200, headers={}))
+
+
+def test_bulk_budget_waits_for_a_paced_slot_without_bypassing_limits(monkeypatch):
+    clock = [0.0]
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0],
+                                sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(manager, "time", fake_time)
+    class State:
+        def reserve(self, provider, interval):
+            assert provider == "newark"
+            return max(0.0, 3.0 - clock[0])
+        def failure_count(self, provider, failed):
+            return 0
+    response = SimpleNamespace(status_code=200, headers={})
+    with manager.supplier_time_budget(5):
+        result = manager._paced_supplier_http_request(
+            State(), "Newark", lambda **kwargs: response)
+    assert result is response
+    assert clock[0] == pytest.approx(3.0)
+
+
+def test_pacing_does_not_dispatch_before_an_unavailable_slot(monkeypatch):
+    state = manager.shared_state()
+    state.defer("newark", 60)
+    with manager.supplier_time_budget(0.1), pytest.raises(RuntimeError, match="rate limited"):
+        manager._paced_supplier_http_request(state, "Newark", lambda: pytest.fail("sent during cooldown"))

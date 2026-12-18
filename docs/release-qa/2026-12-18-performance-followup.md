@@ -21,3 +21,27 @@ Release gate remains open pending production verification.
 The existing production Monitoring page rendered successfully during a signed-in visit. No Cadivor console errors were observed in that visit. The earlier failure was a latency failure in the QA scorecard.
 
 Re-run the 10- and 50-part refreshes after deployment, recording elapsed time, verified counts and provider errors. Provider rate limits can prevent a fully uncached 50-part refresh from meeting 45 seconds. Test the newly created revision's saved AVL metadata and both sourcing views with a controlled multi-alternate EDR. Verify Google signup with an eligible new test account and a blocked consumer account, and confirm delivery using a controlled work inbox. Measure production document, navigation and simulation latency before opening onboarding.
+
+## First production follow-up
+
+PR #866 deployed successfully. A signed-in production check showed Monitoring
+rendering. Reports and Portfolio navigation registered 84 ms and 75 ms,
+respectively. A Home return registered 359 ms and the first Home readiness
+event registered 4,349 ms. These events measure application readiness, not
+HTML response time. Supply scenario build quantity and one mitigation toggle
+registered 158 ms and 289 ms to the second animation frame. A second toggle
+registered 73 ms. A Cost Optimization checkbox registered 51 ms.
+
+The 50-line ADFC report automatically requested 35 distinct unresolved parts.
+The job reported 30 verified readings and queued throttled lines for retry.
+This is a partial result and does not meet the release gate. Follow-up changes
+allow bounded waiting for paced provider slots, reconnect automatically to
+queued retries, reuse risk assessments, retain session state across navigation,
+and memoize unchanged supply rows. Actual provider cooldowns remain binding.
+
+The requested ERJ approval is recorded on Rev D as a prior decision in the
+current PDU Rev E view. Rev E already exists. Creating another Rev E from
+that prior approval would violate the revision and approval guardrails.
+The new revision persistence path is covered by automated tests. A controlled
+current-revision approval and unused revision label are needed for a live
+creation test.
