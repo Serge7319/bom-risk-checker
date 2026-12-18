@@ -2880,6 +2880,13 @@ def _portfolio_parts_with_current_evidence(
             part = dict(saved_part)
             evidence = part.get("evidence") if isinstance(part.get("evidence"), dict) else {}
             fields = evidence.get("fields") if isinstance(evidence.get("fields"), dict) else {}
+            # A stored score cannot stand in for current source evidence.
+            if not any(isinstance(fields.get(key), dict) and fields[key].get("evidence_class") == EVIDENCE_LIVE
+                       for key in ("lifecycle", "stock", "lead_time")):
+                part["risk_score"] = None
+                part["Risk Score"] = None
+                part["risk_level"] = "Needs verification"
+                part["Risk Level"] = "Needs verification"
 
             lifecycle_value = str(
                 part.get("Lifecycle") or part.get("lifecycle_status") or "Unknown"

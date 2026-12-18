@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateWorkspaceQueries } from "@/lib/queryCache";
 import {
   analyzeBom,
   ApiError,
@@ -373,7 +374,11 @@ export function startAnalyzeJob(
     token,
     meta,
     session,
-    async (f, t, m, onProgress, jobId) => analyzeBom(f as File, t, m, jobId, onProgress),
+    async (f, t, m, onProgress, jobId) => {
+      const result = await analyzeBom(f as File, t, m, jobId, onProgress);
+      invalidateWorkspaceQueries();
+      return result;
+    },
     (err) => ({
       message: err instanceof Error ? err.message : "Analyze failed",
       oneTimeReportRequired:

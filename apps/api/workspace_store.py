@@ -343,6 +343,20 @@ class WorkspaceStore:
                 )
             return dict(report)
 
+    def rename_report_display(self, analysis_id: str, *, workspace_id: str, name: str) -> dict[str, Any] | None:
+        wid = self._require_workspace(workspace_id)
+        with _LOCK:
+            self.load()
+            analysis = self._data["analyses"].get(analysis_id)
+            report = self._data["reports"].get(analysis_id)
+            if not analysis or not report or analysis.get("workspace_id") != wid or report.get("workspace_id") != wid:
+                return None
+            analysis["display_name"] = name
+            analysis["updated_at"] = _now()
+            report["display_name"] = name
+            self.save()
+            return {"id": analysis_id, "display_name": name}
+
     def save_supply_risk_live_evidence(
         self,
         analysis_id: str,

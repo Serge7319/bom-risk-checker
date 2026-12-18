@@ -278,7 +278,7 @@ function redirectToLoginAfterAuthFailure() {
   }
 }
 
-const workspaceQueryPaths = ["/workspace/home", "/reports", "/projects", "/tools/monitoring", "/api/portfolio/summary", "/api/portfolio/details"];
+const workspaceQueryPaths = ["/workspace/home", "/reports", "/projects", "/tools/monitoring", "/api/portfolio/summary", "/api/portfolio/details", "/report-directory"];
 async function apiJson<T>(path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
   const method = (init.method || "GET").toUpperCase();
   const cacheable = Boolean(init.token && method === "GET" &&
@@ -815,6 +815,25 @@ export async function fetchWorkspacePriorityQueue(token: string, offset = 0) {
   }>(`/workspace/priority-queue?${query.toString()}`, { token });
 }
 
+export type DirectoryRun = {
+  id: string; project_id: string; project_name: string; bom_id: string; bom_name: string;
+  revision?: string | null; display_name?: string | null; filename?: string | null;
+  created_at: string; updated_at?: string; revision_created_at?: string; health_score?: number | null; health_status?: string | null;
+  high_risk_count?: number | null; medium_risk_count?: number | null; low_risk_count?: number | null;
+  total_parts?: number | null; total_cost?: number | null; priced_lines: number;
+  projected_lines: number; mpns?: string[] | null;
+};
+
+export async function fetchReportDirectory(token: string) {
+  return apiJson<{ ok: boolean; runs: DirectoryRun[] }>("/report-directory", { token });
+}
+
+export async function renameReportDisplay(token: string, id: string, name: string) {
+  return apiJson<{ ok: boolean; report: { id: string; display_name: string } }>(
+    `/reports/${encodeURIComponent(id)}`, { method: "PATCH", token, body: JSON.stringify({ name }) },
+  );
+}
+
 export async function listProjects(token: string) {
   return apiJson<{
     ok: boolean;
@@ -850,6 +869,10 @@ export async function moveBom(token: string, bomId: string, projectId: string) {
     `/boms/${encodeURIComponent(bomId)}`,
     { method: "PATCH", token, body: JSON.stringify({ project_id: projectId }) },
   );
+}
+
+export async function deleteProject(token: string, id: string) {
+  return apiJson<{ ok: boolean }>(`/projects/${encodeURIComponent(id)}`, { method: "DELETE", token });
 }
 
 export async function deleteBom(token: string, bomId: string) {

@@ -218,7 +218,7 @@ def public_job(job: dict | None) -> dict | None:
             "provider_cooldowns": data.get("provider_cooldowns", {})}
 
 
-def run_job(queue, job, owner, execute):
+def run_job(queue, job, owner, execute, finalize=None):
     """Checkpoint each batch; replay at most one batch after a worker restart."""
     data = copy.deepcopy(job.get("data") or {})
     body = job["body"]
@@ -327,6 +327,8 @@ def run_job(queue, job, owner, execute):
             if not queue.schedule(job["id"], owner, data, delay):
                 raise RuntimeError("Refresh job lease lost")
             return
+    if finalize:
+        finalize(body["analysis_id"], workspace_id=job["workspace"])
     data.pop("retry_at", None)
     data.update(stage="complete", message="Supplier refresh complete.")
     checkpoint("succeeded")
@@ -354,7 +356,8 @@ def _worker_loop(execute):
             thread = threading.Thread(target=heartbeat, daemon=True)
             thread.start()
             try:
-                run_job(queue, job, owner, execute)
+                from apps.api.synthetic_analyze import recalculate_report_health
+                run_job(queue, job, owner, execute, finalize=recalculate_report_health)
             except Exception as exc:
                 LOG.exception("Supply refresh job failed: %s", job["id"])
                 latest = queue.get(job["id"], job["workspace"]) or job

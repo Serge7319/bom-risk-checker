@@ -130,6 +130,8 @@ def _sanitize_report_title(value: Any) -> str:
 
 
 def _default_report_title(report: dict[str, Any], template: str) -> str:
+    if report.get("display_name"):
+        return _sanitize_report_title(report["display_name"])
     metadata = _metadata(report)
     label = TEMPLATE_TITLE_LABELS.get(template, template.title())
     project = str(metadata.get("Project") or "").strip() or "Engineering workspace"

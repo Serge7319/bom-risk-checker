@@ -5,7 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-_SQL = (Path(__file__).parent / "schema" / "portfolio_summary.sql").read_text()
+_SQL = (Path(__file__).parent / "schema" / "portfolio_summary.sql").read_text().replace("/* REPORT_PRICING */", (Path(__file__).parent / "schema" / "report_pricing.sql").read_text().strip())
 
 
 def portfolio_summary(*, workspace_id: str, store: Any) -> dict:
@@ -43,6 +43,11 @@ def portfolio_summary(*, workspace_id: str, store: Any) -> dict:
                 priced += 1
         except (TypeError, ValueError):
             pass
+    from apps.api.report_directory import directory
+    directory_rows = directory(store=store, workspace_id=workspace_id, production=is_production_runtime())
+    current_rows = [r for r in directory_rows if str(r["id"]) in ids]
+    total = sum(r.get("total_cost") or 0 for r in current_rows)
+    priced = sum(r.get("priced_lines") or 0 for r in current_rows)
     projects_by_id = {str(r["id"]): r for r in latest.values()}
     def num(v):
         try:

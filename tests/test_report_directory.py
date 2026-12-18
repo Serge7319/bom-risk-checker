@@ -1,0 +1,83 @@
+import json
+import os
+import uuid
+from pathlib import Path
+
+import pytest
+
+
+def test_rename_snapshot_validates_title_and_scopes_workspace():
+    from apps.api.report_directory import rename_snapshot
+    class Store:
+        def rename_report_display(self, aid, *, workspace_id, name):
+            return {"id": aid, "workspace": workspace_id, "name": name}
+    store = Store()
+    assert rename_snapshot(store=store, workspace_id="w", analysis_id="a", name="  Rev review  ") == {
+        "id": "a", "workspace": "w", "name": "Rev review"}
+    with pytest.raises(ValueError):
+        rename_snapshot(store=store, workspace_id="w", analysis_id="a", name=" ")
+
+
+def test_directory_postgres_cost_refresh_and_isolation():
+    dsn = os.getenv("CADIVOR_TEST_DIRECTORY_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("Disposable PostgreSQL URL not supplied")
+    import psycopg
+    from psycopg.rows import dict_row
+    from apps.api.report_directory import SQL
+    w = "dir-" + uuid.uuid4().hex
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        try:
+            conn.execute(Path("apps/api/schema/sandbox_workspace.sql").read_text())
+            for suffix in ("one", "other"):
+                wid = w + suffix
+                conn.execute("INSERT INTO migration_projects(id,workspace_id,name) VALUES (%s,%s,%s)", (wid, wid, suffix))
+                conn.execute("INSERT INTO migration_boms(id,project_id,workspace_id,name) VALUES (%s,%s,%s,'BOM')", (wid+"b",wid,wid))
+                conn.execute("INSERT INTO migration_revisions(id,bom_id,workspace_id,revision) VALUES (%s,%s,%s,'A')", (wid+"r",wid+"b",wid))
+                conn.execute("""INSERT INTO migration_analyses(id,workspace_id,project_id,bom_id,revision_id,revision,total_parts)
+                  VALUES (%s,%s,%s,%s,%s,'A',1)""", (wid+"a",wid,wid,wid+"b",wid+"r"))
+                payload = {"parts":[{"MPN":"ABC-123","Manufacturer":"Maker","quantity":4,
+                    "unit_price":2,"unit_price_currency":"USD"}]}
+                conn.execute("INSERT INTO migration_reports(id,workspace_id,payload) VALUES (%s,%s,%s::jsonb)",
+                             (wid+"a",wid,json.dumps(payload)))
+            wid = w+"one"
+            rows = conn.execute(SQL, {"workspace":wid}).fetchall()
+            assert len(rows) == 1 and rows[0]["total_cost"] == 8 and rows[0]["priced_lines"] == 1
+            assert rows[0]["mpns"] == ["ABC-123"]
+            conn.execute("UPDATE migration_analyses SET display_name='Review A' WHERE id=%s", (wid+"a",))
+            conn.execute("""UPDATE migration_reports SET payload=jsonb_set(payload, '{supply_risk_live_evidence}', %s::jsonb)
+                WHERE id=%s""", (json.dumps({"abc123::maker":{"supplier_data_verified":True,"currency":"USD","unit_price":3}}),wid+"a"))
+            row = conn.execute(SQL, {"workspace":wid}).fetchone()
+            assert row["total_cost"] == 12 and row["display_name"] == "Review A"
+            quote = {"identity_status":"exact_part","currency":"USD","minimum_order_quantity":1,
+                     "price_breaks":[{"quantity":1,"unit_price":4},{"quantity":4,"unit_price":2.5}]}
+            conn.execute("""INSERT INTO migration_procurement_quotes(id,workspace_id,analysis_id,requested_mpn,requested_manufacturer,payload)
+              VALUES (%s,%s,%s,'ABC-123','Maker',%s::jsonb)""", (wid+"q",wid,wid+"a",json.dumps(quote)))
+            assert conn.execute(SQL, {"workspace":wid}).fetchone()["total_cost"] == 10
+            from apps.api.portfolio_summary import _SQL
+            summary = conn.execute(_SQL, {"workspace":wid}).fetchone()["summary"]
+            assert summary["spend"]["total"] == 10
+            conn.execute("""UPDATE migration_reports SET payload=jsonb_set(payload,
+              '{supply_risk_live_evidence_updated_at}', to_jsonb('2099-01-01T00:00:00+00:00'::text))
+              WHERE id=%s""", (wid+"a",))
+            assert conn.execute(SQL, {"workspace":wid}).fetchone()["total_cost"] == 12
+            assert conn.execute(_SQL, {"workspace":wid}).fetchone()["summary"]["spend"]["total"] == 12
+        finally:
+            conn.rollback()
+
+
+def test_file_store_rename_preserves_other_revisions_and_workspaces(tmp_path):
+    from apps.api.workspace_store import WorkspaceStore
+    from apps.api.report_directory import directory, rename_snapshot
+    store = WorkspaceStore(tmp_path / "workspace.json")
+    for aid, rev in (("a", "A"), ("b", "B")):
+        store.upsert_analysis_report({"id": aid, "filename": "board.csv", "parts": [
+            {"MPN": "ABC", "quantity": 2, "unit_price": 1.25, "unit_price_currency": "USD"}]},
+            workspace_id="one", project_name="Project", bom_name="Board", revision=rev)
+    assert rename_snapshot(store=store, workspace_id="two", analysis_id="a", name="Hidden") is None
+    rename_snapshot(store=store, workspace_id="one", analysis_id="a", name="Review A")
+    assert store.get_report("a", workspace_id="one")["display_name"] == "Review A"
+    assert "display_name" not in store.get_report("b", workspace_id="one")
+    rows = directory(store=store, workspace_id="one", production=False)
+    assert len(rows) == 2 and all(row["total_cost"] == 2.5 for row in rows)
+    assert directory(store=store, workspace_id="two", production=False) == []

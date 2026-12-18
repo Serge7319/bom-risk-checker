@@ -551,7 +551,11 @@ function SupplyRiskInner() {
           return;
         }
         if (job.status === "failed") throw new Error(job.error || "Supplier refresh failed.");
-        if (job.status === "succeeded") break;
+        if (job.status === "succeeded") {
+          const { invalidateWorkspaceQueries } = await import("@/lib/queryCache");
+          invalidateWorkspaceQueries();
+          break;
+        }
         await new Promise(resolve => setTimeout(resolve, 1000));
         if (!current()) return;
         try {

@@ -11,7 +11,7 @@ import { Shell } from "@/components/Shell";
 import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
-import { cachedQuery } from "@/lib/queryCache";
+import { cachedQuery, watchWorkspaceQuery } from "@/lib/queryCache";
 import "./home-dashboard-fixes.css";
 
 type HomePayload = {
@@ -120,6 +120,11 @@ export default function HomePage() {
     const interval = window.setInterval(updateGreeting, 60_000);
     return () => window.clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (!accessToken) return;
+    return watchWorkspaceQuery(accessToken, "/workspace/home", fetchWorkspaceHome, setData);
+  }, [accessToken]);
 
   useEffect(() => {
     if (!accessToken) return;
