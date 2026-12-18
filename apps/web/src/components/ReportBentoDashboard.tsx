@@ -208,8 +208,17 @@ function latestDecisionFor(decisions: DecisionRecord[], mpn: string): DecisionRe
   return decisions.find((decision) => decision.part_a.trim().toLowerCase() === mpn.trim().toLowerCase());
 }
 
+function engineerVerified(decision?: DecisionRecord): boolean {
+  if (!decision || decision.decision !== "approve_alternate" || !decision.reviewer?.trim()) return false;
+  const checks = new Set(decision.validation_checks || decision.engineering_verification?.checks || []);
+  const evidence = decision.verification_evidence || decision.engineering_verification?.evidence || "";
+  return ["manufacturer_datasheet_reviewed", "package_pinout_verified", "electrical_limits_verified"]
+    .every((check) => checks.has(check)) && Boolean(evidence.trim());
+}
+
 function decisionLabel(decision?: DecisionRecord): string {
   if (!decision) return "No decision recorded";
+  if (engineerVerified(decision)) return "Engineer Verified";
   if (decision.decision === "approve_alternate") return "Alternate decision recorded";
   if (decision.decision === "accept_residual_risk") return "Risk acceptance recorded";
   if (decision.decision === "retain_current_part") return "Current part retained";
@@ -694,7 +703,7 @@ function RiskDetail({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPar
 function PartTable({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPart: (part: Part) => void; decisions: DecisionRecord[] }) {
   return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th><th>Manufacturer</th><th>Risk</th><th>Score</th><th>Lifecycle</th><th>Decision</th></tr></thead><tbody>{parts.map((part, index) => {
     const risk = partRisk(part); const mpn = partMpn(part); const decision = latestDecisionFor(decisions, mpn);
-    return <tr key={`${mpn}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreLabel(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}{decision?.decision === "approve_alternate" ? <small className="cv-bento-approved-alt-inline">Approved Alt: {cleanUserText(decision.part_b)}</small> : null}</td></tr>;
+    return <tr key={`${mpn}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreLabel(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}{decision?.decision === "approve_alternate" ? <small className="cv-bento-approved-alt-inline">Approved Alt: {cleanUserText(decision.part_b)}{getDecisionCandidates(decision).length > 1 ? ` (+${getDecisionCandidates(decision).length - 1} more)` : ""}</small> : null}</td></tr>;
   })}</tbody></table>{parts.length === 0 ? <p className="cv-bento-empty">No matching parts.</p> : null}</div>;
 }
 
@@ -844,10 +853,11 @@ function DecisionsDetail({ reportId, bomId, parts, decisions, records, loaded, e
       const evidence = record.verification_evidence || record.engineering_verification?.evidence || "";
       return <article className="cv-bento-decision-record" key={id}>
         <header>
-          <div><span className="cv-bento-eyebrow">{currentRevision ? "CURRENT REVISION" : "BOM REVISION HISTORY"}</span><h3>{cleanUserText(record.part_a)}{record.manufacturer_a ? ` · ${cleanUserText(record.manufacturer_a)}` : ""}</h3><p>{candidates.length ? `Approved comparison: ${candidates.map((candidate) => candidate.manufacturer ? `${candidate.mpn} · ${candidate.manufacturer}` : candidate.mpn).join(" / ")}` : decisionLabel(record)} · {cleanUserText(record.project_name || "Project")} · {cleanUserText(record.bom_name || "Saved BOM")}</p></div>
+          <div><span className="cv-bento-eyebrow">{currentRevision ? "CURRENT REVISION" : "BOM REVISION HISTORY"}</span><h3>{cleanUserText(record.part_a)}{record.manufacturer_a ? ` · ${cleanUserText(record.manufacturer_a)}` : ""}</h3><p>{candidates.length ? `Compared: ${candidates[0].mpn}` : decisionLabel(record)} · {cleanUserText(record.project_name || "Project")} · {cleanUserText(record.bom_name || "Saved BOM")}</p></div>
           <span className={`cv-bento-badge ${currentRevision ? "blue" : "gray"}`}>Rev {cleanUserText(record.revision || "—")}{currentRevision ? " · Current" : " · Prior"}</span>
         </header>
-        <div className="cv-bento-decision-record-meta"><span>{decisionLabel(record)}</span><span>{cleanUserText(record.reviewer || "Reviewer not recorded")}</span><span>{displayDate(record.created_at)}</span><span>{cleanUserText(record.qualification_status || "Status not recorded")}</span></div>
+        {record.decision === "approve_alternate" && candidates.length > 1 ? <p className="cv-bento-decision-evidence"><strong>Approved alternatives:</strong> {candidates.map((candidate) => candidate.manufacturer ? `${candidate.mpn} · ${candidate.manufacturer}` : candidate.mpn).join(" / ")}</p> : null}
+        <div className="cv-bento-decision-record-meta"><span>{decisionLabel(record)}</span>{record.decision === "approve_alternate" && candidates.length > 1 ? <span className="cv-bento-badge blue">(+{candidates.length - 1} more)</span> : null}<span>{cleanUserText(record.reviewer || "Reviewer not recorded")}</span><span>{displayDate(record.created_at)}</span>{!engineerVerified(record) ? <span>{cleanUserText(record.qualification_status || "Status not recorded")}</span> : null}</div>
         <p className="cv-bento-decision-rationale">{cleanUserText(record.rationale || "No rationale recorded.")}</p>
         {record.validation_checks?.length ? <p className="cv-bento-decision-evidence"><strong>Checks:</strong> {record.validation_checks.map((item) => item.replaceAll("_", " ")).join(" · ")}</p> : null}
         {evidence ? <p className="cv-bento-decision-evidence"><strong>Verification evidence:</strong> {/^https:\/\//i.test(evidence) ? <a href={evidence} target="_blank" rel="noreferrer">Open evidence link ↗</a> : cleanUserText(evidence)}</p> : null}

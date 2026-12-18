@@ -54,7 +54,7 @@ export function AdminActivityTabs({ token, userId, children }: {
             ["Acquisition source", history.overview.source],
             ["API credits consumed", history.overview.credits],
             ["Supplier lookups recorded", history.overview.supplier_lookups],
-            ["Last recorded activity", date(history.overview.last_active_at)],
+            ["Last active", date(history.overview.last_active_at)],
           ].map(([label, value]) => <div key={label} className="cv-card pad"><dt>{label}</dt><dd>{String(value ?? "Not recorded")}</dd></div>)}
         </dl>}
         {children}

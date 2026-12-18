@@ -148,6 +148,7 @@ def _identity(user_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
         attribution = stored[0].get("utm") or attribution
     return data, {"email": user.email.lower(), "provider": app_meta.get("provider"),
                   "signup_at": json_safe(user.created_at),
+                  "last_sign_in_at": json_safe(getattr(user, "last_sign_in_at", None)),
                   "source": stored[0].get("source") if stored else None,
                   "utm": attribution if isinstance(attribution, dict) else {}}
 
@@ -207,7 +208,7 @@ def history(user_id: str) -> dict[str, Any]:
         "overview": {**profile, "email": identity["email"],
             "company_domain": identity["email"].split("@")[-1], "source": source,
             "utm": identity["utm"], "plan": plan,
-            "last_active_at": max([str(e["created_at"]) for e in events], default=None) or profile.get("last_active_at"),
+            "last_active_at": max([str(e["created_at"]) for e in events], default=None) or profile.get("last_active_at") or identity.get("last_sign_in_at"),
             "credits": data["credits"],
             "supplier_lookups": sum(e["event_type"] == "supplier_lookup" for e in events)},
         "boms": data["boms"] + free, "decisions": data["decisions"],
