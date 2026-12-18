@@ -19,7 +19,7 @@ import time
 import uuid
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta, timezone
-from functools import wraps
+from functools import partial, wraps
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
