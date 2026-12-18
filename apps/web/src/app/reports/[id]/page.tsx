@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Shell } from "@/components/Shell";
+import { invalidateWorkspaceQueries } from "@/lib/queryCache";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
 import { getReportRiskCounts } from "@/components/ReportOverview";
 import { ReportBentoDashboard } from "@/components/ReportBentoDashboard";
@@ -219,6 +220,7 @@ function ReportPageInner() {
   const [qualificationPart, setQualificationPart] = useState<Record<string, unknown> | null>(null);
   const [decisionToast, setDecisionToast] = useState("");
   const decisionToastTimer = useRef<number | null>(null);
+  const decisionRefreshSequence = useRef(0);
   const openedDecisionRequest = useRef("");
 
   useEffect(() => {
@@ -331,6 +333,28 @@ function ReportPageInner() {
     ?? Boolean(report?.hierarchy?.has_hierarchy);
 
   function handleDecisionRecorded(record: DecisionRecord) {
+    // Refresh the saved report after the EDR is committed. The server applies
+    // the same revision-scoped disposition to rows, counts, and exports.
+    invalidateWorkspaceQueries();
+    if (session && record.analysis_id) {
+      const analysisId = record.analysis_id;
+      const sequence = ++decisionRefreshSequence.current;
+      const refresh = async () => {
+        let updated;
+        try {
+          updated = await fetchReport(analysisId, session.access_token);
+        } catch {
+          updated = await fetchReport(analysisId, session.access_token);
+        }
+        if (sequence !== decisionRefreshSequence.current) return;
+        setReport(current => current && String(current.analysis_id || current.id) === analysisId ? updated : current);
+      };
+      void refresh().catch(() => {
+        if (sequence === decisionRefreshSequence.current) {
+          setDecisionToast("Decision saved. Report refresh failed; reopen the report to see the updated risk.");
+        }
+      });
+    }
     const id = String(record.id || record.decision_id || "");
     setDecisions((current) => [record, ...current.filter((item) => String(item.id || item.decision_id || "") !== id)]);
     setDecisionHistoryRecords((current) => [record, ...current.filter((item) => String(item.id || item.decision_id || "") !== id)]);
