@@ -26,6 +26,9 @@ COMPONENT_COLUMNS = (
     "Lifecycle Evidence Note",
     "Risk Level",
     "Risk Score",
+    "Source Risk Level",
+    "Source Risk Score",
+    "Decision Risk Basis",
     "Risk Reasons",
     "Stock",
     "Stock Evidence Status",
@@ -221,12 +224,16 @@ def _export_risk_level(row: dict[str, Any]) -> str:
     """Calculate risk from field evidence instead of trusting a saved label."""
     from src.risk_engine import calculate_risk
 
+    if row.get("decision_risk"):
+        return str(row.get("Risk Level") or "Needs verification")
     return str(calculate_risk(row).get("risk_level") or "Needs verification")
 
 
 def _export_risk_score(row: dict[str, Any]) -> str:
     from src.risk_engine import calculate_risk
 
+    if row.get("decision_risk"):
+        return "Mitigated" if row["decision_risk"].get("level") == "low" else "EDR rated"
     score = calculate_risk(row).get("risk_score")
     return _text(score) if score is not None else "Not assessed"
 
@@ -234,6 +241,8 @@ def _export_risk_score(row: dict[str, Any]) -> str:
 def _export_risk_reasons(row: dict[str, Any]) -> str:
     from src.risk_engine import calculate_risk
 
+    if row.get("decision_risk"):
+        return str(row.get("Risk Reasons") or "Engineering decision recorded")
     reasons = calculate_risk(row).get("risk_reasons") or []
     return "; ".join(str(item).strip() for item in reasons if str(item).strip())
 
@@ -478,6 +487,9 @@ def _component_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
             "Lifecycle Evidence Note": lifecycle_field.get("gap", ""),
             "Risk Level": _export_risk_level(row),
             "Risk Score": _export_risk_score(row),
+            "Source Risk Level": row.get("source_risk_level", ""),
+            "Source Risk Score": row.get("source_risk_score", ""),
+            "Decision Risk Basis": (row.get("decision_risk") or {}).get("decision_id", ""),
             "Risk Reasons": _export_risk_reasons(row),
             "Stock": (
                 _first(row, "Stock", "stock_available", "stock")
@@ -676,6 +688,10 @@ def _risk_distribution(rows: list[dict[str, Any]]) -> dict[str, int]:
     counts = {"high": 0, "medium": 0, "low": 0, "unassessed": 0}
     for row in rows:
         level = str(row.get("Risk Level") or "").strip().casefold()
+        if level == "mitigated (low)":
+            level = "low"
+        elif level in {"high (edr)", "medium (edr)"}:
+            level = level.split()[0]
         if level in {"high", "critical"}:
             counts["high"] += 1
         elif level == "medium":
@@ -754,6 +770,8 @@ def _recalculated_health(report: dict[str, Any]) -> tuple[Any, str]:
         return "Not scored", "Needs verification"
     score = result.get("health_score")
     status = _text(result.get("health_status")) or "Needs verification"
+    if any(part.get("decision_risk") for part in parts):
+        status = "Source evidence · " + status
     return (score if score is not None else "Not scored"), status
 
 
@@ -959,7 +977,7 @@ def build_xlsx(report: dict[str, Any]) -> bytes:
     high_rows = [
         row
         for row in rows
-        if str(row.get("Risk Level") or "").casefold() in {"high", "critical"}
+        if str(row.get("Risk Level") or "").casefold() in {"high", "critical", "high (edr)"}
         and not _is_unscored(row)
     ]
     wb = Workbook()
@@ -1252,7 +1270,8 @@ def build_pdf(report: dict[str, Any]) -> bytes:
                 paragraph(row["Parent MPN"], "CadivorExportSmall"),
                 paragraph(row["Effective Quantity"], "CadivorExportSmall"),
                 paragraph(row["Lifecycle"], "CadivorExportSmall"),
-                paragraph(row["Risk Level"], "CadivorExportSmall"),
+                paragraph(" · ".join(filter(None, (_text(row["Risk Level"]),
+                    _text(row["Risk Score"]) if row.get("Decision Risk Basis") else ""))), "CadivorExportSmall"),
                 paragraph(provenance, "CadivorExportSmall"),
                 paragraph(row["Risk Reasons"], "CadivorExportSmall"),
             ]

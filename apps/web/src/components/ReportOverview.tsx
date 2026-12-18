@@ -19,6 +19,8 @@ function countValue(value: unknown): number | null {
 }
 
 function rowRiskBucket(row: Record<string, unknown>): RiskBucket {
+  const decision = row.decision_risk as { level?: string } | undefined;
+  if (decision && ["low", "medium", "high"].includes(decision.level || "")) return decision.level as RiskBucket;
   const rawLevel = row["Risk Level"] ?? row.risk_level ?? row.risk_level_display ?? row.Risk;
   const level = String(rawLevel || "").trim().toLowerCase();
   const rawScore = row["Risk Score"] ?? row.risk_score;

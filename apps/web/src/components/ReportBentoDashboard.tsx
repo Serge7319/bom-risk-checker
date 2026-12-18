@@ -113,6 +113,11 @@ function riskRank(part: Part): number {
   return 0;
 }
 
+function scoreLabel(part: Part): string | number | null {
+  if (part.decision_risk) return (part.decision_risk as { level?: string }).level === "low" ? "Mitigated" : "EDR rated";
+  return scoreOf(part);
+}
+
 function scoreOf(part: Part): number | null {
   const value = part["Risk Score"] ?? part.risk_score;
   const score = Number(value);
@@ -504,7 +509,7 @@ export function ReportBentoDashboard(props: Props) {
               const reason = cleanUserText((Array.isArray(part.risk_reasons) ? part.risk_reasons[0] : "") || String(part["Risk Reasons"] || "").split(/[;,.]/)[0] || "Evidence review");
               const decision = latestDecisionFor(decisions, partMpn(part));
               return <span className="cv-bento-risk-row" key={partMpn(part)} onClick={(event) => { event.stopPropagation(); openPart(part); }} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); openPart(part); } }}>
-                <strong>{partMpn(part) || "Unidentified part"}</strong><span className={`cv-bento-score ${riskTone(risk)}`}>{scoreOf(part) ?? risk}</span><small>{reason.split(/\s+/).slice(0, 2).join(" ")}</small>
+                <strong>{partMpn(part) || "Unidentified part"}</strong><span className={`cv-bento-score ${riskTone(risk)}`}>{scoreLabel(part) ?? risk}</span><small>{reason.split(/\s+/).slice(0, 2).join(" ")}</small>
                 {decision?.decision === "approve_alternate" ? <em className="cv-bento-approved-alt">Approved Alt: {cleanUserText(decision.part_b)}</em> : null}
               </span>;
             }) : <span className="cv-bento-empty">No flagged parts in this saved report.</span>}
@@ -582,7 +587,7 @@ export function ReportBentoDashboard(props: Props) {
           <section className="cv-bento-risk-modal" role="dialog" aria-modal="true" aria-label={`Risk review for ${partMpn(activePart)}`}>
             <header className="cv-bento-risk-head">
               <div><span className="cv-bento-eyebrow">COMPONENT RISK & RESOLUTION</span><h2>{partMpn(activePart)}</h2><p>{partManufacturer(activePart) || "Manufacturer not reported"} · Ref {cleanUserText(activePart["Reference Designators"] || activePart["Reference Designator"] || activePart.reference_designators || "—")} · Qty {fmtNumber(fieldValue(activePart, "Effective Quantity", "effective_quantity", "Quantity", "quantity"))}</p></div>
-              <div className="cv-bento-risk-head-actions">{latestDecisionFor(decisions, partMpn(activePart))?.decision === "approve_alternate" ? <span className="cv-bento-approved-pill" title={`Approved alternate ${latestDecisionFor(decisions, partMpn(activePart))?.part_b}`}>Mitigated · Approved Alt</span> : <span className={`cv-bento-score large ${riskTone(partRisk(activePart))}`}>{scoreOf(activePart) ?? partRisk(activePart)}</span>}<button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, -1, openPart)} aria-label="Previous risk part">← Prev</button><button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, 1, openPart)} aria-label="Next risk part">Next →</button><button type="button" className="cv-bento-close" aria-label="Close risk review" onClick={closeAll}>×</button></div>
+              <div className="cv-bento-risk-head-actions">{latestDecisionFor(decisions, partMpn(activePart))?.decision === "approve_alternate" ? <span className="cv-bento-approved-pill" title={`Approved alternate ${latestDecisionFor(decisions, partMpn(activePart))?.part_b}`}>Mitigated · Approved Alt</span> : <span className={`cv-bento-score large ${riskTone(partRisk(activePart))}`}>{scoreLabel(activePart) ?? partRisk(activePart)}</span>}<button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, -1, openPart)} aria-label="Previous risk part">← Prev</button><button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, 1, openPart)} aria-label="Next risk part">Next →</button><button type="button" className="cv-bento-close" aria-label="Close risk review" onClick={closeAll}>×</button></div>
             </header>
             <div className="cv-bento-risk-split">
               <section className="cv-bento-risk-left">
@@ -689,7 +694,7 @@ function RiskDetail({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPar
 function PartTable({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPart: (part: Part) => void; decisions: DecisionRecord[] }) {
   return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th><th>Manufacturer</th><th>Risk</th><th>Score</th><th>Lifecycle</th><th>Decision</th></tr></thead><tbody>{parts.map((part, index) => {
     const risk = partRisk(part); const mpn = partMpn(part); const decision = latestDecisionFor(decisions, mpn);
-    return <tr key={`${mpn}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreOf(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}{decision?.decision === "approve_alternate" ? <small className="cv-bento-approved-alt-inline">Approved Alt: {cleanUserText(decision.part_b)}</small> : null}</td></tr>;
+    return <tr key={`${mpn}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreLabel(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}{decision?.decision === "approve_alternate" ? <small className="cv-bento-approved-alt-inline">Approved Alt: {cleanUserText(decision.part_b)}</small> : null}</td></tr>;
   })}</tbody></table>{parts.length === 0 ? <p className="cv-bento-empty">No matching parts.</p> : null}</div>;
 }
 

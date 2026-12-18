@@ -9,6 +9,7 @@ from io import BytesIO, StringIO
 from typing import Any
 from xml.sax.saxutils import escape
 
+from apps.api.decision_risk import risk_level_key
 from apps.api.report_exports import (
     ASSEMBLY_COLUMNS,
     COMPONENT_COLUMNS,
@@ -219,7 +220,7 @@ def _is_eol_lifecycle(value: Any) -> bool:
 
 
 def _matches_filters(row: dict[str, Any], filters: dict[str, bool]) -> bool:
-    level = str(row.get("Risk Level") or "").strip().casefold()
+    level = risk_level_key(row.get("Risk Level"))
     lifecycle = str(row.get("Lifecycle") or "").strip().casefold()
     high_or_eol = level in {"high", "critical"} or _is_eol_lifecycle(lifecycle)
     medium_or_long = level == "medium" or (_lead_weeks(row) is not None and _lead_weeks(row) > 12)
@@ -240,7 +241,7 @@ def _filtered_rows(report: dict[str, Any], options: dict[str, Any]) -> list[dict
 def _action_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         row for row in rows
-        if str(row.get("Risk Level") or "").casefold() in {"high", "critical", "medium"}
+        if risk_level_key(row.get("Risk Level")) in {"high", "critical", "medium"}
         or _is_verification_needed(row)
     ]
 
@@ -297,7 +298,7 @@ def _cost_summary(rows: list[dict[str, Any]], totals: dict[str, float]) -> str:
 def _risk_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
     counts = {"high": 0, "medium": 0, "low": 0, "unassessed": 0}
     for row in rows:
-        level = str(row.get("Risk Level") or "").casefold()
+        level = risk_level_key(row.get("Risk Level"))
         if level in {"high", "critical"}:
             counts["high"] += 1
         elif level == "medium":
@@ -915,7 +916,7 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
     seen_critical_mpns: set[str] = set()
     for item in leaf_rows:
         level = str(item.get("Risk Level") or "").casefold()
-        if level not in {"high", "critical"} and not _is_eol_lifecycle(item.get("Lifecycle")):
+        if risk_level_key(level) not in {"high", "critical"} and not _is_eol_lifecycle(item.get("Lifecycle")):
             continue
         mpn = str(item.get("MPN") or "").strip()
         key = _mpn_key(mpn)
@@ -990,7 +991,7 @@ def _build_pdf(report: dict[str, Any], options: dict[str, Any], rows: list[dict[
             ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
         ]))
         story.extend([table, Spacer(1, 8), Paragraph(f"<b>Health status:</b> {escape(str(health_status))}. {_executive_summary(report, leaf_rows)} Risk totals cover all component rows; the blocker list follows the selected filters.", styles["CadivorBody"]), critical_callout, Paragraph("Top critical blockers", styles["CadivorSub"])])
-        blockers = [row for row in _leaf_rows(rows) if str(row.get("Risk Level") or "").casefold() in {"high", "critical"} or _is_eol_lifecycle(row.get("Lifecycle"))]
+        blockers = [row for row in _leaf_rows(rows) if risk_level_key(row.get("Risk Level")) in {"high", "critical"} or _is_eol_lifecycle(row.get("Lifecycle"))]
         blockers = sorted(blockers, key=lambda item: (0 if str(item.get("Risk Level") or "").casefold() in {"critical", "high"} else 1, str(item.get("MPN") or "")))[:5]
         data = [[Paragraph(title, styles["CadivorHead"]) for title in ("MPN", "Lifecycle", "Risk", "Finding", "Datasheet")]]
         for row in blockers:
