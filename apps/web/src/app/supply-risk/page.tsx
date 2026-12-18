@@ -753,6 +753,19 @@ function SupplyRiskInner() {
   const supplierLossForCurrent = stressTest === "baseline" ? 0 : 1;
   const simulatedInputsMatch = Number((data?.parameters as Row | undefined)?.build_quantity) === buildQty
     && Number((data?.parameters as Row | undefined)?.supplier_loss) === supplierLossForCurrent;
+  useEffect(() => {
+    if (!session || !data || !selectedAnalysisId || busy || simulatedInputsMatch) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void runSupplyRisk(session.access_token, {
+        analysis_id: selectedAnalysisId, build_quantity: buildQty, stock_reduction_percent: 0,
+        supplier_loss: supplierLossForCurrent, demand_growth_percent: 0, include_lifecycle_event: false,
+      }).then(result => { if (active) { setData(result); setActionError(""); } })
+        .catch(err => { if (active) setActionError(err instanceof Error ? err.message : "Supply scenario could not load."); });
+    }, 30);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [session, selectedAnalysisId, buildQty, supplierLossForCurrent, simulatedInputsMatch, busy, data]);
+
   async function simulate(event?: FormEvent) {
     event?.preventDefault();
     if (!selectedAnalysisId) return;
@@ -1092,7 +1105,7 @@ function SupplyRiskInner() {
 
         {!busy && data ? (
           <>
-            {!simulatedInputsMatch ? <div className="cv-cost-inline-note" role="status">Inputs changed. Select <strong>Simulate</strong> to refresh the saved supply snapshot and stress assumptions. Checkbox changes below remain local to this scenario.</div> : null}
+            {!simulatedInputsMatch ? <div className="cv-cost-inline-note" role="status">Updating the supply snapshot for the changed inputs. Checkbox changes below remain local to this scenario.</div> : null}
             <section className="cv-cost-kpis cv-supply-kpis">
               <article className="cv-card cv-cost-kpi">
                 <div className="cv-cost-kpi-label">Builds Supported</div>
@@ -1179,7 +1192,10 @@ function SupplyRiskInner() {
                           else if (recommended) updateSelectedMitigation(part, recommended.id);
                           else openSupplyDrawer(part.key);
                         }} /></td>
-                        <td><strong>{part.mpn}</strong><small>{cleanUserText(part.manufacturer || "Manufacturer not recorded")} · {part.quantityPerBuild.toLocaleString()} per build</small></td>
+                        <td><strong>{part.mpn}</strong><small>{cleanUserText(part.manufacturer || "Manufacturer not recorded")} · {part.quantityPerBuild.toLocaleString()} per build</small>
+                          {part.stockVerified && (part.baseStock ?? 0) >= required && part.mitigations.some(option =>
+                            option.kind === "approved-alternate" && option.stock >= required && option.manufacturer.toLowerCase() !== part.manufacturer.toLowerCase())
+                            ? <small><span className="cv-cost-pill green">Dual-sourced · approved AVL backup</span></small> : null}</td>
                         <td><div className="cv-supply-badges">{riskBadges.length ? riskBadges.map((badge) => <span key={badge} className={`cv-cost-pill ${badge === "Stock unverified" || badge === "Obsolete / EOL" ? "amber" : "blue"}`}>{badge}</span>) : <span className="cv-cost-pill green">No active trigger</span>}</div></td>
                         <td><strong>Req: {required.toLocaleString()}</strong><small>Avail: {available === null ? "Not recorded" : available.toLocaleString()} · {part.shortage === null ? "Shortfall unknown" : `Short ${part.shortage.toLocaleString()}`}</small></td>
                         <td><strong>{selected?.label || recommended?.label || "No eligible mitigation"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} available for simulation` : mitigationGapReason(liveEvidenceByKey[part.key])}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : null}{!selected && (part.shortfall || part.lifecycleRisk || part.unverified || !recommended) ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Enter Warehouse / Broker Stock</button> : null}</td>

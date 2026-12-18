@@ -1143,6 +1143,7 @@ async def _analyze_bom_form(
         )
     if (applied_decision_ids or used_decision_ids) and not derived_from_analysis_id:
         return _json({"detail": "Replacement decisions require a source BOM report."}, 400)
+    approved_alternates = []
     if derived_from_analysis_id:
         source_report = _get_visible_report(
             derived_from_analysis_id, workspace_id=ctx["workspace_id"]
@@ -1230,6 +1231,15 @@ async def _analyze_bom_form(
                         },
                         400,
                     )
+            from apps.api.carried_avl import approved_alternates_metadata
+            revised_rows = [
+                {"MPN": str(row.get("mpn") or ""), "Manufacturer": str(row.get("manufacturer") or "")}
+                for row in revised_parts.to_dict("records")
+            ]
+            approved_alternates = approved_alternates_metadata(
+                {"id": "pending", "used_decision_ids": used_decision_ids, "parts": revised_rows},
+                seen_report_ids, list(decisions_by_id.values()),
+            )
     unique_part_count = int(preview.get("unique_part_count") or 0)
     if progress_callback:
         progress_callback(
@@ -1252,6 +1262,7 @@ async def _analyze_bom_form(
         reserved_usage_credit_id = str(
             (usage_limits.get("usage") or {}).get("overage_credit_reservation_id") or ""
         )
+
     except plan_limits.PlanLimitError as exc:
         if not allow_one_time_purchase:
             return _json(
@@ -1324,6 +1335,7 @@ async def _analyze_bom_form(
             derived_from_analysis_id=derived_from_analysis_id,
             applied_decision_ids=applied_decision_ids,
             used_decision_ids=used_decision_ids,
+            approved_alternates=approved_alternates,
             progress_callback=progress_callback,
             **intake_options,
         )
@@ -4187,6 +4199,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
         analysis = _part_analysis(
             lookup_row, part_data=exact, search_alternatives=True, force_refresh=True,
             reuse_original_data=True, discovery_budget_seconds=SUPPLIER_BUDGET_SECONDS,
+            single_fallback=True,
         ) if needs_alternates and stage != "exact" else {}
         raw_alternates = analysis.get("Alternate Candidates") or analysis.get("alternate_candidates") or []
         alternates: list[dict[str, Any]] = []
@@ -4313,7 +4326,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
         if not requested:
             return []
         results: list[dict[str, Any] | None] = [None] * len(requested)
-        with ThreadPoolExecutor(max_workers=min(3, len(requested)), thread_name_prefix="supply-risk-refresh") as executor:
+        with ThreadPoolExecutor(max_workers=min(12, len(requested)), thread_name_prefix="supply-risk-refresh") as executor:
             futures = {executor.submit(refresh_one, row): index for index, row in enumerate(requested)}
             for future in as_completed(futures):
                 index = futures[future]
@@ -7462,6 +7475,7 @@ async def _run_monitoring_refresh_job(job_id: str, workspace_id: str, analysis_i
         result = await run_in_threadpool(
             monitoring_scheduler.run_live_analysis_refresh,
             workspace_id, analysis_id, part_number=part_number, on_progress=progress,
+            on_row=lambda row: bom_analysis_jobs.record_job_row(job_id, workspace_id, row),
         )
         if not result.get("ok"):
             status = str(result.get("status") or "unavailable")

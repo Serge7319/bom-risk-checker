@@ -63,3 +63,16 @@ class CarriedAvlTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ApprovedAlternateMetadataTests(unittest.TestCase):
+    def test_revision_metadata_keeps_signed_backup_and_provenance(self):
+        from apps.api.carried_avl import approved_alternates_metadata
+        fixture = CarriedAvlTests()
+        fixture.setUp()
+        result = approved_alternates_metadata(fixture.report, {"revision-a"}, [fixture.record])
+        self.assertEqual(result, [{
+            "primary_mpn": "RK73B1JTTD103J", "alternate_mpn": "RMCF0603JT10K0",
+            "manufacturer": "Stackpole", "source_analysis_id": "revision-a",
+            "source_decision_id": "edr-1", "status": "approved",
+        }])
+        self.assertEqual(approved_alternates_metadata(fixture.report, {"other"}, [fixture.record]), [])

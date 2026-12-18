@@ -1728,6 +1728,7 @@ def discover_alternative_candidates(
     manufacturer: str = "",
     supplier_retry_limit: int | None = None,
     targeted_only: bool = False,
+    single_fallback: bool = False,
 ) -> dict:
     """Discover explicit substitutes and catalog candidates across configured sources.
 
@@ -1946,7 +1947,42 @@ def discover_alternative_candidates(
             ("Mouser", "MOUSER_API_KEY", _search_catalog_provider, ("Mouser", search_mouser_catalog_candidates)),
             ("Newark", "NEWARK_API_KEY", _search_catalog_provider, ("Newark", search_newark_catalog_candidates)),
         ]
-        if targeted_only:
+        if single_fallback:
+            # Bulk supply refresh runs one bounded catalog query per blocker.
+            # Distribute blockers across configured providers without serial
+            # substitute and catalog requests for the same part.
+            terms = _parametric_catalog_search_terms(original_data)
+            query = terms[0] if terms else requested
+            providers = [
+                ("Mouser", search_mouser_catalog_candidates),
+                ("Newark", search_newark_catalog_candidates),
+                ("DigiKey", search_digikey_catalog_candidates),
+            ]
+            available = [(name, func) for name, func in providers
+                         if _provider_discovery_status(name).get("lookup") != "not_configured"]
+            if available:
+                index = int.from_bytes(requested.casefold().encode()[:8], "little") % len(available)
+                name, func = available[index]
+                def bounded_catalog():
+                    from integrations.supplier_request_manager import supplier_seconds_remaining
+                    remaining = supplier_seconds_remaining()
+                    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bulk-catalog")
+                    future = pool.submit(copy_context().run, _search_catalog_provider, name, func, query, bool(terms))
+                    try:
+                        return future.result(timeout=min(4.0, remaining) if remaining is not None else 4.0)
+                    except TimeoutError as exc:
+                        status = _provider_discovery_status(name)
+                        status.update(catalog="error", lookup="error", message="Catalog query timed out.")
+                        return name, status, [], [], exc
+                    finally:
+                        pool.shutdown(wait=False, cancel_futures=True)
+                future = executor.submit(copy_context().run, bounded_catalog)
+                futures = {future: name}
+                catalog_futures.add(future)
+            else:
+                futures = {}
+            discovery["has_incomplete_evidence"] = True
+        elif targeted_only:
             # Prefer actual substitute relationships. When unavailable, empty,
             # or unstocked, search other distributors without waiting for a
             # throttled DigiKey cooldown. Catalog matches remain unapproved leads.

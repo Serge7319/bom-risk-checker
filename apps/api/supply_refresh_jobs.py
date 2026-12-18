@@ -19,8 +19,8 @@ from typing import Any
 
 LOG = logging.getLogger(__name__)
 LEASE_SECONDS = 120
-BATCH_SIZE = 3
-DISCOVERY_LIMIT = 15
+BATCH_SIZE = 50
+DISCOVERY_LIMIT = 50
 
 
 def identity(part: dict) -> str:
@@ -227,6 +227,8 @@ def run_job(queue, job, owner, execute, finalize=None):
     results = data.setdefault("parts", {})
     timings = data.setdefault("timings", {"stage1_exact_ms": 0, "stage2_mitigation_ms": 0})
 
+    last_checkpoint = 0.0
+
     def checkpoint(status="running"):
         if not queue.update(job["id"], owner, data, status):
             raise RuntimeError("Refresh job lease lost")
@@ -268,12 +270,17 @@ def run_job(queue, job, owner, execute, finalize=None):
             started = time.monotonic()
             completed_keys = set()
             def on_part(item):
+                nonlocal last_checkpoint
                 key = identity(item)
                 results[key] = {**results.get(key, {}), **item}
                 completed_keys.add(key)
                 data.update(processed=min(len(work), offset + len(completed_keys)),
                             message=f"{stage}: {min(len(work), offset + len(completed_keys))} / {len(work)} parts")
-                checkpoint()
+                # Publish rows promptly without rewriting the full job for every part.
+                now = time.monotonic()
+                if len(completed_keys) == 1 or now - last_checkpoint >= 0.5:
+                    checkpoint()
+                    last_checkpoint = now
             response = asyncio.run(execute({"analysis_id": body["analysis_id"], "stage": stage, "parts": batch}, ctx, on_part))
             payload = json.loads(response.body)
             if response.status_code >= 400:

@@ -41,6 +41,10 @@ def next_revision(current: str, labels: list[str]) -> str:
 
 
 def revision_check(store: Any, workspace_id: str, project: str, bom: str, revision: str) -> dict[str, Any]:
+    if hasattr(store, "list_revision_labels"):
+        labels = store.list_revision_labels(workspace_id=workspace_id, project=project.strip(), bom=bom.strip())
+        exists = revision.strip().casefold() in {label.strip().casefold() for label in labels}
+        return {"available": not exists, "suggested_revision": next_revision(revision, labels)}
     labels = []
     for row in store.list_reports(workspace_id=workspace_id):
         parsed_project, parsed_bom = split_project_and_bom(row)

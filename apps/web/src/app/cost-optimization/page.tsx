@@ -447,7 +447,6 @@ function CostOptimizationInner() {
 
   useReleaseTiming("/cost-optimization", Boolean(data) && !busy);
 
-  if (!session) return null;
   const opt = (data?.optimization || {}) as CostRow;
   const opportunities = (opt.opportunities || []) as CostRow[];
   const drivers = (opt.top_cost_parts || []) as CostRow[];
@@ -470,6 +469,21 @@ function CostOptimizationInner() {
       : Number(opt.target_unit_cost);
   const calculationMatchesInputs =
     Number(opt.build_quantity || 0) === qty && normalizedEnteredTarget === recordedTarget;
+  useEffect(() => {
+    if (!session || !data || !selectedAnalysisId || calculationMatchesInputs || busy) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      const target = Number(targetCost);
+      void fetchCostOptimization(session.access_token, {
+        analysisId: selectedAnalysisId, buildQuantity: qty,
+        targetUnitCost: Number.isFinite(target) && target > 0 ? target : undefined,
+      }).then(result => { if (active) { setData(result); setError(""); } })
+        .catch(err => { if (active) setError(err instanceof Error ? err.message : "Cost analysis could not load."); });
+    }, 30);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [session, selectedAnalysisId, qty, targetCost, data, calculationMatchesInputs, busy]);
+
+  if (!session) return null;
   const procurementFor = (mpn: unknown) => {
     const query = new URLSearchParams();
     if (activeAnalysisId) query.set("analysis_id", activeAnalysisId);
@@ -908,7 +922,7 @@ function CostOptimizationInner() {
             <PrimaryLink href={procurementFor("")}>Add or refresh quotes</PrimaryLink>
           </div>
         ) : null}
-        {data && !calculationMatchesInputs ? <div className="cv-cost-inline-note" role="status">Inputs changed. Recalculate to update the saved-evidence simulation.</div> : null}
+        {data && !calculationMatchesInputs ? <div className="cv-cost-inline-note" role="status">Updating the saved-evidence simulation for these inputs.</div> : null}
         {refreshing && data ? <span className="cv-cost-refresh-state" role="status">Refreshing saved supplier evidence…</span> : null}
         {exportError && !planModalOpen ? <div className="cv-error" role="alert">{exportError}</div> : null}
         {busy && !data ? <LoadingCard label="Calculating BOM cost and savings from saved price evidence…" /> : null}

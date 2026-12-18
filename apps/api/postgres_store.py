@@ -545,6 +545,19 @@ class PostgresWorkspaceStore:
             conn.commit()
             return dict(safe_report)
 
+    def list_revision_labels(self, *, workspace_id: str, project: str, bom: str) -> list[str]:
+        """Read revision labels through the workspace-scoped unique indexes."""
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT r.revision FROM migration_revisions r
+                   JOIN migration_boms b ON b.id = r.bom_id AND b.workspace_id = r.workspace_id
+                   JOIN migration_projects p ON p.id = b.project_id AND p.workspace_id = b.workspace_id
+                   WHERE r.workspace_id = %s AND p.name = %s AND b.name = %s""",
+                (wid, project, bom),
+            ).fetchall()
+        return [str(row["revision"] or "") for row in rows]
+
     def list_reports(self, *, workspace_id: str) -> list[dict[str, Any]]:
         wid = self._require_workspace(workspace_id)
         with self._connect() as conn:

@@ -373,7 +373,8 @@ def _alert_key(alert: dict[str, Any]) -> tuple[str, str, str]:
 def _part_data_status(part: dict[str, Any]) -> dict[str, Any]:
     """Per-part freshness / provider-failure view from saved analysis only."""
     health = part.get("provider_health") if isinstance(part.get("provider_health"), dict) else {}
-    failed_sources = [str(s) for s in (health.get("failed_sources") or []) if str(s).strip()]
+    raw_failed_sources = health.get("failed_sources")
+    failed_sources = [str(s) for s in raw_failed_sources if str(s).strip()] if isinstance(raw_failed_sources, (list, tuple, set)) else []
     from apps.api.evidence_contract import EVIDENCE_LIVE, classify_part_evidence
 
     fields = (classify_part_evidence(part).get("fields") or {})
@@ -455,6 +456,11 @@ def _empty_monitoring_payload() -> dict[str, Any]:
         },
         "alerts": [],
         "action_center": {},
+        "part_status": [],
+        "live_evidence": [],
+        "refresh_history": [],
+        "refresh": None,
+        "freshness": {"last_refresh_at": None, "stale_after_hours": MONITORING_STALE_AFTER_HOURS},
     }
 
 

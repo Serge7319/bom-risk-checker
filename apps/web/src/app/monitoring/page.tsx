@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AnalysisStageNavigation } from "@/components/AnalysisStageNavigation";
 import { Shell } from "@/components/Shell";
+import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { EmptyState } from "@/components/EmptyState";
 import { EvidenceNotice, LoadingCard } from "@/components/GapBanner";
 import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
@@ -41,7 +42,7 @@ function MonitoringPageInner() {
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [activeAnalysisId, setActiveAnalysisId] = useState<string>("");
   const [refreshing, setRefreshing] = useState<string>("");
-  const [liveProgress, setLiveProgress] = useState<{ processed: number; total: number } | null>(null);
+  const [liveProgress, setLiveProgress] = useState<{ processed: number; total: number; rows?: Array<{ part_number: string; status: string; supplier?: string; stock?: number }> } | null>(null);
   const [notifying, setNotifying] = useState<string>("");
   const [slackIntegration, setSlackIntegration] = useState<{
     enabled: boolean; configured: boolean; encryption_ready: boolean; can_manage: boolean;
@@ -147,9 +148,9 @@ function MonitoringPageInner() {
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [requestedAlertId, requestedPartNumber, data, busy]);
 
-  if (!session) return null;
+  if (!session) return <WorkspacePageSkeleton title="Monitoring" />;
   const metrics = (data?.metrics || {}) as Record<string, number>;
-  const alerts = (data?.alerts || []) as Array<Record<string, unknown>>;
+  const alerts = (Array.isArray(data?.alerts) ? data.alerts.filter((row: unknown) => row && typeof row === "object") : []) as Array<Record<string, unknown>>;
   const requestedAlert = requestedAlertId || requestedPartNumber
     ? alerts.find((alert) => requestedAlertId && String(alert.id || "").trim() === requestedAlertId)
       || alerts.find(
@@ -159,8 +160,8 @@ function MonitoringPageInner() {
       )
     : undefined;
   const freshness = (data?.freshness || {}) as Record<string, unknown>;
-  const partStatus = (data?.part_status || []) as Array<Record<string, unknown>>;
-  const liveEvidence = (data?.live_evidence || []) as Array<Record<string, unknown>>;
+  const partStatus = (Array.isArray(data?.part_status) ? data.part_status.filter((row: unknown) => row && typeof row === "object") : []) as Array<Record<string, unknown>>;
+  const liveEvidence = (Array.isArray(data?.live_evidence) ? data.live_evidence.filter((row: unknown) => row && typeof row === "object") : []) as Array<Record<string, unknown>>;
   const requestedPartStatus = requestedPartNumber
     ? partStatus.find(
         (row) => String(row.part_number || "").trim().toLocaleLowerCase()
@@ -262,7 +263,7 @@ function MonitoringPageInner() {
       const result = await refreshLiveMonitoring(session.access_token, {
         analysis_id: activeAnalysisId,
         part_number: partNumber,
-      }, progress => setLiveProgress({ processed: progress.processed, total: progress.total }));
+      }, progress => setLiveProgress({ processed: progress.processed, total: progress.total, rows: Object.values(progress.rows || {}) }));
       setLiveRefreshOutcome({ result, partNumber });
       setReloadTick((n) => n + 1);
     } catch (err) {
@@ -426,7 +427,12 @@ function MonitoringPageInner() {
               <div role="status" style={{ marginTop: 12 }}>
                 {liveProgress?.total
                   ? <><span>{liveProgress.processed} of {liveProgress.total} parts checked · {Math.round(100 * liveProgress.processed / liveProgress.total)}%</span>
-                    <progress aria-label="Supplier refresh progress" value={liveProgress.processed} max={liveProgress.total} style={{ display: "block", width: "100%", marginTop: 6 }} /></>
+                    <progress aria-label="Supplier refresh progress" value={liveProgress.processed} max={liveProgress.total} style={{ display: "block", width: "100%", marginTop: 6 }} />
+                    {!!liveProgress.rows?.length && <ul aria-label="Recently checked parts">
+                      {liveProgress.rows.slice(-6).map(row => <li key={row.part_number}>
+                        {row.part_number} · {row.status === "updated" ? `${row.supplier || "Supplier"} · stock ${row.stock ?? "unreported"}` : "Verification unavailable"}
+                      </li>)}
+                    </ul>}</>
                   : <span>Preparing supplier refresh…</span>}
               </div>
             ) : null}

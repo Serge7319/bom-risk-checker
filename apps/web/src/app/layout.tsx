@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { WorkspaceQueryProvider } from "@/components/WorkspaceQueryProvider";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { ProductActivityTracker } from "@/components/ProductActivityTracker";
 import { AnalyticsConsent } from "@/components/AnalyticsConsent";
@@ -32,7 +33,7 @@ export default function RootLayout({
         <AnalyticsTracker />
         <ProductActivityTracker />
         <AnalyticsConsent />
-        {children}
+        <WorkspaceQueryProvider>{children}</WorkspaceQueryProvider>
       </body>
     </html>
   );

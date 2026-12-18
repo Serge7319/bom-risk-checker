@@ -12,7 +12,9 @@ import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
 import { useReleaseTiming } from "@/lib/releaseTiming";
-import { cachedQuery, watchWorkspaceQuery } from "@/lib/queryCache";
+import { cachedQuery } from "@/lib/queryCache";
+import { useWorkspaceQuery } from "@/components/WorkspaceQueryProvider";
+import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import "./home-dashboard-fixes.css";
 
 type HomePayload = {
@@ -91,12 +93,13 @@ function exportCreditUsage(history: Array<{ month: string; used: number }>) {
 
 export default function HomePage() {
   const session = useRequireSession();
-  const [data, setData] = useState<HomePayload | null>(null);
+  const homeQuery = useWorkspaceQuery(session, "/workspace/home", fetchWorkspaceHome);
+  const data = homeQuery.data as HomePayload | undefined;
+  const busy = homeQuery.isPending;
+  const error = homeQuery.error?.message || "";
   const [monitoring, setMonitoring] = useState<MonitoringPayload | null>(null);
   const [planUsage, setPlanUsage] = useState<Record<string, unknown> | null>(null);
-  const [error, setError] = useState("");
   const [planUsageError, setPlanUsageError] = useState(false);
-  const [busy, setBusy] = useState(true);
   const [monitoringBusy, setMonitoringBusy] = useState(true);
   const [planUsageBusy, setPlanUsageBusy] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -121,31 +124,6 @@ export default function HomePage() {
     const interval = window.setInterval(updateGreeting, 60_000);
     return () => window.clearInterval(interval);
   }, []);
-
-  useEffect(() => {
-    if (!accessToken) return;
-    return watchWorkspaceQuery(accessToken, "/workspace/home", fetchWorkspaceHome, setData);
-  }, [accessToken]);
-
-  useEffect(() => {
-    if (!accessToken) return;
-    let active = true;
-    const cached = cachedQuery<HomePayload>(accessToken, "/workspace/home");
-    if (cached) setData(cached);
-    setBusy(!cached);
-    setError("");
-    fetchWorkspaceHome(accessToken)
-      .then((payload) => {
-        if (active) setData(payload);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Workspace data could not be loaded.");
-      })
-      .finally(() => {
-        if (active) setBusy(false);
-      });
-    return () => { active = false; };
-  }, [accessToken]);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -190,7 +168,7 @@ export default function HomePage() {
 
   useReleaseTiming("/", Boolean(data) && !busy);
 
-  if (!session) return null;
+  if (!session) return <WorkspacePageSkeleton title="Home" />;
 
   const metrics = data?.metrics || {};
   const priorityRisks = data?.priority_risks || [];

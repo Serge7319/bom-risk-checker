@@ -163,3 +163,18 @@ def _purge_expired(now: float) -> None:
     ]
     for job_id in expired:
         _JOBS.pop(job_id, None)
+
+
+def record_job_row(job_id: str, workspace_id: str, row: dict[str, Any]) -> None:
+    """Publish a completed monitoring row to the scoped progress snapshot."""
+    part = str(row.get("part_number") or "").strip()
+    if not part:
+        return
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if not job or job["workspace_id"] != workspace_id or job["status"] != "running":
+            return
+        rows = job.setdefault("rows", {})
+        rows[part] = {key: row.get(key) for key in
+                      ("part_number", "status", "supplier", "stock", "lifecycle_status", "retrieved_at")}
+        job["updated_at"] = time.monotonic()

@@ -275,7 +275,9 @@ def _supplier_lookup(mpn: str, manufacturer: str = "") -> dict[str, Any]:
     # A bulk refresh should record transient provider failures promptly instead
     # of spending the entire job budget in per-provider retry backoff. Existing
     # concurrency and rate limits still apply.
-    result = get_best_part_data(mpn, manufacturer=manufacturer, supplier_retry_limit=0)
+    from integrations.supplier_request_manager import supplier_time_budget
+    with supplier_time_budget(12):
+        result = get_best_part_data(mpn, manufacturer=manufacturer, supplier_retry_limit=0)
     return result if isinstance(result, dict) else {}
 
 
@@ -289,6 +291,7 @@ def run_live_analysis_refresh(
     scheduled: bool = False,
     progress_callback: Callable[[], None] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
+    on_row: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Poll exact MPNs, persist matched snapshots and change alerts.
 
@@ -594,6 +597,9 @@ def run_live_analysis_refresh(
             "status": "updated",
             "alert_count": len(change_alert_keys),
             "retrieved_at": retrieved_at,
+            "supplier": current.get("supplier"),
+            "stock": current.get("stock"),
+            "lifecycle_status": current.get("lifecycle_status"),
         }, part_alerts
 
     # One snapshot exists per MPN. Avoid concurrent writes for duplicate BOM lines.
@@ -623,7 +629,7 @@ def run_live_analysis_refresh(
     if parts:
         # Bound concurrent distributor calls and database writes. Provider pacing
         # remains enforced by the shared supplier request manager.
-        with ThreadPoolExecutor(max_workers=min(6, len(parts))) as executor:
+        with ThreadPoolExecutor(max_workers=min(12, len(parts))) as executor:
             pending = {executor.submit(process_part, part): index for index, part in enumerate(parts)}
             while pending:
                 done, _ = wait(pending, timeout=5, return_when=FIRST_COMPLETED)
@@ -635,6 +641,11 @@ def run_live_analysis_refresh(
                     except Exception:  # noqa: BLE001
                         mpn = str(parts[index].get("MPN") or parts[index].get("mpn") or "")
                         results[index] = ({"part_number": mpn, "status": "processing_failed"}, [])
+                    if on_row:
+                        try:
+                            on_row(results[index][0])
+                        except Exception:  # noqa: BLE001
+                            pass
                     report_progress(len(results))
     for index in sorted(results):
         outcome, alerts = results[index]

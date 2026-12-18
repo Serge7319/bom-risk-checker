@@ -145,6 +145,10 @@ CREATE INDEX IF NOT EXISTS migration_analyses_ws_idx
 CREATE INDEX IF NOT EXISTS migration_analyses_ws_created_idx
   ON migration_analyses (workspace_id, created_at DESC);
 
+-- Workspace-scoped report and revision lookups use the migration store.
+CREATE INDEX IF NOT EXISTS migration_analyses_ws_project_revision_idx
+  ON migration_analyses (workspace_id, project_name, revision);
+
 CREATE TABLE IF NOT EXISTS migration_reports (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,
