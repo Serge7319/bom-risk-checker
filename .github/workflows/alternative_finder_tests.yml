@@ -160,10 +160,11 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       CADIVOR_TEST_SUPPLIER_POSTGRES_URL: postgresql://cadivor_test:local_test_only@127.0.0.1:5432/cadivor_test
+      CADIVOR_TEST_PORTFOLIO_POSTGRES_URL: postgresql://cadivor_test:local_test_only@127.0.0.1:5432/cadivor_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: pip install pytest streamlit==1.60.0 'psycopg[binary]>=3.1,<4'
-      - run: python -m pytest tests/test_supplier_request_manager.py tests/test_supply_refresh_jobs.py -q
+      - run: python -m pytest tests/test_supplier_request_manager.py tests/test_supply_refresh_jobs.py tests/test_portfolio_summary.py -q

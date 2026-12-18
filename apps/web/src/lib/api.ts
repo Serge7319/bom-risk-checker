@@ -1,5 +1,6 @@
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 import { userFacingError } from "@/lib/display";
+import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
 
 /** The deployed web service must set its matching API endpoint explicitly. */
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").trim().replace(/\/$/, "");
@@ -277,7 +278,18 @@ function redirectToLoginAfterAuthFailure() {
   }
 }
 
-async function apiJson<T>(
+const workspaceQueryPaths = ["/workspace/home", "/reports", "/projects", "/tools/monitoring", "/api/portfolio/summary", "/api/portfolio/details"];
+async function apiJson<T>(path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
+  const method = (init.method || "GET").toUpperCase();
+  const cacheable = Boolean(init.token && method === "GET" &&
+    workspaceQueryPaths.some(p => path === p || path.startsWith(p + "?")));
+  if (cacheable && init.token) return cachedRequest(init.token, path, () => apiJsonNetwork<T>(path, init));
+  const result = await apiJsonNetwork<T>(path, init);
+  if (method !== "GET" && init.token) invalidateWorkspaceQueries();
+  return result;
+}
+
+async function apiJsonNetwork<T>(
   path: string,
   init: RequestInit & { token?: string } = {},
 ): Promise<T> {
@@ -2438,6 +2450,7 @@ export type SupplyRefreshJob = {
   error: string;
   deferred: number;
   retry_at?: string | null;
+  provider_cooldowns?: Record<string, number>;
   request_parts: Array<{ mpn: string; manufacturer: string; required_units: number; lead_time_horizon_weeks: number }>;
 };
 
@@ -2458,4 +2471,13 @@ export async function latestSupplyRefreshJob(token: string, analysisId: string) 
 export async function getSupplyRefreshJob(token: string, jobId: string) {
   return apiJson<{ job: SupplyRefreshJob }>(
     `/tools/supply-risk/refresh-jobs/${encodeURIComponent(jobId)}`, { token });
+}
+
+export async function fetchPortfolioSummary(token: string) {
+  return apiJson<import("@/lib/portfolioTypes").PortfolioSummary>("/api/portfolio/summary", { token });
+}
+
+export async function fetchPortfolioDetails(token: string, kind: string, offset = 0) {
+  return apiJson<{ rows: Array<Record<string, unknown>>; has_more: boolean }>(
+    `/api/portfolio/details?kind=${encodeURIComponent(kind)}&offset=${offset}`, { token });
 }

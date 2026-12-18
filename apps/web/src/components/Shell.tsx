@@ -9,6 +9,11 @@ import { ServiceNotices } from "@/components/ServiceNotices";
 import {
   clearSession,
   fetchPlanUsage,
+  fetchWorkspaceHome,
+  fetchPortfolioSummary,
+  listReports,
+  listProjects,
+  fetchMonitoring,
   fetchRuntimeMaintenance,
   logout,
   type RuntimeMaintenanceStatus,
@@ -101,6 +106,26 @@ export function Shell({
   useEffect(() => {
     setNavOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    // Warm the most-used views without competing with the initial page load.
+    let cancelled = false;
+    const warm = async () => {
+      const requests = [
+        () => fetchWorkspaceHome(session.access_token),
+        () => listReports(session.access_token),
+        () => listProjects(session.access_token),
+        () => fetchPortfolioSummary(session.access_token),
+        () => fetchMonitoring(session.access_token),
+      ];
+      for (const request of requests) {
+        if (cancelled) break;
+        await request().catch(() => undefined);
+      }
+    };
+    const timer = window.setTimeout(() => void warm(), 1200);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [session.access_token]);
 
   useEffect(() => subscribeAnalyzeJob((job) => {
     if (!job || !job.background) {
