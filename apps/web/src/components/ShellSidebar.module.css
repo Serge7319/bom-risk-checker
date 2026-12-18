@@ -1,0 +1,160 @@
+@media (min-width: 901px) {
+  :global(.cv-shell):has(.rail) {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+}
+
+.rail:global(.cv-rail) {
+  box-sizing: border-box;
+  width: 240px;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.pinnedTop {
+  flex: none;
+}
+
+.pinnedTop :global(.cv-brand) {
+  height: 60px;
+  padding: 0 16px;
+}
+
+.pinnedTop :global(.cv-nav-create) {
+  margin: 12px 12px 2px;
+}
+
+.pinnedTop :global(.cv-button) {
+  min-height: 36px;
+}
+
+.navigation:global(.cv-nav-scroll) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 10px 8px;
+  scrollbar-width: none;
+}
+
+.navigation::-webkit-scrollbar {
+  width: 0;
+}
+
+.navigation:hover,
+.navigation:focus-within {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+.navigation:hover::-webkit-scrollbar,
+.navigation:focus-within::-webkit-scrollbar {
+  width: 5px;
+}
+
+.navigation:hover::-webkit-scrollbar-thumb,
+.navigation:focus-within::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+}
+
+.group {
+  margin: 0;
+}
+
+.groupToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin: 14px 0 4px;
+  padding: 0 10px;
+  min-height: 20px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.12em;
+  text-align: left;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.groupToggle:focus-visible,
+.workspaceLink:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.chevron {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.groupToggle[aria-expanded="false"] .chevron {
+  transform: rotate(-90deg);
+}
+
+.navigation:global(.cv-nav) a {
+  box-sizing: border-box;
+  height: 34px;
+  min-height: 34px;
+  margin: 0;
+  padding: 6px 12px;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.25;
+  border-radius: 8px;
+}
+
+.navigation a svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+.accountFooter:global(.cv-rail-bottom) {
+  flex: none;
+  margin-top: auto;
+  padding: 8px 12px 12px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.workspaceLink {
+  display: flex;
+  flex-direction: column;
+  padding: 5px 8px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+.workspaceLink:hover {
+  background: #f1f5f9;
+}
+
+.workspaceLink span,
+.workspaceLink small {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.workspaceLink strong {
+  font-size: 13px;
+}
+
+.accountFooter :global(.cv-signout) {
+  margin-top: 5px;
+  padding: 6px 12px;
+}
+
+@media (max-width: 900px) {
+  .rail:global(.cv-rail) {
+    width: min(288px, 86vw);
+  }
+}

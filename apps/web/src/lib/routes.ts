@@ -75,6 +75,37 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+// Primary sidebar groups follow the order of the workspace workflows.
+export const SIDEBAR_GROUPS: NavGroup[] = [
+  {
+    label: "Workspace",
+    items: [
+      { id: "home", href: "/", label: "Home" },
+      { id: "bom", href: "/bom-analyzer", label: "BOM Analyzer" },
+      { id: "reports", href: "/reports", label: "Reports" },
+      { id: "decisions", href: "/engineering-decisions", label: "Engineering Decisions" },
+      { id: "monitoring", href: "/monitoring", label: "Monitoring" },
+    ],
+  },
+  {
+    label: "Decision tools",
+    items: [
+      { id: "procurement", href: "/procurement", label: "Procurement Advisor" },
+      { id: "cost", href: "/cost-optimization", label: "Cost Optimization" },
+      { id: "supply", href: "/supply-risk", label: "Supply Risk Scenario" },
+      { id: "replacement", href: "/find-replacement", label: "Find a replacement" },
+      { id: "compare", href: "/compare-parts", label: "Compare Parts" },
+      { id: "ask", href: "/ask-cadivor", label: "Ask Cadivor" },
+    ],
+  },
+  {
+    label: "Portfolio & Admin",
+    items: [
+      { id: "portfolio", href: "/portfolio-intelligence", label: "Portfolio Intelligence" },
+    ],
+  },
+];
+
 export type PageMeta = {
   title: string;
   eyebrow: string;
