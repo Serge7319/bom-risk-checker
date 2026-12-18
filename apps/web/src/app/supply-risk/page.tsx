@@ -1,5 +1,7 @@
 "use client";
 
+import { measureSimulationChange } from "@/lib/releaseTiming";
+
 import { bestBlockerMitigation, formatLeadWeeks, mitigationGapReason, mitigationRationale, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
 import { approvedEdrOffers, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1048,7 +1050,7 @@ function SupplyRiskInner() {
           </div>
           <div className="cv-field">
             <label htmlFor="supply-build">Target Build Qty</label>
-            <input id="supply-build" type="number" min={1} max={10000000} step={1} value={buildQty} onChange={(event) => { setBuildQty(Math.max(1, Number(event.target.value) || 1)); setAutoSelectionMessage(""); }} />
+            <input id="supply-build" onChangeCapture={() => measureSimulationChange("/supply-risk", "build-quantity")} type="number" min={1} max={10000000} step={1} value={buildQty} onChange={(event) => { setBuildQty(Math.max(1, Number(event.target.value) || 1)); setAutoSelectionMessage(""); }} />
           </div>
           <div className="cv-field">
             <label htmlFor="supply-horizon">Lead-Time Horizon</label>
@@ -1172,7 +1174,7 @@ function SupplyRiskInner() {
                         part.unverified ? "Stock unverified" : null,
                       ].filter(Boolean) as string[];
                       return <tr key={part.key}>
-                        <td><input type="checkbox" aria-label={`Select mitigation for ${part.mpn}`} checked={Boolean(selected)} disabled={!simulatedInputsMatch} onChange={(event) => {
+                        <td><input type="checkbox" onChangeCapture={() => measureSimulationChange("/supply-risk", "mitigation-checkbox")} aria-label={`Select mitigation for ${part.mpn}`} checked={Boolean(selected)} disabled={!simulatedInputsMatch} onChange={(event) => {
                           if (!event.target.checked) updateSelectedMitigation(part, null);
                           else if (recommended) updateSelectedMitigation(part, recommended.id);
                           else openSupplyDrawer(part.key);

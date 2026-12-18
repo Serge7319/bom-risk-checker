@@ -27,7 +27,7 @@ import {
 import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { PAGE_META } from "@/lib/routes";
 import { readLastAnalysis, useRequireSession } from "@/lib/session";
-import { useReleaseTiming } from "@/lib/releaseTiming";
+import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
 import { cachedQuery } from "@/lib/queryCache";
 
 function analysisLabel(row: Record<string, unknown>) {
@@ -1459,6 +1459,7 @@ function ProcurementPageInner() {
                 step="1"
                 list="procurement-build-quantities"
                 value={orderBuilds}
+                onChangeCapture={() => measureSimulationChange("/procurement", "build-quantity")}
                 onChange={(event) => { setPreferredSupplierByPart({}); setOrderBuilds(event.target.value); }}
                 aria-label="Order quantity in builds"
               />
@@ -1468,7 +1469,7 @@ function ProcurementPageInner() {
             </label>
             <label className="cv-field cv-procurement-priority-field">
               <span>Sourcing Priority</span>
-              <select value={sourcingPriority} onChange={(event) => { setPreferredSupplierByPart({}); setSourcingPriority(event.target.value); }} aria-label="Sourcing priority">
+              <select value={sourcingPriority} onChangeCapture={() => measureSimulationChange("/procurement", "sourcing-priority")} onChange={(event) => { setPreferredSupplierByPart({}); setSourcingPriority(event.target.value); }} aria-label="Sourcing priority">
                 <option value="lowest-cost">Lowest Landed Cost</option>
                 <option value="fastest">Fastest Delivery / In-Stock</option>
                 <option value="single-po">Single-PO Consolidation</option>
@@ -1632,7 +1633,7 @@ function ProcurementPageInner() {
                       return (
                         <tr key={key}>
                           <td>
-                            <input type="checkbox" checked={selected} aria-label={"Select " + display(part.mpn || part.MPN, "BOM line")} onChange={(event) => setSelectedBuyKeys((current) => event.target.checked ? (current.includes(key) ? current : [...current, key]) : current.filter((item) => item !== key))} />
+                            <input type="checkbox" onChangeCapture={() => measureSimulationChange("/procurement", "line-checkbox")} checked={selected} aria-label={"Select " + display(part.mpn || part.MPN, "BOM line")} onChange={(event) => setSelectedBuyKeys((current) => event.target.checked ? (current.includes(key) ? current : [...current, key]) : current.filter((item) => item !== key))} />
                           </td>
                           <td>
                             <strong>{display(part.mpn || part.MPN, "MPN not recorded")}</strong>

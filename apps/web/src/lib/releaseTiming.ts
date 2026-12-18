@@ -54,3 +54,14 @@ export function useReleaseTiming(path: string, ready: boolean): void {
     };
   }, [path, ready]);
 }
+
+/** Measure a local simulation control through the next paint without recording its value. */
+export function measureSimulationChange(path: string, control: string): void {
+  if (!enabled()) return;
+  const start = performance.now();
+  window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+    console.info("[cadivor-release-timing]", JSON.stringify({
+      kind: "simulation-paint", path, control, paintMs: Math.round(performance.now() - start),
+    }));
+  }));
+}
