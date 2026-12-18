@@ -222,6 +222,7 @@ export function ComponentQualificationWorkflow({
   const [error, setError] = useState("");
   const [selectedForApproval, setSelectedForApproval] = useState("");
   const [checks, setChecks] = useState<string[]>([]);
+  const [approveBackups, setApproveBackups] = useState(false);
   const [evidence, setEvidence] = useState("");
   const [residualRisk, setResidualRisk] = useState("unknown");
   const [rationale, setRationale] = useState("");
@@ -231,6 +232,7 @@ export function ComponentQualificationWorkflow({
     setSelectedMpns([]);
     setSelectedCandidates([]);
     setComparisons([]);
+    setApproveBackups(false);
     setExcluded([]);
     setSynthesisNotice("");
     setSelectedForApproval("");
@@ -250,6 +252,7 @@ export function ComponentQualificationWorkflow({
   function toggleCandidate(candidate: Candidate, checked: boolean) {
     setError("");
     setComparisons([]);
+    setApproveBackups(false);
     setSelectedForApproval("");
     if (checked && !selectedMpns.some((mpn) => mpn.toLowerCase() === candidate.mpn.toLowerCase())) {
       if (selectedMpns.length >= 3) {
@@ -287,6 +290,7 @@ export function ComponentQualificationWorkflow({
     setCustomMpn("");
     setCustomManufacturer("");
     setComparisons([]);
+    setApproveBackups(false);
     setError("");
   }
 
@@ -299,6 +303,7 @@ export function ComponentQualificationWorkflow({
     setLoading(true);
     setError("");
     setComparisons([]);
+    setApproveBackups(false);
     setSelectedForApproval("");
     setSynthesisNotice("");
     setChecks([]);
@@ -325,6 +330,7 @@ export function ComponentQualificationWorkflow({
         );
         setExcluded([]);
         setComparisons([]);
+    setApproveBackups(false);
         return;
       }
       const dropped = arr(result.excluded_candidates).map((raw) => ({
@@ -332,6 +338,7 @@ export function ComponentQualificationWorkflow({
         reason: text(obj(raw).reason, "Filtered by component category or form factor."),
       })).filter((item) => item.mpn);
       setComparisons(returned);
+      setApproveBackups(false);
       setExcluded(dropped);
       setSynthesisNotice(text(result.synthesis_notice, ""));
       // Keep sign-off hidden until the engineer explicitly selects a candidate for approval.
@@ -428,7 +435,7 @@ export function ComponentQualificationWorkflow({
           verification_evidence: evidence.trim(),
           qualification_workflow: "component-qualification-v1",
           residual_risk: residualRisk,
-          decision_candidate_scope: "primary",
+          decision_candidate_scope: approveBackups && comparisons.length > 1 ? "all_selected" : "primary",
           comparison_snapshot: comparisonSnapshot,
         });
         decisionRecord = result.record;
@@ -466,6 +473,7 @@ export function ComponentQualificationWorkflow({
             );
           if (!allFreshAndScoped) {
             setComparisons([]);
+    setApproveBackups(false);
             setSelectedForApproval("");
             setChecks([]);
             setEvidence("");
@@ -476,6 +484,7 @@ export function ComponentQualificationWorkflow({
             return;
           }
           setComparisons(freshComparisons);
+          setApproveBackups(false);
           setSelectedForApproval("");
           setChecks([]);
           setEvidence("");
@@ -555,7 +564,7 @@ export function ComponentQualificationWorkflow({
               </table>
             </div>
             <div className="cv-qualification-approval-buttons">
-              {comparisons.map((pair, index) => <button type="button" key={pair.candidate.mpn} className={`cv-button ${selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "cv-qualification-primary" : "cv-qualification-secondary"}`} onClick={() => { setSelectedForApproval(pair.candidate.mpn); setRationale(generatedRationale(pair, quantity, originalMpn)); }} disabled={Boolean(savedDecision) || saving}>
+              {comparisons.map((pair, index) => <button type="button" key={pair.candidate.mpn} className={`cv-button ${selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "cv-qualification-primary" : "cv-qualification-secondary"}`} onClick={() => { setSelectedForApproval(pair.candidate.mpn); setApproveBackups(false); setChecks([]); setRationale(generatedRationale(pair, quantity, originalMpn)); }} disabled={Boolean(savedDecision) || saving}>
                 {selectedForApproval.toLowerCase() === pair.candidate.mpn.toLowerCase() ? "Selected for approval" : `Select This Part for Approval · Candidate ${index + 1}`}
               </button>)}
             </div>
@@ -567,6 +576,11 @@ export function ComponentQualificationWorkflow({
                 <div><h3>Engineering sign-off & evidence log</h3><p>Approval selected: {selectedForApproval}. The EDR stores the signed comparison snapshot and your verification.</p></div>
               </div>
               <div className="cv-qualification-checks"><strong>Verify before approval</strong>{VERIFY_CHECKS.map(([key, label]) => <label key={key}><input type="checkbox" checked={checks.includes(key)} onChange={(event) => setChecks((current) => event.target.checked ? [...current, key] : current.filter((item) => item !== key))} disabled={Boolean(savedDecision) || saving} />{label}</label>)}</div>
+              {comparisons.length > 1 ? <div className="cv-qualification-checks">
+                <label><input type="checkbox" checked={approveBackups} onChange={(event) => setApproveBackups(event.target.checked)} disabled={Boolean(savedDecision) || saving} />
+                  I have verified all compared alternatives and approve the others as AVL backups for this source part.
+                </label>
+              </div> : null}
               <label className="cv-qualification-field"><span>Post-decision risk</span><select value={residualRisk} onChange={event => setResidualRisk(event.target.value)} disabled={Boolean(savedDecision) || saving}>
                 <option value="unknown">Not specified</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
               </select></label>
