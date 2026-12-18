@@ -291,11 +291,13 @@ function FindReplacementInner() {
   const autoSearchedQuery = useRef("");
 
   // Explicit BOM-row link only — never reuse last-analysis localStorage for this tool.
-  const bomAnalysisId = (search.get("analysis_id") || "").trim();
+  const bomId = (search.get("bomId") || "").trim();
+  const bomAnalysisId = (search.get("analysis_id") || bomId).trim();
   const accessToken = session?.access_token || "";
   const workspaceQuery = (search.get("q") || "").trim();
   const queryMpn = (search.get("mpn") || search.get("part") || workspaceQuery).trim();
   const queryManufacturer = (search.get("manufacturer") || "").trim();
+  const autoSearch = search.get("autoSearch") === "true";
 
   const runSearch = useCallback(async (requestedMpn: string, requestedManufacturer: string) => {
     const cleanMpn = requestedMpn.trim();
@@ -331,12 +333,13 @@ function FindReplacementInner() {
   }, [queryMpn, queryManufacturer]);
 
   useEffect(() => {
-    if (!workspaceQuery || !accessToken) return;
-    const requestKey = `${workspaceQuery.toLocaleLowerCase()}\n${queryManufacturer.toLocaleLowerCase()}`;
+    const requested = workspaceQuery || (autoSearch ? queryMpn : "");
+    if (!requested || !accessToken) return;
+    const requestKey = `${requested.toLocaleLowerCase()}\n${queryManufacturer.toLocaleLowerCase()}\n${bomAnalysisId}`;
     if (autoSearchedQuery.current === requestKey) return;
     autoSearchedQuery.current = requestKey;
-    void runSearch(workspaceQuery, queryManufacturer);
-  }, [workspaceQuery, queryManufacturer, accessToken, runSearch]);
+    void runSearch(requested, queryManufacturer);
+  }, [workspaceQuery, queryMpn, autoSearch, queryManufacturer, bomAnalysisId, accessToken, runSearch]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -372,6 +375,24 @@ function FindReplacementInner() {
     );
     return String(row?.manufacturer || "").trim();
   };
+  function bomReturnHref(candidate?: string, maker = "") {
+    if (!bomAnalysisId) return "";
+    const query = new URLSearchParams();
+    if (candidate) {
+      query.set("resolve_mpn", queryMpn || mpn);
+      query.set("candidate_mpn", candidate);
+      if (maker) query.set("candidate_manufacturer", maker);
+    } else if (queryMpn) {
+      query.set("resolve_mpn", queryMpn);
+    }
+    return `/reports/${encodeURIComponent(bomAnalysisId)}?${query.toString()}`;
+  }
+  function returnAction(candidate: string, row: Record<string, unknown>) {
+    if (!bomId || !candidate) return null;
+    return <Link className="cv-link-button" href={bomReturnHref(candidate, String(row.manufacturer || "").trim())}>
+      Use in BOM Comparison →
+    </Link>;
+  }
   const contextNotice = String(result?.context_unavailable || "").trim();
   const discovery = (result?.discovery || {}) as Record<string, unknown>;
   const providerStatus = (discovery.providers || {}) as Record<string, Record<string, unknown>>;
@@ -398,6 +419,10 @@ function FindReplacementInner() {
         }
       />
 
+      {bomId && bomAnalysisId ? <div className="cv-evidence-context" style={{ marginBottom: 12 }}>
+        <Link href={bomReturnHref()}>← Back to BOM Resolution</Link>
+        {queryMpn ? ` · ${queryMpn}` : ""}
+      </div> : null}
       <form className="cv-card pad" onSubmit={onSubmit}>
         <p className="cv-card-subtitle" style={{ marginBottom: 14 }}>
           Search by manufacturer part number without a prior BOM analysis. When
@@ -796,6 +821,7 @@ function FindReplacementInner() {
                                   >
                                     Compare →
                                   </Link>
+                                  {returnAction(cand, row)}
                                 </span>
                               </td>
                             </tr>
@@ -861,6 +887,7 @@ function FindReplacementInner() {
                                   >
                                     Compare →
                                   </Link>
+                                  {returnAction(cand, row)}
                                 </span>
                               </td>
                             </tr>
@@ -920,6 +947,7 @@ function FindReplacementInner() {
                                   >
                                     Compare →
                                   </Link>
+                                  {returnAction(cand, row)}
                                 </span>
                               </td>
                             </tr>

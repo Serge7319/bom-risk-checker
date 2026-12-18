@@ -738,7 +738,7 @@ function ProcurementPageInner() {
     }
     let active = true;
     const analysisId = activeAnalysisId;
-    listDecisionRecords(session.access_token, analysisId)
+    listDecisionRecords(session.access_token, analysisId, true)
       .then(({ records }) => {
         if (active) setEdrEvidence({ analysisId, records: records || [], error: "" });
       })
@@ -1637,7 +1637,7 @@ function ProcurementPageInner() {
                           </td>
                           <td>
                             {offer?.isApprovedAlternate
-                              ? <span className="cv-cost-pill green">Approved Alt: {cleanUserText(offer.approvedAlternateMpn || "")} · {cleanUserText(offer.supplier)}</span>
+                              ? <span className="cv-cost-pill green">{offer.source.startsWith("Approved AVL Backup") ? "Approved AVL Backup" : "Approved Alt"}: {cleanUserText(offer.approvedAlternateMpn || "")} · {cleanUserText(offer.supplier)}</span>
                               : <strong>{offer ? (line.ready ? "Executable Offer: " : "Quote Only: ") + cleanUserText(offer.supplier) : "Supplier quote needed"}</strong>}
                             <small>{offer?.source || "No eligible offer is saved"}</small>
                             {preferredSupplierByPart[key] ? <small>Preferred for this buy plan</small> : null}
@@ -1918,4 +1918,5 @@ export default function ProcurementPage() {
     </Suspense>
   );
 }
+
 

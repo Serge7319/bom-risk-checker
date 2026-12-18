@@ -1,0 +1,21 @@
+.overlay { position: fixed; inset: 0; z-index: 2000; background: #0f203b99; display: flex; justify-content: flex-end; }
+.dialog { width: min(760px, 100%); height: 100%; overflow: auto; background: #fff; color: #182f4c; padding: clamp(18px, 4vw, 38px); box-shadow: -12px 0 45px #10274433; }
+.actions { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 20px; }
+.actions button { border: 1px solid #cbd8e6; border-radius: 8px; background: #f5f8fc; color: #182f4c; font: inherit; padding: 8px 12px; cursor: pointer; }
+.printArea h2 { font-size: clamp(26px, 4vw, 38px); margin: 4px 0 8px; }
+.printArea h3 { margin: 22px 0 6px; }
+.printArea p, .printArea li { line-height: 1.55; overflow-wrap: anywhere; }
+.kicker { color: #58708c; font-size: 12px; font-weight: 700; letter-spacing: .05em; }
+.verified { display: inline-block; color: #176344; background: #e5f6ec; border: 1px solid #b5dfc6; border-radius: 20px; padding: 4px 10px; font-weight: 700; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 20px 0; }
+.grid > div { border: 1px solid #dbe5ef; background: #f6f9fc; border-radius: 10px; padding: 12px; }
+.grid dt { color: #58708c; font-size: 12px; font-weight: 700; }
+.grid dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+@media print {
+  :global(body).printMode * { visibility: hidden !important; }
+  :global(body).printMode .printArea, :global(body).printMode .printArea * { visibility: visible !important; }
+  .overlay, .dialog { position: static; display: block; width: auto; height: auto; max-height: none; overflow: visible; padding: 0; background: white; box-shadow: none; }
+  .printArea { position: absolute; left: 0; top: 0; width: 100%; color: #111; }
+  .actions { display: none; }
+  .grid > div { break-inside: avoid; }
+}

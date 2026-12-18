@@ -1134,6 +1134,9 @@ export type DecisionRecord = {
   part_a: string;
   part_b: string;
   decision_candidate_scope?: "primary" | "all_selected";
+  carried_avl_backup?: boolean;
+  source_analysis_id?: string;
+  source_decision_id?: string;
   decision_candidate_mpns?: string[];
   manufacturer_a?: string | null;
   manufacturer_b?: string | null;
@@ -1203,8 +1206,11 @@ export function getDecisionCandidates(
   }));
 }
 
-export async function listDecisionRecords(token: string, analysisId?: string) {
-  const query = analysisId ? `?analysis_id=${encodeURIComponent(analysisId)}` : "";
+export async function listDecisionRecords(token: string, analysisId?: string, includeAvlBackups = false) {
+  const params = new URLSearchParams();
+  if (analysisId) params.set("analysis_id", analysisId);
+  if (analysisId && includeAvlBackups) params.set("include_avl_backups", "true");
+  const query = params.size ? `?${params.toString()}` : "";
   return apiJson<{ ok: boolean; records: DecisionRecord[] }>(
     `/decision-records${query}`,
     { token },
@@ -2551,3 +2557,4 @@ export async function fetchPortfolioCandidates(token: string, analysisId: string
     method: "POST", token, body: JSON.stringify({ analysis_id: analysisId, mpn }),
   });
 }
+

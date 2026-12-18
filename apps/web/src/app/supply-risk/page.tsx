@@ -183,7 +183,7 @@ function approvedSupplyOptions(records: DecisionRecord[], analysisId: string, re
   mpn: string, manufacturer: string, evidence?: RefreshedEdrEvidence): Mitigation[] {
   return approvedEdrOffers(records, { analysisId, revision, mpn, manufacturer }, 1, Date.now(), evidence)
     .map(offer => ({ id: `edr:${offer.approvedDecisionId}:${offer.approvedAlternateMpn}:${offer.supplier}`,
-      kind: "approved-alternate", label: `${offer.approvedAlternateMpn} · ${offer.supplier}`,
+      kind: "approved-alternate", label: `${offer.source.startsWith("Approved AVL Backup") ? "Approved AVL Backup · " : ""}${offer.approvedAlternateMpn} · ${offer.supplier}`,
       mpn: offer.approvedAlternateMpn || "", manufacturer: offer.approvedAlternateManufacturer || "",
       supplier: offer.supplier, stock: offer.stock || 0, leadWeeks: offer.leadTimeWeeks,
       unitPrice: offer.unitPrice, currency: offer.currency, retrievedAt: offer.retrievedAt,
@@ -259,7 +259,7 @@ function SupplyRiskInner() {
         include_lifecycle_event: false,
       }),
       fetchProcurement(session.access_token, analysisId),
-      listDecisionRecords(session.access_token, analysisId),
+      listDecisionRecords(session.access_token, analysisId, true),
       listSupplyRiskScenarios(session.access_token, analysisId),
       listProcurementQuotes(session.access_token, analysisId),
     ]);
@@ -1274,3 +1274,4 @@ function SupplyRiskInner() {
 export default function SupplyRiskPage() {
   return <Suspense fallback={<div className="cv-page-loading">Loading Supply Risk Scenario…</div>}><SupplyRiskInner /></Suspense>;
 }
+
