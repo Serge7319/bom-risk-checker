@@ -479,7 +479,7 @@ function CostOptimizationInner() {
         targetUnitCost: Number.isFinite(target) && target > 0 ? target : undefined,
       }).then(result => { if (active) { setData(result); setError(""); } })
         .catch(err => { if (active) setError(err instanceof Error ? err.message : "Cost analysis could not load."); });
-    }, 250);
+    }, 30);
     return () => { active = false; window.clearTimeout(timer); };
   }, [session, selectedAnalysisId, qty, targetCost, data, calculationMatchesInputs, busy]);
 

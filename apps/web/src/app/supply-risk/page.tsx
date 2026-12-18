@@ -762,7 +762,7 @@ function SupplyRiskInner() {
         supplier_loss: supplierLossForCurrent, demand_growth_percent: 0, include_lifecycle_event: false,
       }).then(result => { if (active) { setData(result); setActionError(""); } })
         .catch(err => { if (active) setActionError(err instanceof Error ? err.message : "Supply scenario could not load."); });
-    }, 250);
+    }, 30);
     return () => { active = false; window.clearTimeout(timer); };
   }, [session, selectedAnalysisId, buildQty, supplierLossForCurrent, simulatedInputsMatch, busy, data]);
 
@@ -1105,7 +1105,7 @@ function SupplyRiskInner() {
 
         {!busy && data ? (
           <>
-            {!simulatedInputsMatch ? <div className="cv-cost-inline-note" role="status">Inputs changed. Select <strong>Simulate</strong> to refresh the saved supply snapshot and stress assumptions. Checkbox changes below remain local to this scenario.</div> : null}
+            {!simulatedInputsMatch ? <div className="cv-cost-inline-note" role="status">Updating the supply snapshot for the changed inputs. Checkbox changes below remain local to this scenario.</div> : null}
             <section className="cv-cost-kpis cv-supply-kpis">
               <article className="cv-card cv-cost-kpi">
                 <div className="cv-cost-kpi-label">Builds Supported</div>

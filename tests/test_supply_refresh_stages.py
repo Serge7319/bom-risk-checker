@@ -49,7 +49,7 @@ def test_stages_reuse_exact_evidence(refresh):
     status, result = run("mitigations")
     assert status == 200 and lookup.call_count == 1
     assert analysis.call_args.kwargs["reuse_original_data"] is True
-    assert analysis.call_args.kwargs["discovery_budget_seconds"] == 5
+    assert analysis.call_args.kwargs["discovery_budget_seconds"] == 4
     assert result["timings"]["stage1_exact_ms"] == 0
     assert result["parts"][0]["discovery_status"] == "Candidates returned"
     assert result["parts"][0]["stock_total"] == 0
