@@ -682,6 +682,19 @@ export async function validateBom(
   return apiJson("/boms/validate", { method: "POST", token, body });
 }
 
+export async function checkBomRevision(
+  token: string,
+  projectName: string,
+  bomName: string,
+  revision: string,
+): Promise<{ available: boolean; suggested_revision: string; detail?: string }> {
+  return apiJson("/boms/revision-preflight", {
+    method: "POST",
+    token,
+    body: JSON.stringify({ project_name: projectName, bom_name: bomName, revision }),
+  });
+}
+
 export async function analyzeBom(
   file: File,
   token: string,

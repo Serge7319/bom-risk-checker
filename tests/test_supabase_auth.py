@@ -97,6 +97,12 @@ class _FakeAuth:
 
 
 def _fake_rpc(function_name: str, _payload: dict | None = None):
+    if function_name == "cadivor_valid_work_email":
+        # Mirror the work-email policy for the test identities.
+        domain = str((_payload or {}).get("address") or "").strip().lower().partition("@")[2]
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=bool(domain) and domain not in {
+            "gmail.com", "yahoo.com", "hotmail.com", "outlook.com"
+        }))
     if function_name == "cadivor_admin_runtime_access":
         data = [{
             "maintenance_mode": False,
