@@ -195,8 +195,23 @@ def test_digikey_ceiling_and_shared_backoff(monkeypatch):
     response = SimpleNamespace(status_code=429, headers={})
     manager.supplier_http_request("DigiKey", lambda: response)
     first = state.next_at["digikey"] - time.monotonic()
+    state.next_at["digikey"] = time.monotonic()  # simulate the cooldown elapsing
     manager.supplier_http_request("DigiKey", lambda: response)
     second = state.next_at["digikey"] - time.monotonic()
     assert 1 < first <= 2 and 3 < second <= 4
+    with pytest.raises(RuntimeError, match="rate limited"):
+        manager.supplier_http_request("DigiKey", lambda: response)
+    state.next_at["digikey"] = time.monotonic()
     manager.supplier_http_request("DigiKey", lambda: SimpleNamespace(status_code=200, headers={}))
     assert state.failures["digikey"] == 0
+
+
+def test_long_digikey_cooldown_does_not_sleep_or_call_provider(monkeypatch):
+    state = manager.shared_state()
+    state.defer("digikey", 60)
+    calls = []
+    monkeypatch.setattr(manager.time, "sleep", lambda _: pytest.fail("Cooldown must not sleep"))
+    with pytest.raises(RuntimeError, match="rate limited"):
+        manager.supplier_http_request("DigiKey", lambda: calls.append(1))
+    assert not calls
+    assert manager.supplier_http_request("Mouser", lambda: SimpleNamespace(status_code=200, headers={}))

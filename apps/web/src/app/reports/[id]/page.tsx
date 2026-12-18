@@ -809,6 +809,23 @@ function ReportPageInner() {
       setRevisionError("Keep at least one part with a manufacturer part number.");
       return;
     }
+    const plannedApprovals: string[] = [];
+    for (const item of revisionSupplyPlan?.selected || []) {
+      if (item.mitigation_type !== "live-alternate") continue;
+      const original = String(item.mpn || "").trim().toLowerCase();
+      const alternate = String(item.recommended_mpn || "").trim().toLowerCase();
+      if (!alternate || !cleanRows.some(row => row.mpn.trim().toLowerCase() === alternate)) continue;
+      const approval = revisionDecisionRecords.find(record =>
+        record.decision === "approve_alternate"
+        && String(record.analysis_id || "") === String(report.analysis_id || report.id)
+        && record.part_a.trim().toLowerCase() === original
+        && getDecisionCandidates(record).some(candidate => candidate.mpn.trim().toLowerCase() === alternate));
+      if (!approval) {
+        setRevisionError(`Qualify ${String(item.recommended_mpn)} for ${String(item.mpn)} and save an approved EDR before creating this revision, or remove the proposed swap.`);
+        return;
+      }
+      plannedApprovals.push(String(approval.id || approval.decision_id));
+    }
     if (!projectNameDraft.trim() || !bomNameDraft.trim() || !revisionDraft.trim()) {
       setRevisionError("Enter a new revision label before saving.");
       return;
@@ -831,7 +848,7 @@ function ReportPageInner() {
         );
         return Boolean(sourceMpn && !currentMpns.has(sourceMpn) && presentCandidates.length === 1);
       };
-      const validUsedDecisionIds = [...new Set(usedDecisionIds)].filter(revisionDecisionIsStillUsed);
+      const validUsedDecisionIds = [...new Set([...usedDecisionIds, ...plannedApprovals])].filter(revisionDecisionIsStillUsed);
       const header = ["MPN", "Manufacturer", "Description", "Parent MPN", "Line Type", "Quantity"];
       const lines = [
         header.map(csvCell).join(","),
@@ -1059,6 +1076,16 @@ function ReportPageInner() {
                         </div>
                         <strong className="cv-revision-cost-plan-savings">{item.available_stock === undefined ? "Stock n/r" : `${Number(item.available_stock || 0).toLocaleString()} units`}</strong>
                         <small>{String(item.rationale || "Confirm the saved source evidence before release.")}</small>
+                        {item.mitigation_type === "live-alternate" ? (
+                          <button type="button" className="cv-button small secondary" onClick={() => {
+                            const original = String(item.mpn || "").trim().toLowerCase();
+                            const source = (report?.parts || []).find(part => String(part.MPN || part.mpn || "").trim().toLowerCase() === original);
+                            setQualificationPart({ ...(source || {}), MPN: String(item.mpn || ""),
+                              Manufacturer: String(item.manufacturer || source?.Manufacturer || ""),
+                              "Alternate Candidates": [{ "Alternative Part": String(item.recommended_mpn || ""),
+                                Manufacturer: String(item.recommended_manufacturer || "") }] });
+                          }}>Qualify proposed alternate</button>
+                        ) : null}
                       </article>
                     ))}
                   </div>

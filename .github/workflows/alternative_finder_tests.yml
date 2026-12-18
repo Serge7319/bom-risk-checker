@@ -67,7 +67,7 @@ jobs:
       - name: Test buying strategies and EDR eligibility
         run: node --experimental-strip-types --test apps/web/tests/*.test.mjs
       - name: Test portfolio query and shared supply evidence
-        run: python -m pytest tests/test_live_portfolio_and_supply_scenarios.py tests/test_shared_supply_evidence.py tests/test_edr_buying_evidence.py tests/test_supply_diagnostics.py tests/test_supplier_request_manager.py tests/test_newark_packaging_identity.py tests/test_supply_refresh_stages.py tests/test_supply_refresh.py -q
+        run: python -m pytest tests/test_live_portfolio_and_supply_scenarios.py tests/test_shared_supply_evidence.py tests/test_edr_buying_evidence.py tests/test_supply_diagnostics.py tests/test_supplier_request_manager.py tests/test_newark_packaging_identity.py tests/test_supply_refresh_stages.py tests/test_supply_refresh.py tests/test_qualification_hydration.py tests/test_supply_refresh_jobs.py -q
 
       - name: Build Next.js web app
         run: npm run build --prefix apps/web
@@ -166,4 +166,4 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install pytest streamlit==1.60.0 'psycopg[binary]>=3.1,<4'
-      - run: python -m pytest tests/test_supplier_request_manager.py -q
+      - run: python -m pytest tests/test_supplier_request_manager.py tests/test_supply_refresh_jobs.py -q

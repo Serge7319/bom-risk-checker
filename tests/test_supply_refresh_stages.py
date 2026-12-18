@@ -102,3 +102,32 @@ def test_exact_refresh_preserves_discovery_history_and_original_evidence_time(re
     part = result["parts"][0]
     assert part["discovery_attempted_at"] == attempted
     assert part["alternates"][0]["retrieved_at"] == "2026-01-01T00:00:00Z"
+
+
+def test_background_job_api_executes_and_scopes_results(refresh, monkeypatch):
+    from starlette.testclient import TestClient
+    from apps.api import supply_refresh_jobs as jobs
+
+    _, saved, lookup, analysis = refresh
+    queue = jobs.MemoryQueue()
+    monkeypatch.setattr(jobs, "_queue", queue)
+    client = TestClient(main.app)
+    response = client.post("/tools/supply-risk/refresh-jobs", json={
+        "analysis_id": "report",
+        "parts": [{"mpn": "ABC", "manufacturer": "Maker", "required_units": 10}],
+    })
+    assert response.status_code == 202
+    job_id = response.json()["job"]["job_id"]
+    assert not lookup.called  # Enqueue does not wait on suppliers.
+    job = queue.claim("worker")
+    jobs.run_job(queue, job, "worker", main.supply_refresh_worker_execute)
+    result = client.get(f"/tools/supply-risk/refresh-jobs/{job_id}").json()["job"]
+    assert result["status"] == "succeeded"
+    assert result["parts"][0]["needs_alternates"]
+    assert "_discovery_context" not in result["parts"][0]
+    assert saved and lookup.called and analysis.called
+
+    async def other_workspace(_):
+        return {"workspace_id": "another-workspace"}, None
+    monkeypatch.setattr(main, "_auth_context_async", other_workspace)
+    assert client.get(f"/tools/supply-risk/refresh-jobs/{job_id}").status_code == 404

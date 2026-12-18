@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 from urllib.parse import urlsplit
@@ -3675,6 +3676,94 @@ async def supply_risk_post(request: Request) -> JSONResponse:
         return _json({"detail": "Report not found"}, 404)
 
 
+async def supply_refresh_jobs_post(request: Request) -> JSONResponse:
+    from apps.api import supply_refresh_jobs as jobs
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except Exception:
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict) or not isinstance(body.get("parts"), list):
+        return _json({"detail": "A saved BOM and parts are required."}, 400)
+    analysis_id = str(body.get("analysis_id") or "").strip()
+    if not analysis_id or not 1 <= len(body["parts"]) <= 2000:
+        return _json({"detail": "Select a BOM with 1–2,000 parts."}, 400)
+    try:
+        report = await run_in_threadpool(_get_visible_report, analysis_id, workspace_id=ctx["workspace_id"])
+        if not report:
+            return _json({"detail": "Report not found."}, 404)
+        from src.normalizer import normalize_part_number
+        from apps.api.supply_refresh_jobs import identity
+        report_parts = [row for row in report.get("parts") or [] if isinstance(row, dict)]
+        parts = []
+        seen = set()
+        for part in body["parts"]:
+            if not isinstance(part, dict) or not str(part.get("mpn") or "").strip():
+                return _json({"detail": "Each part requires an MPN."}, 400)
+            mpn = str(part["mpn"]).strip()
+            maker = str(part.get("manufacturer") or "").strip()
+            match = next((row for row in report_parts
+                if normalize_part_number(str(row.get("MPN") or row.get("mpn") or row.get("Part Number") or "")) == normalize_part_number(mpn)
+                and (not maker or str(row.get("Manufacturer") or row.get("manufacturer") or "").strip().casefold() == maker.casefold())), None)
+            if not match:
+                return _json({"detail": f"{mpn} is not in the selected saved BOM."}, 400)
+            try:
+                quantity = max(1, int(float(part.get("required_units") or 1)))
+                horizon = max(0, min(52, float(part.get("lead_time_horizon_weeks") or 0)))
+            except (TypeError, ValueError, OverflowError):
+                return _json({"detail": "Invalid quantity or lead-time horizon."}, 400)
+            item = {"mpn": str(match.get("MPN") or match.get("mpn") or match.get("Part Number") or mpn).strip(),
+                    "manufacturer": str(match.get("Manufacturer") or match.get("manufacturer") or maker).strip(),
+                    "required_units": quantity, "lead_time_horizon_weeks": horizon}
+            key = identity(item)
+            if key not in seen:
+                seen.add(key)
+                parts.append(item)
+        job = await run_in_threadpool(jobs.get_queue().enqueue, str(ctx["workspace_id"]),
+                                      {"analysis_id": analysis_id, "parts": parts})
+        return _json({"job": jobs.public_job(job)}, 202)
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found."}, 404)
+    except Exception:
+        logging.exception("supply_refresh_enqueue_failed")
+        return _json({"detail": "The supplier refresh queue is unavailable."}, 503)
+
+
+async def supply_refresh_jobs_latest(request: Request) -> JSONResponse:
+    from apps.api import supply_refresh_jobs as jobs
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    analysis_id = str(request.query_params.get("analysis_id") or "").strip()
+    if not analysis_id:
+        return _json({"detail": "Select a saved BOM."}, 400)
+    try:
+        job = await run_in_threadpool(jobs.get_queue().latest, str(ctx["workspace_id"]), analysis_id)
+        return _json({"job": jobs.public_job(job)})
+    except Exception:
+        logging.exception("supply_refresh_lookup_failed")
+        return _json({"detail": "The supplier refresh queue is unavailable."}, 503)
+
+
+async def supply_refresh_jobs_get(request: Request) -> JSONResponse:
+    from apps.api import supply_refresh_jobs as jobs
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        job = await run_in_threadpool(jobs.get_queue().get, str(request.path_params["job_id"]), str(ctx["workspace_id"]))
+        return _json({"job": jobs.public_job(job)}) if job else _json({"detail": "Refresh job not found."}, 404)
+    except Exception:
+        logging.exception("supply_refresh_poll_failed")
+        return _json({"detail": "The supplier refresh queue is unavailable."}, 503)
+
+
+async def supply_refresh_worker_execute(body: dict, ctx: dict, on_part=None) -> JSONResponse:
+    return await execute_supply_risk_refresh(body, ctx, on_part=on_part)
+
+
 async def supply_risk_refresh_post(request: Request) -> JSONResponse:
     """Refresh exact BOM stock and candidate evidence through configured suppliers."""
     ctx, denied = await _auth_context_async(request)
@@ -3684,6 +3773,11 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
         body = await request.json()
     except Exception:  # noqa: BLE001
         return _json({"detail": "Invalid JSON"}, 400)
+    return await execute_supply_risk_refresh(body, ctx)
+
+
+async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=None) -> JSONResponse:
+    """Shared execution path for synchronous callers and the durable refresh worker."""
     if not isinstance(body, dict):
         return _json({"detail": "Refresh payload must be an object."}, 400)
     stage = str(body.get("stage") or "both").strip()
@@ -3793,7 +3887,9 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
             started = time.perf_counter()
             # Provider-level single-flight caching also applies to normal
             # lookups. Avoid retry storms during a whole-BOM refresh.
-            exact = _part_data_for_row(lookup_row, force_refresh=False, supplier_retry_limit=1)
+            from integrations.supplier_request_manager import supplier_time_budget
+            with supplier_time_budget(12):
+                exact = _part_data_for_row(lookup_row, force_refresh=False, supplier_retry_limit=0)
             exact_ms = round((time.perf_counter() - started) * 1000)
             snapshot_at = datetime.now(timezone.utc).isoformat()
         try:
@@ -4046,6 +4142,10 @@ async def supply_risk_refresh_post(request: Request) -> JSONResponse:
                         }],
                         "error": str(exc)[:240] or "Supplier lookup failed for this part.",
                     }
+                if on_part and results[index] is not None:
+                    from apps.api.supply_refresh import public_evidence
+                    from apps.api.json_safe import json_safe
+                    on_part(json_safe(public_evidence(results[index])))
         return [item for item in results if item is not None]
 
     batch_started = time.perf_counter()
@@ -7991,7 +8091,27 @@ async def invitations_register(request: Request) -> JSONResponse:
     return _json({"ok": True, **result, **legal_acceptance.published_versions()})
 
 
+async def start_supply_refresh_worker():
+    from apps.api.supply_refresh_jobs import start_worker
+    start_worker(supply_refresh_worker_execute)
+
+
+async def stop_supply_refresh_worker():
+    from apps.api.supply_refresh_jobs import stop_worker
+    stop_worker()
+
+
+@asynccontextmanager
+async def api_lifespan(app):
+    await start_supply_refresh_worker()
+    try:
+        yield
+    finally:
+        await stop_supply_refresh_worker()
+
+
 app = Starlette(
+    lifespan=api_lifespan,
     routes=[
         Route("/health", health, methods=["GET"]),
         Route("/auth/config", auth_signup_config, methods=["GET"]),
@@ -8092,6 +8212,9 @@ app = Starlette(
         Route("/tools/cost-optimization/decisions", cost_optimization_decisions, methods=["GET", "POST"]),
         Route("/tools/supply-risk", supply_risk_post, methods=["POST"]),
         Route("/tools/supply-risk/refresh", supply_risk_refresh_post, methods=["POST"]),
+        Route("/tools/supply-risk/refresh-jobs", supply_refresh_jobs_post, methods=["POST"]),
+        Route("/tools/supply-risk/refresh-jobs", supply_refresh_jobs_latest, methods=["GET"]),
+        Route("/tools/supply-risk/refresh-jobs/{job_id}", supply_refresh_jobs_get, methods=["GET"]),
         Route("/tools/supply-risk/export/{format}", supply_risk_export, methods=["POST"]),
         Route("/tools/supply-risk/scenarios", supply_risk_scenarios, methods=["GET", "POST"]),
         Route("/tools/portfolio", portfolio_get, methods=["GET"]),

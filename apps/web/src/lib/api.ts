@@ -2424,3 +2424,38 @@ export async function deleteAdminAccount(
     body: JSON.stringify({ confirmation_email: confirmationEmail }),
   });
 }
+
+export type SupplyRefreshJob = {
+  job_id: string;
+  analysis_id: string;
+  status: "queued" | "running" | "succeeded" | "failed";
+  stage: string;
+  processed: number;
+  total: number;
+  parts: Array<Record<string, unknown>>;
+  timings: { stage1_exact_ms?: number; stage2_mitigation_ms?: number };
+  message: string;
+  error: string;
+  deferred: number;
+  retry_at?: string | null;
+  request_parts: Array<{ mpn: string; manufacturer: string; required_units: number; lead_time_horizon_weeks: number }>;
+};
+
+export async function startSupplyRefreshJob(token: string, body: {
+  analysis_id: string;
+  parts: Array<{ mpn: string; manufacturer: string; required_units: number; lead_time_horizon_weeks: number }>;
+}) {
+  return apiJson<{ job: SupplyRefreshJob }>("/tools/supply-risk/refresh-jobs", {
+    method: "POST", token, body: JSON.stringify(body),
+  });
+}
+
+export async function latestSupplyRefreshJob(token: string, analysisId: string) {
+  return apiJson<{ job: SupplyRefreshJob | null }>(
+    `/tools/supply-risk/refresh-jobs?analysis_id=${encodeURIComponent(analysisId)}`, { token });
+}
+
+export async function getSupplyRefreshJob(token: string, jobId: string) {
+  return apiJson<{ job: SupplyRefreshJob }>(
+    `/tools/supply-risk/refresh-jobs/${encodeURIComponent(jobId)}`, { token });
+}

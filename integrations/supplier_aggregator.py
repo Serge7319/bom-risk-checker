@@ -169,6 +169,11 @@ def call_supplier_with_retry(
                 timed_out = isinstance(exc, (TimeoutError, RequestsTimeout))
             except ImportError:
                 timed_out = isinstance(exc, TimeoutError)
+            # The HTTP layer already records a shared cooldown on timeouts.
+            # Retrying here would replace the original timeout with a pacing
+            # error and misreport the provider as rate limited.
+            if timed_out:
+                raise
             delay = _supplier_retry_delay(retry_index, headers)
             if (status is None and not timed_out) or retry_index >= max_retries or delay > 8:
                 raise
