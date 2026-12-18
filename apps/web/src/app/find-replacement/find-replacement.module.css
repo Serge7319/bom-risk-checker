@@ -1,0 +1,92 @@
+.original {
+  position: static;
+  margin-bottom: 16px;
+}
+
+.candidateWrap.candidateWrap {
+  max-width: 100%;
+  overflow: visible;
+}
+
+.candidateTable.candidateTable tr,
+.candidateTable.candidateTable td {
+  height: auto;
+  min-height: 0;
+}
+
+.detail {
+  margin: 3px 0 0;
+  color: #52677f;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.detail summary {
+  cursor: pointer;
+  color: #285b9a;
+}
+
+.detail[open] {
+  margin-top: 5px;
+}
+
+.detailBody {
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+
+.detailBody > div + div {
+  margin-top: 7px;
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+@media (min-width: 901px) {
+  .candidateWrap .candidateTable.candidateTable {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  .candidateWrap .candidateTable.candidateTable :is(th, td):nth-child(n) {
+    min-width: 0;
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: normal;
+  }
+
+  .candidateWrap .candidateTable.candidateTable :is(th, td):nth-child(1) { width: 18%; }
+  .candidateWrap .candidateTable.candidateTable :is(th, td):nth-child(2) { width: 12%; }
+  .candidateWrap .candidateTable.candidateTable :is(th, td):nth-child(3) { width: 11%; }
+  .candidateWrap .candidateTable.candidateTable :is(th, td):nth-child(4) { width: 17%; }
+  .candidateWrap .candidateTable.candidateTable :is(th, td):nth-child(5) { width: 11%; }
+  .candidateWrap .candidateTable.candidateTable :is(th, td):nth-child(6) { width: 16%; }
+  .candidateWrap .candidateTable.candidateTable :is(th, td):nth-child(7) { width: 15%; }
+
+  .candidateWrap .candidateTable.candidateTable td {
+    padding: 12px 16px;
+    vertical-align: top;
+    line-height: 1.35;
+  }
+
+  .candidateWrap .candidateTable.candidateTable th {
+    padding: 10px 16px;
+    vertical-align: top;
+  }
+
+  .candidateWrap .candidateTable.candidateTable :global(.cv-badge) {
+    padding: 3px 6px;
+  }
+
+  .candidateTable .actions {
+    width: 100%;
+    font-size: 11px;
+    line-height: 1.35;
+  }
+}
