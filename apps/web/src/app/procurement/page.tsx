@@ -27,7 +27,8 @@ import {
 import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { PAGE_META } from "@/lib/routes";
 import { readLastAnalysis, useRequireSession } from "@/lib/session";
-import { useReleaseTiming } from "@/lib/releaseTiming";
+import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
+import { cachedQuery } from "@/lib/queryCache";
 
 function analysisLabel(row: Record<string, unknown>) {
   const project = userFacingLabel(row.project_name, "");
@@ -499,7 +500,6 @@ function ProcurementPageInner() {
   const [bulkImportBusy, setBulkImportBusy] = useState(false);
   const [offersDialogPart, setOffersDialogPart] = useState<Record<string, unknown> | null>(null);
   const priceImportInputRef = useRef<HTMLInputElement | null>(null);
-  const procurementCacheRef = useRef(new Map<string, Record<string, unknown>>());
 
   const requestedAnalysisId = useMemo(
     () => (searchParams.get("analysis_id") || "").trim(),
@@ -519,22 +519,13 @@ function ProcurementPageInner() {
     const accessToken = session.access_token;
     const last = readLastAnalysis(session);
     const preferredId = requestedAnalysisId || last?.analysis_id || "";
-    const cache = procurementCacheRef.current;
+    const cachedFor = (id: string) => cachedQuery<Record<string, unknown>>(accessToken, `/tools/procurement?analysis_id=${encodeURIComponent(id)}`);
 
     setSelectedAnalysisId(preferredId);
     setError("");
-    const cached = preferredId ? cache.get(preferredId) : undefined;
+    const cached = preferredId ? cachedFor(preferredId) : undefined;
     setData(cached || null);
     setBusy(!cached);
-
-    const remember = (analysisId: string, procurement: Record<string, unknown>) => {
-      if (!analysisId) return;
-      cache.set(analysisId, procurement);
-      if (cache.size > 5) {
-        const oldest = cache.keys().next().value;
-        if (typeof oldest === "string") cache.delete(oldest);
-      }
-    };
 
     const loadAnalysis = async (analysisId: string) => {
       const id = analysisId.trim();
@@ -544,7 +535,7 @@ function ProcurementPageInner() {
         setBusy(false);
         return;
       }
-      const cachedForId = cache.get(id);
+      const cachedForId = cachedFor(id);
       if (cachedForId) {
         setData(cachedForId);
         setError(cachedForId.ok === false ? String(cachedForId.gap || "Procurement could not load that analysis.") : "");
@@ -558,7 +549,6 @@ function ProcurementPageInner() {
       try {
         const procurement = await fetchProcurement(accessToken, id);
         if (!active || requestVersion !== loadVersion) return;
-        remember(id, procurement);
         setData(procurement);
         setError(
           procurement.ok === false
@@ -1469,6 +1459,7 @@ function ProcurementPageInner() {
                 step="1"
                 list="procurement-build-quantities"
                 value={orderBuilds}
+                onChangeCapture={() => measureSimulationChange("/procurement", "build-quantity")}
                 onChange={(event) => { setPreferredSupplierByPart({}); setOrderBuilds(event.target.value); }}
                 aria-label="Order quantity in builds"
               />
@@ -1478,7 +1469,7 @@ function ProcurementPageInner() {
             </label>
             <label className="cv-field cv-procurement-priority-field">
               <span>Sourcing Priority</span>
-              <select value={sourcingPriority} onChange={(event) => { setPreferredSupplierByPart({}); setSourcingPriority(event.target.value); }} aria-label="Sourcing priority">
+              <select value={sourcingPriority} onChangeCapture={() => measureSimulationChange("/procurement", "sourcing-priority")} onChange={(event) => { setPreferredSupplierByPart({}); setSourcingPriority(event.target.value); }} aria-label="Sourcing priority">
                 <option value="lowest-cost">Lowest Landed Cost</option>
                 <option value="fastest">Fastest Delivery / In-Stock</option>
                 <option value="single-po">Single-PO Consolidation</option>
@@ -1642,7 +1633,7 @@ function ProcurementPageInner() {
                       return (
                         <tr key={key}>
                           <td>
-                            <input type="checkbox" checked={selected} aria-label={"Select " + display(part.mpn || part.MPN, "BOM line")} onChange={(event) => setSelectedBuyKeys((current) => event.target.checked ? (current.includes(key) ? current : [...current, key]) : current.filter((item) => item !== key))} />
+                            <input type="checkbox" onChangeCapture={() => measureSimulationChange("/procurement", "line-checkbox")} checked={selected} aria-label={"Select " + display(part.mpn || part.MPN, "BOM line")} onChange={(event) => setSelectedBuyKeys((current) => event.target.checked ? (current.includes(key) ? current : [...current, key]) : current.filter((item) => item !== key))} />
                           </td>
                           <td>
                             <strong>{display(part.mpn || part.MPN, "MPN not recorded")}</strong>

@@ -272,7 +272,10 @@ def _supplier_lookup(mpn: str, manufacturer: str = "") -> dict[str, Any]:
     """Call Cadivor's existing authorized distributor aggregator."""
     from integrations.supplier_aggregator import get_best_part_data
 
-    result = get_best_part_data(mpn, manufacturer=manufacturer)
+    # A bulk refresh should record transient provider failures promptly instead
+    # of spending the entire job budget in per-provider retry backoff. Existing
+    # concurrency and rate limits still apply.
+    result = get_best_part_data(mpn, manufacturer=manufacturer, supplier_retry_limit=0)
     return result if isinstance(result, dict) else {}
 
 

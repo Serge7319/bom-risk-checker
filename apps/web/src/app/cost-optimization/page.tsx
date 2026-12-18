@@ -19,7 +19,7 @@ import {
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
-import { useReleaseTiming } from "@/lib/releaseTiming";
+import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
 
 type CostRow = Record<string, unknown>;
 type OpportunityGroup = { key: string; primary: CostRow; options: CostRow[]; levers: string[] };
@@ -36,6 +36,7 @@ type CostOptimizationViewCache = {
 // The map survives soft navigation between the cost page, procurement and a saved report.
 // Its key includes BOM, revision, analysis and the simulation dimensions that affect pricing.
 const costOptimizationViewCache = new Map<string, CostOptimizationViewCache>();
+const defaultCostAnalysisByOwner = new Map<string, string>();
 
 function costOptimizationCacheKey(
   report: CostRow | undefined,
@@ -217,11 +218,12 @@ function CostOptimizationInner() {
     const initialTarget = Number(targetCost);
     const initialNormalizedTarget = Number.isFinite(initialTarget) && initialTarget > 0 ? initialTarget : null;
     const owner = String(session.email || "").trim().toLowerCase();
-    const initialCached = requestedAnalysisId
-      ? readCostOptimizationViewCache(undefined, requestedAnalysisId, qty, initialNormalizedTarget, owner)
+    const initialAnalysisId = requestedAnalysisId || defaultCostAnalysisByOwner.get(owner) || "";
+    const initialCached = initialAnalysisId
+      ? readCostOptimizationViewCache(undefined, initialAnalysisId, qty, initialNormalizedTarget, owner)
       : null;
     if (initialCached) {
-      setSelectedAnalysisId(requestedAnalysisId);
+      setSelectedAnalysisId(initialAnalysisId);
       setData(initialCached.data);
       setSelectedOpportunityIds(initialCached.selectedOpportunityIds);
       setAdjustmentByOpportunity(initialCached.adjustmentByOpportunity);
@@ -259,6 +261,7 @@ function CostOptimizationInner() {
           ? requestedAnalysisId
           : String(available[0]?.id || "");
         setSelectedAnalysisId(chosen);
+        if (chosen && !requestedAnalysisId) defaultCostAnalysisByOwner.set(owner, chosen);
         if (!chosen) {
           setData(null);
           setSelectedOpportunityIds([]);
@@ -1069,7 +1072,7 @@ function CostOptimizationInner() {
                     && normalizedMpn(selected["Part Number"]) === normalizedMpn(mpn)
                   ));
                   return <tr key={group.key || opportunityId || `${mpn}-${String(row.Category)}-${index}`} className="cv-cost-click-row" tabIndex={0} onClick={() => openCostDrawer("opportunity", row)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openCostDrawer("opportunity", row); } }}>
-                    <td><input type="checkbox" aria-label={`Select savings option for ${mpn}`} checked={groupSelected} onClick={(event) => event.stopPropagation()} onChange={(event) => toggleOpportunityGroup(group, event.target.checked, row)} /></td>
+                    <td><input type="checkbox" onChangeCapture={() => measureSimulationChange("/cost-optimization", "savings-checkbox")} aria-label={`Select savings option for ${mpn}`} checked={groupSelected} onClick={(event) => event.stopPropagation()} onChange={(event) => toggleOpportunityGroup(group, event.target.checked, row)} /></td>
                     <td><strong>{mpn}</strong><small>{cleanUserText(String(row.Manufacturer || "Manufacturer not recorded"))} · {Number(row["Required Order Quantity"] || 0).toLocaleString()} required</small></td>
                     <td><div className="cv-cost-lever-badges">{group.levers.map((lever) => <span key={lever} className="cv-cost-pill blue">{cleanUserText(lever)}</span>)}</div>{row["Portfolio BOM Count"] ? <small>{Number(row["Portfolio BOM Count"])} BOMs · {Number(row["Portfolio Pool Units"] || 0).toLocaleString()} pooled</small> : null}</td>
                     <td><strong>{recommendedMpn}</strong><small>{cleanUserText(String(row["Current Supplier"] || "Current supplier"))} → {cleanUserText(String(row.Supplier || "Supplier not recorded"))}</small><small>Buy {Number(row["Recommended Purchase Quantity"] || row["Required Order Quantity"] || 0).toLocaleString()}{extraQty ? ` · ${extraQty.toLocaleString()} spare` : ""}{row["Target Pack Quantity"] ? ` · pack ${Number(row["Target Pack Quantity"]).toLocaleString()}` : ""}</small>{selectedForGroup && String(selectedForGroup["Opportunity ID"] || "") !== String(row["Opportunity ID"] || "") ? <small>Selected in plan: {cleanUserText(String(selectedForGroup.Lever || "Cost option"))} · {cleanUserText(String(selectedForGroup["Recommended Part Number"] || selectedForGroup["Part Number"] || ""))}</small> : null}</td>

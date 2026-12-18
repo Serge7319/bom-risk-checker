@@ -434,6 +434,12 @@ class MonitoringLiveSchedulerTests(unittest.TestCase):
         self.assertEqual(after_resolution["email_sent"], 1)
         self.assertEqual(send.call_count, 3)
 
+    def test_bulk_lookup_does_not_wait_on_provider_retry_backoff(self):
+        with patch("integrations.supplier_aggregator.get_best_part_data", return_value={"supplier_data_verified": False}) as lookup:
+            result = monitoring_scheduler._supplier_lookup("RC0603FR-0710KL", manufacturer="YAGEO")
+        lookup.assert_called_once_with("RC0603FR-0710KL", manufacturer="YAGEO", supplier_retry_limit=0)
+        self.assertFalse(result["supplier_data_verified"])
+
 
 if __name__ == "__main__":
     unittest.main()
