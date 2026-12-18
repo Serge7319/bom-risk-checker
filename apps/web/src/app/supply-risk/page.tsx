@@ -1150,7 +1150,7 @@ function SupplyRiskInner() {
             </select>
           </div>
           <button className="cv-button primary" type="submit" disabled={busy || !selectedAnalysisId}>{busy ? "Simulating…" : "Simulate"}</button>
-          <button className="cv-button small secondary" type="button" disabled={refreshing || busy || !selectedAnalysisId || !parts.length} onClick={() => void refreshLiveEvidence(parts.filter((part) => part.refreshRequired).length ? parts.filter((part) => part.refreshRequired) : parts)}>{refreshing ? `Refreshing ${refreshProgress.completed} / ${refreshProgress.total} parts…` : "Refresh Live Quotes & Stock"}</button>
+          <button className="cv-button small secondary" type="button" disabled={refreshing || busy || !selectedAnalysisId || !parts.length} onClick={() => void refreshLiveEvidence(parts)}>{refreshing ? `Refreshing ${refreshProgress.completed} / ${refreshProgress.total} parts…` : "Refresh Live Quotes & Stock"}</button>
         </form>
         <div className="cv-cost-context cv-supply-context">
           <strong className="cv-cost-context-label">{analysisLabel(selectedAnalysis)}</strong>
