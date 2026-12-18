@@ -2504,3 +2504,14 @@ export async function fetchPortfolioDetails(token: string, kind: string, offset 
   return apiJson<{ rows: Array<Record<string, unknown>>; has_more: boolean }>(
     `/api/portfolio/details?kind=${encodeURIComponent(kind)}&offset=${offset}`, { token });
 }
+
+export type PortfolioCandidate = {
+  mpn: string; manufacturer: string; description?: string; stock: number; unit_price: number | null;
+  currency: string; price_delta: number | null; lifecycle_status: string; rohs_status: string;
+  fit: string; product_url?: string; datasheet_url?: string; retrieved_at?: string;
+};
+export async function fetchPortfolioCandidates(token: string, analysisId: string, mpn: string) {
+  return apiJson<{ ok: boolean; candidates: PortfolioCandidate[] }>("/api/portfolio/candidates", {
+    method: "POST", token, body: JSON.stringify({ analysis_id: analysisId, mpn }),
+  });
+}

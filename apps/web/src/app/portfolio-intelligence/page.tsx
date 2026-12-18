@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { Shell } from "@/components/Shell";
 import { PageHeader } from "@/components/PageHeader";
-import { compareBomParts, fetchPortfolioSummary, fetchPortfolioDetails, recordDecision } from "@/lib/api";
+import { compareBomParts, fetchPortfolioSummary, fetchPortfolioDetails, fetchPortfolioCandidates, recordDecision, type PortfolioCandidate } from "@/lib/api";
 import { cachedQuery, watchWorkspaceQuery } from "@/lib/queryCache";
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
@@ -15,7 +15,7 @@ type Panel = "summary" | "risk" | "blockers" | "lifecycle" | "sourcing" | "share
 type Tab = "active" | "shared" | "history";
 const titles: Record<Panel, string> = {
   summary: "Portfolio executive summary", risk: "Portfolio risks", blockers: "Cross-project component resolution",
-  lifecycle: "Portfolio lifecycle audit", sourcing: "Portfolio sourcing bottlenecks", shared: "Shared components",
+  lifecycle: "Portfolio lifecycle audit", sourcing: "Supply & lead-time bottlenecks", shared: "Shared component leverage",
   decisions: "Portfolio governance", alerts: "Portfolio alert feed", projects: "Active projects", compare: "Compare projects",
 };
 const count = (n: number | null | undefined) => n == null ? "—" : n.toLocaleString();
@@ -65,15 +65,31 @@ function ProjectTable({ rows }: { rows: PortfolioProject[] }) {
       <td>{p.revision || "—"}</td><td><span className={styles.badge}>{p.health_score == null ? "Needs verification" : Math.round(p.health_score) + "/100"}</span></td><td>{count(p.total_parts)}</td></tr>)}</tbody></table>
     {!rows.length && <p>No saved projects in this view.</p>}</div>;
 }
-function PartTable({ rows, onSelect }: { rows: PortfolioPart[]; onSelect?: (p: PortfolioPart) => void }) {
-  return <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Component</th><th>Projects</th><th>Combined quantity</th><th>Risk</th><th /></tr></thead>
+function actionable(p: PortfolioPart) {
+  return p.projects >= 2 && (p.obsolete || p.nrnd || (p.risk_score ?? 0) >= 30 ||
+    p.stock === 0 || p.sources === 1 || (p.lead_weeks ?? 0) > 12);
+}
+function safeLink(value: string) {
+  try { const u = new URL(value); return u.protocol === "https:" || u.protocol === "http:" ? u.href : undefined; }
+  catch { return undefined; }
+}
+type PartView = "risk" | "lifecycle" | "sourcing" | "shared";
+function PartTable({ rows, onSelect, kind = "shared" }: { rows: PortfolioPart[]; onSelect?: (p: PortfolioPart) => void; kind?: PartView }) {
+  const headings = kind === "risk" ? ["Risk score", "Projects"] : kind === "lifecycle" ? ["Lifecycle", "Datasheet"] :
+    kind === "sourcing" ? ["Available stock", "Sources", "Worst lead time"] : ["Projects", "Combined quantity", "Volume pooling"];
+  return <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Component</th>{headings.map(h => <th key={h}>{h}</th>)}<th>Action</th></tr></thead>
     <tbody>{rows.map(p => <tr key={p.mpn}><td><b>{p.mpn}</b><small>{p.manufacturer || "Manufacturer unreported"}</small></td>
-      <td>{count(p.projects)}</td><td>{count(p.quantity)}</td><td><span className={styles.badge}>{p.obsolete ? "Obsolete / EOL" : p.risk_score == null ? "Needs verification" : Math.round(p.risk_score) + "/100"}</span></td>
-      <td>{onSelect && <button className="cv-button small" onClick={() => onSelect(p)}>Review projects</button>}</td></tr>)}</tbody></table>
+      {kind === "risk" ? <><td><span className={styles.badge}>{p.risk_score == null ? "Unverified" : (p.risk_score >= 60 ? "High · " : "Medium · ") + Math.round(p.risk_score)}</span></td><td>{count(p.projects)}</td></> :
+       kind === "lifecycle" ? <><td><span className={styles.badge}>{p.lifecycle_status || (p.obsolete ? "Obsolete / EOL" : p.nrnd ? "NRND" : "Unverified")}</span></td>
+        <td>{p.datasheet_urls?.some(u => safeLink(u)) ? <a href={safeLink(p.datasheet_urls.find(u => Boolean(safeLink(u)))!)} target="_blank" rel="noreferrer">Datasheet ↗</a> : "Not reported"}</td></> :
+       kind === "sourcing" ? <><td>{count(p.stock)}</td><td>{count(p.sources)}</td><td>{weeks(p.lead_weeks)}</td></> :
+       <><td>{count(p.projects)}</td><td>{count(p.quantity)}</td><td><span className={styles.badge}>{p.pooling_opportunity ?
+         "Saved tier · Save " + dollars(p.pooling_opportunity.savings) + " · " + p.pooling_opportunity.supplier : "No verified tier savings"}</span></td></>}
+      <td>{onSelect && actionable(p) && <button className="cv-button small" onClick={() => onSelect(p)}>Resolve Across {p.projects} Projects</button>}</td></tr>)}</tbody></table>
     {!rows.length && <p>No matching components in the latest projects.</p>}</div>;
 }
 
-function DetailPanel({ kind, token, onSelect }: { kind: "risk" | "lifecycle" | "sourcing" | "decisions" | "alerts"; token: string; onSelect: (part: PortfolioPart) => void }) {
+function DetailPanel({ kind, token, onSelect }: { kind: PartView | "decisions" | "alerts"; token: string; onSelect: (part: PortfolioPart) => void }) {
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -91,8 +107,8 @@ function DetailPanel({ kind, token, onSelect }: { kind: "risk" | "lifecycle" | "
     return () => { active = false; };
   }, [kind, token, offset]);
   return <div>{error && <p role="alert">{error}</p>}
-    {(kind === "risk" || kind === "lifecycle" || kind === "sourcing")
-      ? <PartTable rows={rows as unknown as PortfolioPart[]} onSelect={onSelect} />
+    {(kind === "risk" || kind === "lifecycle" || kind === "sourcing" || kind === "shared")
+      ? <PartTable rows={rows as unknown as PortfolioPart[]} onSelect={onSelect} kind={kind} />
       : <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Project</th><th>Record</th><th>Saved</th></tr></thead>
         <tbody>{rows.map(row => { const p = obj(row.payload); return <tr key={String(row.id)}><td><Link href={"/reports/" + encodeURIComponent(String(row.analysis_id))}>{String(row.project)}</Link></td>
           <td>{String(p.decision_label || p.message || p.part_a || p.alert_type || "Saved record")}</td><td>{String(row.created_at || "").slice(0, 10)}</td></tr>; })}</tbody></table></div>}
@@ -103,6 +119,11 @@ function DetailPanel({ kind, token, onSelect }: { kind: "risk" | "lifecycle" | "
 }
 
 function Resolution({ part, token, reviewer, onDone }: { part: PortfolioPart; token: string; reviewer: string; onDone: () => void }) {
+  const [suggestions, setSuggestions] = useState<PortfolioCandidate[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(true);
+  const [suggestionError, setSuggestionError] = useState("");
+  const [suggestionAttempt, setSuggestionAttempt] = useState(0);
+  const [rationale, setRationale] = useState("");
   const [alternate, setAlternate] = useState("");
   const [maker, setMaker] = useState("");
   const [comparisons, setComparisons] = useState<Array<{ id: string; comparison: Record<string, unknown> }>>([]);
@@ -111,6 +132,24 @@ function Resolution({ part, token, reviewer, onDone }: { part: PortfolioPart; to
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    setLoadingSuggestions(true); setSuggestionError("");
+    const source = part.affected[0];
+    if (!source) { setLoadingSuggestions(false); return; }
+    fetchPortfolioCandidates(token, source.analysis_id, part.mpn).then(result => {
+      if (active) setSuggestions(result.candidates);
+    }).catch(e => { if (active) setSuggestionError(e instanceof Error ? e.message : "Candidate lookup unavailable."); })
+      .finally(() => { if (active) setLoadingSuggestions(false); });
+    return () => { active = false; };
+  }, [token, part, suggestionAttempt]);
+  function choose(candidate: PortfolioCandidate) {
+    setAlternate(candidate.mpn); setMaker(candidate.manufacturer); setComparisons([]); setChecks([]);
+    setRationale("Consider " + candidate.mpn + " for " + part.mpn + ". " + candidate.fit +
+      ". Verified stock: " + count(candidate.stock) + "; RoHS: " + candidate.rohs_status +
+      (candidate.price_delta == null ? "." : "; unit price delta: " + candidate.currency + " " + candidate.price_delta.toFixed(4) + ".") +
+      " Confirm compatibility for each affected revision before approval.");
+  }
   const required = [
     ["manufacturer_datasheet_reviewed", "Reviewed the manufacturer datasheet"],
     ["package_pinout_verified", "Verified package and pinout"],
@@ -144,7 +183,7 @@ function Resolution({ part, token, reviewer, onDone }: { part: PortfolioPart; to
         if (saved.includes(item.id)) continue;
         await recordDecision(token, { analysis_id: item.id, part_a: part.mpn, part_b: alternate.trim(),
           manufacturer_a: part.manufacturer, manufacturer_b: maker.trim(), decision: "approve_alternate",
-          reviewer, rationale: "Cross-project alternate reviewed for " + part.mpn + ". " + evidence.trim(),
+          reviewer, rationale: (rationale.trim() || "Cross-project alternate reviewed for " + part.mpn + ".") + " " + evidence.trim(),
           validation_checks: checks, verification_evidence: evidence.trim(), qualification_workflow: "component-qualification-v1",
           comparison_snapshot: item.comparison });
         setSaved(current => [...current, item.id]);
@@ -155,8 +194,18 @@ function Resolution({ part, token, reviewer, onDone }: { part: PortfolioPart; to
   }
   return <div className={styles.resolution}><h3>{part.mpn}</h3><p>Review the alternate separately against each affected revision. Approval records an EDR for each project.</p>
     <ul>{part.affected.map(p => <li key={p.analysis_id}>{p.project} {saved.includes(p.analysis_id) ? "· Recorded" : ""}</li>)}</ul>
-    <label>Alternate MPN<input value={alternate} disabled={busy || saved.length > 0} onChange={e => { setAlternate(e.target.value); setComparisons([]); }} /></label>
-    <label>Manufacturer<input value={maker} disabled={busy || saved.length > 0} onChange={e => { setMaker(e.target.value); setComparisons([]); }} /></label>
+    <section className={styles.suggestions}><h4>Suggested alternates</h4>
+      {loadingSuggestions ? <p role="status">Checking authorized supplier evidence…</p> :
+        suggestionError ? <p role="alert">{suggestionError} <button className="cv-button small" onClick={() => setSuggestionAttempt(n => n + 1)}>Retry</button></p> :
+        !suggestions.length ? <p>No verified active, RoHS-compliant candidate was returned. You can enter an MPN for comparison.</p> :
+        suggestions.map(c => <button type="button" key={c.mpn} className={styles.suggestion} disabled={busy || saved.length > 0} onClick={() => choose(c)}>
+          <b>{c.mpn} · {c.manufacturer}</b><small>{count(c.stock)} in stock · {c.lifecycle_status} · RoHS {c.rohs_status}</small>
+          <small>{c.unit_price == null ? "Price not reported" : c.currency + " " + c.unit_price.toFixed(4) + " / unit"}{c.price_delta == null ? "" : " · Δ " + c.price_delta.toFixed(4)} · {c.fit}</small>
+        </button>)}
+    </section>
+    <label>Alternate MPN<input value={alternate} disabled={busy || saved.length > 0} onChange={e => { setAlternate(e.target.value); setComparisons([]); setChecks([]); setRationale(""); }} /></label>
+    <label>Manufacturer<input value={maker} disabled={busy || saved.length > 0} onChange={e => { setMaker(e.target.value); setComparisons([]); setChecks([]); }} /></label>
+    <label>Rationale<textarea value={rationale} onChange={e => setRationale(e.target.value)} /></label>
     <button className="cv-button primary" disabled={busy || !alternate.trim() || saved.length > 0} onClick={() => void compare()}>Compare across projects</button>
     {comparisons.map(c => <details key={c.id}><summary>{part.affected.find(p => p.analysis_id === c.id)?.project} · comparison</summary>
       <p>{String(c.comparison.finding || "Needs verification")}</p>
@@ -225,7 +274,7 @@ export default function PortfolioPage() {
           {data.blockers.length ? data.blockers.slice(0, 3).map(p => <span className={styles.listRow} key={p.mpn}><b>{p.mpn}</b><em>{p.projects} projects</em></span>) : <small>No verified shared blockers found</small>}
         </Card>
         <Card eyebrow="Lifecycle & obsolescence" title="Portfolio lifecycle audit" onClick={() => open("lifecycle")}>
-          <span className={styles.row}><Ring values={life} center={count(m.unique_parts)} caption="Parts" />
+          <span className={styles.row}><Ring values={life} center={(m.unique_parts ? Math.round(m.active / m.unique_parts * 100) : 0) + "%"} caption="Active" />
             <span className={styles.legend}>{life.map(([name, n, color]) => <span key={name}><i style={{ background: color }} />{name} <b>{count(n)}</b></span>)}</span></span>
         </Card>
         <Card eyebrow="Sourcing exposure" title="Supply & lead-time exposure" onClick={() => open("sourcing")}>
@@ -257,7 +306,7 @@ export default function PortfolioPage() {
       <section className={styles.section}><div className={styles.tabs} role="tablist" aria-label="Portfolio tables">
         {([["active", "Active Projects", data.projects.length], ["shared", "Shared Components", data.shared.length], ["history", "All Historical Revisions", data.history.length]] as const).map(([key, label, n]) =>
           <button key={key} role="tab" aria-selected={activeTab === key} className={styles.pill} onClick={() => { setTab(key); if (key === "active") setHideHistory(true); }}>{label} ({n})</button>)}
-      </div>{activeTab === "shared" ? <PartTable rows={data.shared} onSelect={p => { setPanel("blockers"); setSelected(p); }} /> :
+      </div>{activeTab === "shared" ? <DetailPanel kind="shared" token={session.access_token} onSelect={p => { setPanel("blockers"); setSelected(p); }} /> :
         <ProjectTable rows={activeTab === "history" ? data.history : data.projects} />}</section>
     </>}
     {panel && data && <div className={"cv-bento-overlay" + (panel === "blockers" ? " cv-bento-decision-overlay" : "")} onMouseDown={e => { if (e.target === e.currentTarget) setPanel(null); }}>
@@ -266,9 +315,8 @@ export default function PortfolioPage() {
           <button className="cv-bento-close" aria-label="Close details" onClick={() => setPanel(null)}>×</button></header>
         <div className="cv-bento-drawer-body">
           {panel === "summary" && <><p>Recorded USD spend: {dollars(data.spend.total)} · {data.spend.priced}/{data.spend.lines} priced lines. Totals reflect saved quantities and prices.</p><ProjectTable rows={data.projects} /></>}
-          {(panel === "risk" || panel === "lifecycle" || panel === "sourcing" || panel === "decisions" || panel === "alerts") &&
+          {(panel === "risk" || panel === "lifecycle" || panel === "sourcing" || panel === "shared" || panel === "decisions" || panel === "alerts") &&
             <DetailPanel key={panel} kind={panel} token={session.access_token} onSelect={p => { setPanel("blockers"); setSelected(p); }} />}
-          {panel === "shared" && <PartTable rows={data.shared} onSelect={p => { setPanel("blockers"); setSelected(p); }} />}
           {panel === "blockers" && (selected ? <Resolution key={selected.mpn} part={selected} token={session.access_token} reviewer={session.email} onDone={() => { setPanel(null); setSelected(null); setRefresh(n => n + 1); }} /> :
             <PartTable rows={data.blockers} onSelect={setSelected} />)}
           {(panel === "projects" || panel === "compare") && <ProjectTable rows={data.projects} />}

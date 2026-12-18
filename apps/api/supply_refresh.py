@@ -284,7 +284,7 @@ def _current_discovery_offer(candidate: dict, mpn: str, maker: str) -> dict | No
     return {**offer, "provider_status": "ok"}
 
 def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, required: int,
-                       original_mpn: str = "", original_data: dict | None = None) -> tuple[list[dict], list[dict]]:
+                       original_mpn: str = "", original_data: dict | None = None, limit: int = HYDRATION_LIMIT) -> tuple[list[dict], list[dict]]:
     """Refresh up to two candidate identities; stock alone never establishes fit."""
     def score(candidate):
         try:
@@ -312,7 +312,7 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
             candidate["stock_verified"] = False
             diagnostics.append({"mpn": mpn, "reason": "identity_unverified"})
             continue
-        if checked >= HYDRATION_LIMIT:
+        if checked >= min(3, max(0, limit)):
             candidate["stock_verified"] = False
             diagnostics.append({"mpn": mpn, "reason": "hydration_limit"})
             continue
