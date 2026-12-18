@@ -1,5 +1,7 @@
 "use client";
 
+import styles from "./find-replacement.module.css";
+
 import Link from "next/link";
 import { FormEvent, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -549,7 +551,7 @@ function FindReplacementInner() {
               </div>
             </section>
           ) : null}
-          <section className="cv-card pad" style={{ marginBottom: 14 }}>
+          <section className={`cv-card pad ${styles.original}`}>
             <h3 className="cv-card-title">Original part</h3>
             <p className="cv-card-subtitle">
               {String(original.mpn || result.requested_mpn || mpn)}
@@ -698,8 +700,8 @@ function FindReplacementInner() {
                         Compare selected ({Math.min(4, selectedCandidates.length)})
                       </Link>
                     </div>
-                    <div className="cv-table-wrap cv-table-wrap--replacement">
-                    <table className="cv-table cv-table-replacement cv-table-replacement--candidates">
+                    <div className={`cv-table-wrap cv-table-wrap--replacement ${styles.candidateWrap}`}>
+                    <table className={`cv-table cv-table-replacement cv-table-replacement--candidates ${styles.candidateTable}`}>
                       <thead>
                         <tr>
                           <th>Candidate</th>
@@ -747,9 +749,14 @@ function FindReplacementInner() {
                                   />
                                   <span>
                                     <strong>{cand}</strong>
-                                    <div className="cv-small-note">{cleanUserText(row.rationale)}</div>
                                   </span>
                                 </label>
+                                {cleanUserText(row.rationale) ? (
+                                  <details className={styles.detail}>
+                                    <summary>Rationale</summary>
+                                    <div className={styles.detailBody}>{cleanUserText(row.rationale)}</div>
+                                  </details>
+                                ) : null}
                               </td>
                               <td data-label="Manufacturer">
                                 <span className="cv-table-value">{String(row.manufacturer || "—")}</span>
@@ -763,38 +770,44 @@ function FindReplacementInner() {
                                 </span>
                               </td>
                               <td data-label="Supplier listing data">
-                                {supplierOffers.length ? supplierOffers.slice(0, 3).map((offer, offerIndex) => {
-                                  const stock = offer.stock == null ? "Stock not returned" : `${String(offer.stock)} in stock`;
-                                  const price = offer.unit_price == null
-                                    ? "Price not returned"
-                                    : `${offer.currency ? `${String(offer.currency)} ` : ""}${Number(offer.unit_price).toFixed(4)} / unit`;
-                                  const leadTimeStatus = String(offer.lead_time_status || "");
-                                  const leadTime = leadTimeStatus === "withheld-obsolete"
-                                    ? "Lead time withheld — obsolete listing"
-                                    : leadTimeStatus === "withheld-lifecycle-conflict"
-                                      ? "Lead time withheld — lifecycle conflict"
-                                      : offer.lead_time_weeks == null
-                                        ? "Lead time not returned"
-                                        : `${String(offer.lead_time_weeks)} weeks`;
-                                  const offerLifecycle = String(offer.lifecycle_status || "Unknown");
-                                  const offerLifecycleConflict = isReportedConflict(offer.lifecycle_conflict);
-                                  return (
-                                    <div key={`${String(offer.source || "supplier")}-${offerIndex}`} style={{ marginBottom: 6 }}>
-                                      <strong>{String(offer.source || "Supplier")}</strong>
-                                      <div className="cv-small-note">{stock} · {price} · {leadTime}</div>
-                                      <div className="cv-small-note">
-                                        Lifecycle: <span className={`cv-badge ${lifecycleBadgeTone(offerLifecycle, offerLifecycleConflict)}`}>
-                                          {offerLifecycleConflict ? "Conflicting supplier data" : offerLifecycle}
-                                        </span>
-                                      </div>
-                                      <div className="cv-small-note">
-                                        {offer.retrieved_at ? `Checked ${String(offer.retrieved_at)}` : "Check time not recorded"}
-                                        {offer.product_url ? <> · <a href={String(offer.product_url)} target="_blank" rel="noreferrer">Open listing</a></> : " · Listing link unavailable"}
-                                      </div>
+                                {supplierOffers.length ? (
+                                  <details className={styles.detail}>
+                                    <summary>{supplierOffers.length} supplier listing{supplierOffers.length === 1 ? "" : "s"}</summary>
+                                    <div className={styles.detailBody}>
+                                      {supplierOffers.map((offer, offerIndex) => {
+                                        const stock = offer.stock == null ? "Stock not returned" : `${String(offer.stock)} in stock`;
+                                        const price = offer.unit_price == null
+                                          ? "Price not returned"
+                                          : `${offer.currency ? `${String(offer.currency)} ` : ""}${Number(offer.unit_price).toFixed(4)} / unit`;
+                                        const leadTimeStatus = String(offer.lead_time_status || "").trim();
+                                        const leadTime = leadTimeStatus === "withheld-obsolete"
+                                          ? "Lead time withheld — obsolete listing"
+                                          : leadTimeStatus === "withheld-lifecycle-conflict"
+                                            ? "Lead time withheld — lifecycle conflict"
+                                            : offer.lead_time_weeks == null
+                                              ? "Lead time not returned"
+                                              : `${String(offer.lead_time_weeks)} weeks`;
+                                        const offerLifecycle = String(offer.lifecycle_status || "Unknown");
+                                        const offerLifecycleConflict = isReportedConflict(offer.lifecycle_conflict);
+                                        return (
+                                          <div key={`${String(offer.source || "supplier")}-${offerIndex}`}>
+                                            <strong>{String(offer.source || "Supplier")}</strong>
+                                            <div>{stock} · {price} · {leadTime}</div>
+                                            <div>
+                                              Lifecycle: <span className={`cv-badge ${lifecycleBadgeTone(offerLifecycle, offerLifecycleConflict)}`}>
+                                                {offerLifecycleConflict ? "Conflicting supplier data" : offerLifecycle}
+                                              </span>
+                                            </div>
+                                            <div>
+                                              {offer.retrieved_at ? `Checked ${String(offer.retrieved_at)}` : "Check time not recorded"}
+                                              {offer.product_url ? <> · <a href={String(offer.product_url)} target="_blank" rel="noreferrer">Open listing</a></> : " · Listing link unavailable"}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
                                     </div>
-                                  );
-                                }) : <span className="cv-small-note">No per-supplier data was saved for this candidate.</span>}
-                                {supplierOffers.length > 3 ? <span className="cv-small-note">+{supplierOffers.length - 3} more supplier listings</span> : null}
+                                  </details>
+                                ) : <span className="cv-small-note">No listings saved</span>}
                               </td>
                               <td className="cv-fit-cell" data-label="Fit status">
                                 <span className={`cv-table-value cv-badge ${fitTone}`}>
@@ -802,12 +815,15 @@ function FindReplacementInner() {
                                 </span>
                               </td>
                               <td className="cv-evidence-cell" data-label="Evidence to verify">
-                                <span className="cv-table-value">
-                                  {missingBits.length ? missingBits.join("; ") : "—"}
-                                </span>
+                                {missingBits.length ? (
+                                  <details className={styles.detail}>
+                                    <summary>{missingBits.length} item{missingBits.length === 1 ? "" : "s"} to verify</summary>
+                                    <div className={styles.detailBody}>{missingBits.join("; ")}</div>
+                                  </details>
+                                ) : <span className="cv-table-value">—</span>}
                               </td>
                               <td className="cv-table-action" data-label="Action">
-                                <span className="cv-table-value">
+                                <span className={`cv-table-value ${styles.actions}`}>
                                   <Link
                                     href={compareHref(
                                       String(result.requested_mpn || mpn),
@@ -995,3 +1011,4 @@ export default function FindReplacementPage() {
     </Suspense>
   );
 }
+
