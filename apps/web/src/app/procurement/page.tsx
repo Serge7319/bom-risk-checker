@@ -1655,6 +1655,11 @@ function ProcurementPageInner() {
                               ? <span className="cv-cost-pill green">{offer.source.startsWith("Approved AVL Backup") ? "Approved AVL Backup" : "Approved Alt"}: {cleanUserText(offer.approvedAlternateMpn || "")} · {cleanUserText(offer.supplier)}</span>
                               : <strong>{offer ? (line.ready ? "Executable Offer: " : "Quote Only: ") + cleanUserText(offer.supplier) : "Supplier quote needed"}</strong>}
                             <small>{offer?.source || "No eligible offer is saved"}</small>
+                            {line.requiredOrderQuantity !== null && line.verifiedOptions.some(o =>
+                              !o.isApprovedAlternate && o.stockVerified && (o.stock ?? 0) >= o.purchaseQuantity)
+                              && line.verifiedOptions.some(o => o.isApprovedAlternate && o.stockVerified && (o.stock ?? 0) >= o.purchaseQuantity
+                                && String(o.approvedAlternateManufacturer || "").toLowerCase() !== String(part.manufacturer || part.Manufacturer || "").toLowerCase())
+                              ? <small><span className="cv-cost-pill green">Dual-sourced · approved AVL backup</span></small> : null}
                             {preferredSupplierByPart[key] ? <small>Preferred for this buy plan</small> : null}
                           </td>
                           <td>

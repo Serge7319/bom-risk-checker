@@ -185,6 +185,7 @@ def _part_analysis(
     force_refresh: bool = False,
     reuse_original_data: bool = False,
     discovery_budget_seconds: float | None = None,
+    single_fallback: bool = False,
 ) -> dict[str, Any]:
     from integrations.provider_health import unverified_supplier_reason_replacements
     from integrations.stock_coercion import stock_evidence_note
@@ -217,6 +218,7 @@ def _part_analysis(
                     original_data=part,
                     supplier_retry_limit=0,
                     **({"reuse_original_data": True} if force_refresh and reuse_original_data else {}),
+                    **({"single_fallback": True} if single_fallback else {}),
                 ) or []
             search_status = "Candidates returned" if alternatives else "No candidate returned; search coverage is incomplete"
             if discovery_budget_seconds is not None and time.monotonic() - started >= discovery_budget_seconds:

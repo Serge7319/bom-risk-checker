@@ -11,9 +11,9 @@ from apps.api.manufacturer_identity import manufacturers_match
 from integrations.supplier_request_manager import supplier_time_budget
 from src.normalizer import normalize_part_number
 
-DISCOVERY_LIMIT = 15
+DISCOVERY_LIMIT = 50
 HYDRATION_LIMIT = 2
-SUPPLIER_BUDGET_SECONDS = 5
+SUPPLIER_BUDGET_SECONDS = 4
 SNAPSHOT_MAX_AGE_SECONDS = 900
 
 

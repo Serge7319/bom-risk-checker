@@ -51,7 +51,7 @@ def test_progress_stages_and_partial_results():
 
     run_job(queue, job, "worker", execute)
     final = public_job(queue.get(job["id"], "workspace"))
-    assert calls == [("exact", ["A", "B", "C"]), ("exact", ["D"]), ("mitigations", ["B"])]
+    assert calls == [("exact", ["A", "B", "C", "D"]), ("mitigations", ["B"])]
     assert progress[0]["status"] == "running" and progress[0]["processed"] == 1
     assert final["status"] == "succeeded" and len(final["parts"]) == 4
     assert next(p for p in final["parts"] if p["mpn"] == "B")["alternates"][0]["mpn"] == "ALT"
@@ -113,3 +113,26 @@ def test_postgres_queue_claim_respects_scheduled_retry_and_workspace():
     finally:
         with queue.connection() as conn:
             conn.execute("DELETE FROM cadivor_supply_refresh_jobs WHERE workspace=%s", (workspace,))
+
+
+def test_bulk_exact_results_stream_before_completion():
+    queue = MemoryQueue()
+    parts = [part(f"MPN-{i}") for i in range(50)]
+    queue.enqueue("workspace", {"analysis_id": "bom", "parts": parts})
+    job = queue.claim("worker")
+    seen = []
+
+    async def execute(payload, ctx, on_part):
+        assert payload["stage"] == "exact"
+        rows = []
+        for p in payload["parts"]:
+            row = {**p, "stock_verified": True, "needs_alternates": False}
+            on_part(row)
+            rows.append(row)
+            if len(rows) == 1:
+                seen.append(public_job(queue.get(job["id"], "workspace")))
+        return JSONResponse({"parts": rows, "live_lookup_enabled": True})
+
+    run_job(queue, job, "worker", execute)
+    assert seen[0]["processed"] == 1
+    assert len(public_job(queue.get(job["id"], "workspace"))["parts"]) == 50

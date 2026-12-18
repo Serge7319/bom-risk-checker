@@ -5,7 +5,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Shell } from "@/components/Shell";
 import { PageHeader } from "@/components/PageHeader";
 import { compareBomParts, fetchPortfolioSummary, fetchPortfolioDetails, fetchPortfolioCandidates, recordDecision, type PortfolioCandidate } from "@/lib/api";
-import { cachedQuery, watchWorkspaceQuery } from "@/lib/queryCache";
+import { useWorkspaceQuery } from "@/components/WorkspaceQueryProvider";
+import { invalidateWorkspaceQueries } from "@/lib/queryCache";
+import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 import { useReleaseTiming } from "@/lib/releaseTiming";
@@ -222,27 +224,13 @@ function Resolution({ part, token, reviewer, onDone }: { part: PortfolioPart; to
 
 export default function PortfolioPage() {
   const session = useRequireSession();
-  const [data, setData] = useState<PortfolioSummary>();
-  const [error, setError] = useState("");
+  const portfolioQuery = useWorkspaceQuery(session, "/api/portfolio/summary", fetchPortfolioSummary);
+  const data = portfolioQuery.data as PortfolioSummary | undefined;
+  const error = portfolioQuery.error?.message || "";
   const [panel, setPanel] = useState<Panel | null>(null);
   const [tab, setTab] = useState<Tab>("active");
   const [hideHistory, setHideHistory] = useState(true);
   const [selected, setSelected] = useState<PortfolioPart | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  const token = session?.access_token;
-  useEffect(() => {
-    if (!token) return;
-    return watchWorkspaceQuery(token, "/api/portfolio/summary", fetchPortfolioSummary, setData);
-  }, [token]);
-  useEffect(() => {
-    if (!token) return;
-    let active = true;
-    const cached = cachedQuery<PortfolioSummary>(token, "/api/portfolio/summary");
-    if (cached) setData(cached);
-    fetchPortfolioSummary(token).then(d => { if (active) { setData(d); setError(""); } })
-      .catch(e => { if (active) setError(e instanceof Error ? e.message : "Portfolio could not load."); });
-    return () => { active = false; };
-  }, [token, refresh]);
   useEffect(() => {
     if (!panel) return;
     const close = (e: KeyboardEvent) => { if (e.key === "Escape") { setPanel(null); setSelected(null); } };
@@ -251,7 +239,7 @@ export default function PortfolioPage() {
   }, [panel]);
   useReleaseTiming("/portfolio-intelligence", Boolean(data));
 
-  if (!session) return null;
+  if (!session) return <WorkspacePageSkeleton title="Portfolio Intelligence" />;
   const m = data?.metrics;
   const risk: Array<[string, number, string]> = [["Low", m?.low || 0, "#249673"], ["Medium", m?.medium || 0, "#d28a18"], ["High", m?.high || 0, "#c64d58"], ["Verify", (m?.unique_parts || 0) - (m?.assessed || 0), "#95a2b3"]];
   const life: Array<[string, number, string]> = [["Active", m?.active || 0, "#249673"], ["NRND", m?.nrnd || 0, "#d28a18"], ["Obsolete / EOL", m?.obsolete || 0, "#c64d58"], ["Unverified", m?.lifecycle_unknown || 0, "#95a2b3"]];
@@ -320,7 +308,7 @@ export default function PortfolioPage() {
           {panel === "summary" && <><p>Recorded USD spend: {dollars(data.spend.total)} · {data.spend.priced}/{data.spend.lines} priced lines. Totals reflect saved quantities and prices.</p><ProjectTable rows={data.projects} /></>}
           {(panel === "risk" || panel === "lifecycle" || panel === "sourcing" || panel === "shared" || panel === "decisions" || panel === "alerts") &&
             <DetailPanel key={panel} kind={panel} token={session.access_token} onSelect={p => { setPanel("blockers"); setSelected(p); }} />}
-          {panel === "blockers" && (selected ? <Resolution key={selected.mpn} part={selected} token={session.access_token} reviewer={session.email} onDone={() => { setPanel(null); setSelected(null); setRefresh(n => n + 1); }} /> :
+          {panel === "blockers" && (selected ? <Resolution key={selected.mpn} part={selected} token={session.access_token} reviewer={session.email} onDone={() => { setPanel(null); setSelected(null); invalidateWorkspaceQueries(); void portfolioQuery.refetch(); }} /> :
             <PartTable rows={data.blockers} onSelect={setSelected} />)}
           {(panel === "projects" || panel === "compare") && <ProjectTable rows={data.projects} />}
         </div>

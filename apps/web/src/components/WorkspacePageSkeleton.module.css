@@ -1,0 +1,17 @@
+.layout { min-height: 100vh; display: grid; grid-template-columns: 240px minmax(0, 1fr); background: #f1f5f9; }
+.rail { height: 100vh; height: 100dvh; position: sticky; top: 0; display: flex; flex-direction: column; overflow: hidden; background: white; border-right: 1px solid #e2e8f0; }
+.brand { padding: 15px 16px; height: 60px; font-size: 21px; font-weight: 800; color: #172a44; }
+.create { margin: 12px 12px 2px; padding: 9px 12px; border-radius: 8px; background: #2563eb; color: white; font-weight: 700; font-size: 13px; text-decoration: none; }
+.nav { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 0 10px 8px; }
+.nav:hover, .nav:focus-within { scrollbar-width: thin; }
+.label { margin: 14px 0 4px; padding: 0 10px; color: #64748b; font-size: 10px; font-weight: 750; text-transform: uppercase; letter-spacing: .12em; }
+.nav a { display: flex; align-items: center; height: 34px; padding: 6px 12px; font-size: 13.5px; color: #334155; text-decoration: none; }
+.footer { padding: 12px 18px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 13px; }
+.main { padding: 24px; min-width: 0; }
+.main h1 { font-size: 25px; font-weight: 750; color: #172a44; margin: 0 0 20px; }
+.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.card { min-height: 125px; padding: 20px; border-radius: 12px; background: white; border: 1px solid #e2e8f0; }
+.card i { display: block; height: 12px; border-radius: 5px; background: #e2e8f0; width: 70%; margin-bottom: 12px; }
+.card i:nth-child(2) { width: 45%; height: 22px; }
+.card i:nth-child(3) { width: 85%; }
+@media(max-width: 900px) { .layout { grid-template-columns: 1fr; } .rail { display: none; } .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -74,3 +74,21 @@ def carried_avl_records(report: dict, ancestor_ids: set[str], records: list[dict
             "carried_avl_backup": True, "source_analysis_id": source_id, "source_decision_id": rid,
         })
     return result
+
+
+def approved_alternates_metadata(report: dict, ancestor_ids: set[str], records: list[dict]) -> list[dict]:
+    """Persist references to approved backups without creating new sign-offs."""
+    metadata = []
+    for carried in carried_avl_records(report, ancestor_ids, records):
+        for entry in (carried.get("comparison_snapshot") or {}).get("candidate_snapshots") or []:
+            if not isinstance(entry, dict):
+                continue
+            metadata.append({
+                "primary_mpn": carried["part_a"],
+                "alternate_mpn": entry["part_b"],
+                "manufacturer": entry["manufacturer_b"],
+                "source_analysis_id": carried["source_analysis_id"],
+                "source_decision_id": carried["source_decision_id"],
+                "status": "approved",
+            })
+    return metadata

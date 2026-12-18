@@ -286,7 +286,7 @@ async function apiJson<T>(path: string, init: RequestInit & { token?: string } =
     workspaceQueryPaths.some(p => path === p || path.startsWith(p + "?")));
   if (cacheable && init.token) return cachedRequest(init.token, path, () => apiJsonNetwork<T>(path, init));
   const result = await apiJsonNetwork<T>(path, init);
-  if (method !== "GET" && init.token) invalidateWorkspaceQueries();
+  if (method !== "GET" && init.token && path !== "/tools/supply-risk") invalidateWorkspaceQueries();
   return result;
 }
 
@@ -1382,6 +1382,7 @@ export type MonitoringRefreshProgress = {
   total: number;
   percent: number;
   status_message: string;
+  rows?: Record<string, { part_number: string; status: string; supplier?: string; stock?: number; lifecycle_status?: string }>;
   result?: Record<string, unknown>;
 };
 

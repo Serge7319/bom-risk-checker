@@ -224,3 +224,17 @@ def test_provisional_category_value_matches_do_not_override_known_conflicts():
     assert not provisional_category_value_match(candidate, [{"description": "resistor"}], "ORIG")
     candidate["comparison_rows"].append({"Key": "package", "Status": "Different", "Part A MPN": "ORIG", "Part B MPN": "ALT"})
     assert not provisional_category_value_match(candidate, matched, "ORIG")
+
+
+def test_bulk_discovery_runs_one_catalog_query_per_blocker(monkeypatch):
+    calls = []
+    monkeypatch.setattr(supplier_aggregator, "_provider_configured", lambda name: True)
+    for name in ("search_mouser_catalog_candidates", "search_newark_catalog_candidates", "search_digikey_catalog_candidates"):
+        monkeypatch.setattr(supplier_aggregator, name, lambda query, _name=name, **kw: calls.append((_name, query)) or [])
+    monkeypatch.setattr(supplier_aggregator, "search_digikey_substitutions",
+                        lambda *a, **kw: pytest.fail("bulk discovery must not query substitutions first"))
+    result = supplier_aggregator.discover_alternative_candidates(
+        "ABC123", include_family_search=False, targeted_only=True, single_fallback=True,
+        original_data={"description": "Ceramic capacitor 0.1uF 50V X7R 0603"})
+    assert len(calls) == 1
+    assert result["has_incomplete_evidence"]

@@ -315,6 +315,7 @@ def analyze_upload(
     derived_from_analysis_id: str | None = None,
     applied_decision_ids: list[str] | None = None,
     used_decision_ids: list[str] | None = None,
+    approved_alternates: list[dict[str, Any]] | None = None,
     column_mapping: dict[str, str] | None = None,
     supplier_specific: bool = False,
     default_supplier: str = "",
@@ -375,6 +376,8 @@ def analyze_upload(
         report["applied_decision_ids"] = [str(item) for item in applied_decision_ids]
     if used_decision_ids:
         report["used_decision_ids"] = [str(item) for item in used_decision_ids]
+    if approved_alternates:
+        report["approved_alternates"] = approved_alternates
     # Durable stores require JSON-safe payloads (no NaN / numpy scalars).
     report = json_safe(report)
     assert isinstance(report, dict)

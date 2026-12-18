@@ -1713,6 +1713,7 @@ def _suggest_alternatives_v2_uncached(
     original_data: Mapping[str, Any] | None = None,
     supplier_retry_limit: int | None = None,
     reuse_original_data: bool = False,
+    single_fallback: bool = False,
 ) -> list:
     """
     Suggest candidate alternatives using supplier-derived metadata.
@@ -1787,6 +1788,7 @@ def _suggest_alternatives_v2_uncached(
             original_data=original_data,
             supplier_retry_limit=supplier_retry_limit,
             **({"targeted_only": True} if reuse_original_data else {}),
+            **({"single_fallback": True} if single_fallback else {}),
         )
     _LAST_ALTERNATIVE_DISCOVERY = discovery
     supplier_results = list(discovery.get("candidates") or [])
@@ -2001,6 +2003,7 @@ def refresh_suggest_alternatives_v2(
     original_data: Mapping[str, Any] | None = None,
     supplier_retry_limit: int | None = None,
     reuse_original_data: bool = False,
+    single_fallback: bool = False,
 ) -> list:
     """Bypass the normal five-minute cache for a live alternate refresh."""
     return _suggest_alternatives_v2_uncached(
@@ -2010,6 +2013,7 @@ def refresh_suggest_alternatives_v2(
         original_data=original_data,
         supplier_retry_limit=supplier_retry_limit,
         reuse_original_data=reuse_original_data,
+        single_fallback=single_fallback,
     )
 
 def rank_alternatives(alternative_part_numbers: list) -> pd.DataFrame:

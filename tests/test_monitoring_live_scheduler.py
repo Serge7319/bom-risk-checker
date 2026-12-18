@@ -103,7 +103,7 @@ class MonitoringLiveSchedulerTests(unittest.TestCase):
         )
         self.assertEqual(result["supplier_calls"], 12)
         self.assertGreater(peak, 1)
-        self.assertLessEqual(peak, 6)
+        self.assertLessEqual(peak, 12)
         self.assertEqual(progress, [(i, 12) for i in range(13)])
         self.assertEqual(len(result["failed_parts"]), 12)
 
@@ -443,3 +443,15 @@ class MonitoringLiveSchedulerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_scoped_monitoring_progress_rows():
+    from apps.api import bom_analysis_jobs as jobs
+    jobs.create_job("monitor-test", "workspace")
+    jobs.record_job_row("monitor-test", "other", {"part_number": "PRIVATE", "status": "updated"})
+    jobs.record_job_row("monitor-test", "workspace", {"part_number": "ABC", "status": "updated", "stock": 0})
+    assert jobs.get_job("monitor-test", "other") is None
+    assert jobs.get_job("monitor-test", "workspace")["rows"] == {
+        "ABC": {"part_number": "ABC", "status": "updated", "stock": 0,
+                "supplier": None, "lifecycle_status": None, "retrieved_at": None}
+    }

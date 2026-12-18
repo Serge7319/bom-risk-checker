@@ -8,7 +8,10 @@ import { ReportsPublicAudit } from "@/components/ReportsPublicAudit";
 import { LoadingCard } from "@/components/GapBanner";
 import { useRequireSession } from "@/lib/session";
 import { useReleaseTiming } from "@/lib/releaseTiming";
-import { cachedQuery, invalidateWorkspaceQueries, invalidateWorkspaceQuery } from "@/lib/queryCache";
+import { invalidateWorkspaceQueries, invalidateWorkspaceQuery } from "@/lib/queryCache";
+import { useWorkspaceQuery, workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
+import { useQueryClient } from "@tanstack/react-query";
+import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { deleteProject, deleteReport, fetchReportDirectory, moveBom, renameBom, renameProject,
   renameReportDisplay, type DirectoryRun } from "@/lib/api";
 import { formatDirectoryCost, groupDirectory, matchesDirectory, riskStatus, runTitle } from "@/lib/reportDirectory";
@@ -81,6 +84,8 @@ function downloadSummary(runs: DirectoryRun[]) {
 function Directory() {
   const session = useRequireSession();
   const token = session?.access_token || "";
+  const queryClient = useQueryClient();
+  const directoryQuery = useWorkspaceQuery(session, "/report-directory", fetchReportDirectory);
   const [runs, setRuns] = useState<DirectoryRun[]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -114,21 +119,31 @@ function Directory() {
       const fingerprint = JSON.stringify(next);
       if (lastSnapshot.current && lastSnapshot.current !== fingerprint) invalidateWorkspaceQueries();
       lastSnapshot.current = fingerprint;
+      queryClient.setQueryData(workspaceQueryKey(session, "/report-directory"), result);
       setRuns(next); setError("");
     } catch (e) {
       if (seq === request.current) setError(e instanceof Error ? e.message : "Reports could not load.");
       throw e;
     } finally { if (seq === request.current) setBusy(false); }
-  }, [token]);
+  }, [token, session, queryClient]);
   useEffect(() => {
     if (!token) return;
-    const cached = cachedQuery<{ runs: DirectoryRun[] }>(token, "/report-directory");
-    lastSnapshot.current = cached ? JSON.stringify(cached.runs || []) : "";
-    setRuns(cached?.runs || []); setBusy(!cached);
-    void load(true).catch(() => undefined);
+    if (directoryQuery.data) {
+      const next = directoryQuery.data.runs || [];
+      lastSnapshot.current = JSON.stringify(next);
+      setRuns(next);
+    } else {
+      setRuns([]);
+    }
+    setBusy(directoryQuery.isPending);
+    setError(directoryQuery.error?.message || "");
+  }, [token, directoryQuery.data, directoryQuery.isPending, directoryQuery.error]);
+  useEffect(() => {
+    if (!token) return;
     const refresh = () => { if (document.visibilityState === "visible") void load(true).catch(() => undefined); };
     const timer = window.setInterval(refresh, 30000);
-    window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => { ++request.current; clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
   }, [token, load]);
   useEffect(() => {
@@ -205,7 +220,7 @@ function Directory() {
   }
   useReleaseTiming("/reports", !busy && !error);
 
-  if (!session) return null;
+  if (!session) return <WorkspacePageSkeleton title="Reports" />;
   const latestBoms = new Set(runs.map(r => r.bom_id)).size;
   const revisionCount = new Set(runs.map(r => `${r.bom_id}:${r.revision || r.id}`)).size;
   const ready = [...new Map([...runs].reverse().map(r => [r.bom_id, r])).values()].filter(r => (r.total_parts || 0) > 0).length;
