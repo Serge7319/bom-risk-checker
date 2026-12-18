@@ -1,6 +1,16 @@
+.content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+
+.content > * {
+  margin-block: 0;
+}
+
 .original {
   position: static;
-  margin-bottom: 16px;
 }
 
 .candidateWrap.candidateWrap {

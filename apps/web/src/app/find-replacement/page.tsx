@@ -421,7 +421,8 @@ function FindReplacementInner() {
         }
       />
 
-      {bomId && bomAnalysisId ? <div className="cv-evidence-context" style={{ marginBottom: 12 }}>
+      <div className={styles.content}>
+      {bomId && bomAnalysisId ? <div className="cv-evidence-context">
         <Link href={bomReturnHref()}>← Back to BOM Resolution</Link>
         {queryMpn ? ` · ${queryMpn}` : ""}
       </div> : null}
@@ -465,7 +466,7 @@ function FindReplacementInner() {
       {result ? (
         <>
           {shouldShowIdentityDisambiguation(result) ? (
-            <section className="cv-card pad" style={{ marginBottom: 14 }} role="status" data-testid="identity-disambiguation">
+            <section className="cv-card pad" role="status" data-testid="identity-disambiguation">
               <h3 className="cv-card-title">
                 {identityReviewOnly
                   ? "Manufacturer identity unverified"
@@ -589,7 +590,7 @@ function FindReplacementInner() {
           </section>
 
           {(providerRows.length || providerFailures.length) ? (
-            <section className="cv-card pad" style={{ marginBottom: 14 }} data-testid="replacement-provider-status">
+            <section className="cv-card pad" data-testid="replacement-provider-status">
               <h3 className="cv-card-title">Provider search outcomes</h3>
               <p className="cv-card-subtitle">
                 Leads stay unverified until datasheet evidence supports qualification. Provider coverage does not imply Compatible fit.
@@ -1000,6 +1001,7 @@ function FindReplacementInner() {
           )}
         </>
       ) : null}
+      </div>
     </Shell>
   );
 }
