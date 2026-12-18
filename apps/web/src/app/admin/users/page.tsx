@@ -346,7 +346,13 @@ export default function AdminUsersPage() {
           eyebrow: "Platform",
           description: "Review authenticated accounts and manage access, recovery, and deletion.",
         }}
-        actions={<SecondaryLink href="/admin/entitlements">Account entitlements</SecondaryLink>}
+        actions={
+          <>
+            <SecondaryLink href="/admin/entitlements">Account entitlements</SecondaryLink>
+            <SecondaryLink href="/admin/marketing-analytics">Growth analytics</SecondaryLink>
+            <SecondaryLink href="/admin/platform">Maintenance mode</SecondaryLink>
+          </>
+        }
       />
 
       <section className="cv-card pad" style={{ marginBottom: 16 }}>

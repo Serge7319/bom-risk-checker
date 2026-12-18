@@ -20,7 +20,8 @@ import {
   type Session,
 } from "@/lib/api";
 import { workspaceDisplayName } from "@/lib/display";
-import { NAV_GROUPS } from "@/lib/routes";
+import { NAV_GROUPS, SIDEBAR_GROUPS } from "@/lib/routes";
+import styles from "./ShellSidebar.module.css";
 import { clearFinishedAnalyzeJob, markAnalyzeJobNotificationShown, subscribeAnalyzeJob, type AnalyzeJob } from "@/lib/bomDraft";
 
 // Each page mounts its own Shell. Keep short-lived account-scoped snapshots so
@@ -65,6 +66,43 @@ export function Shell({
   const maintenanceCacheKey = session.user_id || session.email.trim().toLowerCase();
   const planCacheKey = `${maintenanceCacheKey}:${session.workspace_id || session.workspace}`;
   const [navOpen, setNavOpen] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() => ({
+    Workspace: true,
+    "Decision tools": true,
+    "Portfolio & Admin": pathname.startsWith("/portfolio-intelligence") || pathname.startsWith("/admin"),
+  }));
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem("cadivor-sidebar-groups");
+      if (saved) {
+        const preferences = JSON.parse(saved) as Record<string, unknown>;
+        setExpandedGroups((current) => {
+          const next = { ...current };
+          for (const group of SIDEBAR_GROUPS) {
+            if (typeof preferences[group.label] === "boolean") next[group.label] = preferences[group.label] as boolean;
+          }
+          if (pathname.startsWith("/portfolio-intelligence") || pathname.startsWith("/admin")) next["Portfolio & Admin"] = true;
+          return next;
+        });
+      }
+    } catch {
+      // Sidebar navigation remains usable when storage is unavailable.
+    }
+    // Restore the preference once when this shell mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (pathname.startsWith("/portfolio-intelligence") || pathname.startsWith("/admin")) {
+      setExpandedGroups((current) => ({ ...current, "Portfolio & Admin": true }));
+    }
+  }, [pathname]);
+  function toggleGroup(label: string) {
+    setExpandedGroups((current) => {
+      const next = { ...current, [label]: !current[label] };
+      try { sessionStorage.setItem("cadivor-sidebar-groups", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }
   const [search, setSearch] = useState("");
   const [backgroundReady, setBackgroundReady] = useState<AnalyzeJob | null>(null);
   const [backgroundRunning, setBackgroundRunning] = useState<AnalyzeJob | null>(null);
@@ -275,91 +313,75 @@ export function Shell({
 
   return (
     <div className="cv-shell">
-      <aside className={`cv-rail${navOpen ? " is-open" : ""}`} aria-label="Workspace navigation">
-        <BrandLink href="/" ariaLabel="Cadivor workspace home" />
-
-        <div className="cv-workspace-card">
-          <span>Workspace</span>
-          <strong>{workspaceDisplayName(session.workspace)}</strong>
-          <em style={{ marginTop: 6 }}>{subscriptionLabel}</em>
+      <aside className={`cv-rail ${styles.rail}${navOpen ? " is-open" : ""}`} aria-label="Workspace navigation">
+        <div className={styles.pinnedTop}>
+          <BrandLink href="/" ariaLabel="Cadivor workspace home" />
+          <div className="cv-nav-create">
+            <Link href="/bom-analyzer" className="cv-button primary cv-btn-block" onClick={() => setNavOpen(false)}>
+              <Icon name="plus" />
+              New BOM analysis
+            </Link>
+          </div>
         </div>
 
-        <div className="cv-nav-create">
-          <Link href="/bom-analyzer" className="cv-button primary cv-btn-block" onClick={() => setNavOpen(false)}>
-            <Icon name="plus" />
-            New BOM analysis
-          </Link>
-        </div>
-
-        <nav className="cv-nav cv-nav-scroll" aria-label="Primary">
-          {NAV_GROUPS.map((group) => (
-            <div className="cv-nav-group" key={group.label}>
-              <div className="cv-nav-label">{group.label}</div>
-              {group.items.map((item) => {
-                const active =
-                  item.href === "/"
-                    ? pathname === "/"
-                    : pathname === item.href || pathname.startsWith(`${item.href}/`);
-                const icon = NAV_ICONS[item.id] || "spark";
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    className={active ? "active" : undefined}
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => setNavOpen(false)}
-                  >
-                    <Icon name={icon} />
-                    <span>{item.label}</span>
-                  </Link>
-                );
-              })}
-            </div>
-          ))}
-          {session.platform_role === "admin" ? (
-            <div className="cv-nav-group">
-              <div className="cv-nav-label">Platform</div>
-              <Link
-                href="/admin/users"
-                className={pathname === "/admin/users" ? "active" : undefined}
-                aria-current={pathname === "/admin/users" ? "page" : undefined}
-                onClick={() => setNavOpen(false)}
-              >
-                <Icon name="shield" />
-                <span>User accounts</span>
-              </Link>
-              <Link
-                href="/admin/entitlements"
-                className={pathname === "/admin/entitlements" ? "active" : undefined}
-                aria-current={pathname === "/admin/entitlements" ? "page" : undefined}
-                onClick={() => setNavOpen(false)}
-              >
-                <Icon name="settings" />
-                <span>Account entitlements</span>
-              </Link>
-              <Link
-                href="/admin/marketing-analytics"
-                className={pathname === "/admin/marketing-analytics" ? "active" : undefined}
-                aria-current={pathname === "/admin/marketing-analytics" ? "page" : undefined}
-                onClick={() => setNavOpen(false)}
-              >
-                <Icon name="spark" />
-                <span>Growth analytics</span>
-              </Link>
-              <Link
-                href="/admin/platform"
-                className={pathname === "/admin/platform" ? "active" : undefined}
-                aria-current={pathname === "/admin/platform" ? "page" : undefined}
-                onClick={() => setNavOpen(false)}
-              >
-                <Icon name="settings" />
-                <span>Maintenance mode</span>
-              </Link>
-            </div>
-          ) : null}
+        <nav className={`cv-nav cv-nav-scroll ${styles.navigation}`} aria-label="Primary">
+          {SIDEBAR_GROUPS.map((group, index) => {
+            const expanded = !!expandedGroups[group.label];
+            const groupId = `sidebar-group-${index}`;
+            const items = group.items;
+            return (
+              <div className={styles.group} key={group.label}>
+                <button
+                  type="button"
+                  className={styles.groupToggle}
+                  aria-expanded={expanded}
+                  aria-controls={groupId}
+                  onClick={() => toggleGroup(group.label)}
+                >
+                  <span>{group.label}</span>
+                  <span className={styles.chevron} aria-hidden="true">▾</span>
+                </button>
+                <div id={groupId} hidden={!expanded}>
+                  {items.map((item) => {
+                    const active = item.href === "/"
+                      ? pathname === "/"
+                      : pathname === item.href || pathname.startsWith(`${item.href}/`);
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        className={active ? "active" : undefined}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => setNavOpen(false)}
+                      >
+                        <Icon name={NAV_ICONS[item.id] || "spark"} />
+                        <span>{item.label}</span>
+                      </Link>
+                    );
+                  })}
+                  {group.label === "Portfolio & Admin" && session.platform_role === "admin" ? (
+                    <Link
+                      href="/admin/users"
+                      className={pathname.startsWith("/admin") ? "active" : undefined}
+                      aria-current={pathname.startsWith("/admin") ? "page" : undefined}
+                      onClick={() => setNavOpen(false)}
+                    >
+                      <Icon name="shield" />
+                      <span>Admin</span>
+                    </Link>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
         </nav>
 
-        <div className="cv-rail-bottom">
+        <div className={`cv-rail-bottom ${styles.accountFooter}`}>
+          <Link href="/settings" className={styles.workspaceLink} onClick={() => setNavOpen(false)}>
+            <span>Workspace</span>
+            <strong>{workspaceDisplayName(session.workspace)}</strong>
+            <small>{subscriptionLabel}</small>
+          </Link>
           <button
             type="button"
             className="cv-signout"
