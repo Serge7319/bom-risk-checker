@@ -279,7 +279,7 @@ function redirectToLoginAfterAuthFailure() {
   }
 }
 
-const workspaceQueryPaths = ["/workspace/home", "/reports", "/projects", "/tools/monitoring", "/api/portfolio/summary", "/api/portfolio/details", "/report-directory"];
+const workspaceQueryPaths = ["/tools/procurement", "/workspace/home", "/reports", "/projects", "/tools/monitoring", "/api/portfolio/summary", "/api/portfolio/details", "/report-directory"];
 async function apiJson<T>(path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
   const method = (init.method || "GET").toUpperCase();
   const cacheable = Boolean(init.token && method === "GET" &&

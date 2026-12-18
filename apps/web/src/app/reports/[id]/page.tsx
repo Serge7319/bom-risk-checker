@@ -368,13 +368,17 @@ function ReportPageInner() {
       ]);
       setReportRevisions(revisions);
       setReportPresets(presets);
+      const currentRevisionId = revisions.some((revision) => revision.id === String(params.id))
+        ? String(params.id)
+        : analysisId;
+      setSourceReportId(currentRevisionId);
       if (revisions.length > 1) {
         const chronological = [...revisions].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
         if (reportBuilderConfig.scope === "compare") {
           setSourceReportId(chronological.at(-2)!.id);
           setComparisonReportId(chronological.at(-1)!.id);
         } else {
-          const other = chronological.find((revision) => revision.id !== analysisId);
+          const other = chronological.find((revision) => revision.id !== currentRevisionId);
           if (other) setComparisonReportId(other.id);
         }
       } else if (reportBuilderConfig.scope === "compare") {

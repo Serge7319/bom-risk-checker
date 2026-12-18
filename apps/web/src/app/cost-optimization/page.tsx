@@ -36,6 +36,7 @@ type CostOptimizationViewCache = {
 // The map survives soft navigation between the cost page, procurement and a saved report.
 // Its key includes BOM, revision, analysis and the simulation dimensions that affect pricing.
 const costOptimizationViewCache = new Map<string, CostOptimizationViewCache>();
+const defaultCostAnalysisByOwner = new Map<string, string>();
 
 function costOptimizationCacheKey(
   report: CostRow | undefined,
@@ -217,11 +218,12 @@ function CostOptimizationInner() {
     const initialTarget = Number(targetCost);
     const initialNormalizedTarget = Number.isFinite(initialTarget) && initialTarget > 0 ? initialTarget : null;
     const owner = String(session.email || "").trim().toLowerCase();
-    const initialCached = requestedAnalysisId
-      ? readCostOptimizationViewCache(undefined, requestedAnalysisId, qty, initialNormalizedTarget, owner)
+    const initialAnalysisId = requestedAnalysisId || defaultCostAnalysisByOwner.get(owner) || "";
+    const initialCached = initialAnalysisId
+      ? readCostOptimizationViewCache(undefined, initialAnalysisId, qty, initialNormalizedTarget, owner)
       : null;
     if (initialCached) {
-      setSelectedAnalysisId(requestedAnalysisId);
+      setSelectedAnalysisId(initialAnalysisId);
       setData(initialCached.data);
       setSelectedOpportunityIds(initialCached.selectedOpportunityIds);
       setAdjustmentByOpportunity(initialCached.adjustmentByOpportunity);
@@ -259,6 +261,7 @@ function CostOptimizationInner() {
           ? requestedAnalysisId
           : String(available[0]?.id || "");
         setSelectedAnalysisId(chosen);
+        if (chosen && !requestedAnalysisId) defaultCostAnalysisByOwner.set(owner, chosen);
         if (!chosen) {
           setData(null);
           setSelectedOpportunityIds([]);
