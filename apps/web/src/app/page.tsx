@@ -12,8 +12,8 @@ import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
 import { useReleaseTiming } from "@/lib/releaseTiming";
-import { cachedQuery } from "@/lib/queryCache";
-import { useWorkspaceQuery } from "@/components/WorkspaceQueryProvider";
+import { useWorkspaceQuery, workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
+import { useQueryClient } from "@tanstack/react-query";
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import "./home-dashboard-fixes.css";
 
@@ -97,11 +97,11 @@ export default function HomePage() {
   const data = homeQuery.data as HomePayload | undefined;
   const busy = homeQuery.isPending;
   const error = homeQuery.error?.message || "";
-  const [monitoring, setMonitoring] = useState<MonitoringPayload | null>(null);
-  const [planUsage, setPlanUsage] = useState<Record<string, unknown> | null>(null);
-  const [planUsageError, setPlanUsageError] = useState(false);
-  const [monitoringBusy, setMonitoringBusy] = useState(true);
-  const [planUsageBusy, setPlanUsageBusy] = useState(true);
+  const queryClient = useQueryClient();
+  const usageQuery = useWorkspaceQuery(session, "/plan-usage", fetchPlanUsage);
+  const planUsage = usageQuery.data || null;
+  const planUsageError = usageQuery.isError;
+  const planUsageBusy = usageQuery.isPending;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [creditHistoryRange, setCreditHistoryRange] = useState<"6" | "12">("12");
   const [timeZone, setTimeZone] = useState("UTC");
@@ -125,46 +125,13 @@ export default function HomePage() {
     return () => window.clearInterval(interval);
   }, []);
 
-  useEffect(() => {
-    if (!accessToken) return;
-    let active = true;
-    setPlanUsage(null);
-    setPlanUsageBusy(true);
-    setPlanUsageError(false);
-    fetchPlanUsage(accessToken)
-      .then((payload) => {
-        if (active) setPlanUsage(payload);
-      })
-      .catch(() => {
-        if (active) setPlanUsageError(true);
-      })
-      .finally(() => {
-        if (active) setPlanUsageBusy(false);
-      });
-    return () => { active = false; };
-  }, [accessToken]);
-
   const latestAnalysis = data?.recent_analyses?.[0];
   const latestAnalysisId = String(latestAnalysis?.id || latestAnalysis?.analysis_id || "");
-
-  useEffect(() => {
-    if (!accessToken || !data) return;
-    let active = true;
-    const cached = cachedQuery<MonitoringPayload>(accessToken, "/tools/monitoring" + (latestAnalysisId ? "?analysis_id=" + encodeURIComponent(latestAnalysisId) : ""));
-    if (cached) setMonitoring(cached);
-    setMonitoringBusy(!cached);
-    fetchMonitoring(accessToken, latestAnalysisId || undefined)
-      .then((payload) => {
-        if (active) setMonitoring(payload);
-      })
-      .catch(() => {
-        if (active) setMonitoring(null);
-      })
-      .finally(() => {
-        if (active) setMonitoringBusy(false);
-      });
-    return () => { active = false; };
-  }, [accessToken, data, latestAnalysisId]);
+  const monitoringPath = "/tools/monitoring" + (latestAnalysisId ? "?analysis_id=" + encodeURIComponent(latestAnalysisId) : "");
+  const monitoringQuery = useWorkspaceQuery<MonitoringPayload>(data ? session : null, monitoringPath,
+    token => fetchMonitoring(token, latestAnalysisId || undefined));
+  const monitoring = monitoringQuery.data || null;
+  const monitoringBusy = !data || monitoringQuery.isPending;
 
   useReleaseTiming("/", Boolean(data) && !busy);
 
@@ -517,7 +484,7 @@ export default function HomePage() {
         analysisId={analysisId || undefined}
         onClose={closeSettings}
         onSaved={() => {
-          if (accessToken) void fetchMonitoring(accessToken, analysisId || undefined).then(setMonitoring).catch(() => undefined);
+          if (accessToken) void fetchMonitoring(accessToken, analysisId || undefined).then(result => queryClient.setQueryData(workspaceQueryKey(session, monitoringPath), result)).catch(() => undefined);
         }}
       />
     </Shell>

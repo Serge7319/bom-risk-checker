@@ -4,7 +4,7 @@ import { measureSimulationChange } from "@/lib/releaseTiming";
 
 import { bestBlockerMitigation, formatLeadWeeks, mitigationGapReason, mitigationRationale, verifiedScenarioCapacity } from "@/lib/workbenchEvidence";
 import { approvedEdrOffers, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
-import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
 import { EmptyState } from "@/components/EmptyState";
@@ -103,15 +103,20 @@ function formatCount(value: unknown) {
   return amount === null ? "—" : Math.floor(amount).toLocaleString();
 }
 
+const moneyFormatters = new Map<string, Intl.NumberFormat>();
+
 function formatMoney(value: number | null, currency = "USD") {
   if (value === null || !Number.isFinite(value)) return "Not recorded";
   try {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: /^[A-Z]{3}$/.test(currency) ? currency : "USD",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(value);
+    const code = /^[A-Z]{3}$/.test(currency) ? currency : "USD";
+    let formatter = moneyFormatters.get(code);
+    if (!formatter) {
+      formatter = new Intl.NumberFormat("en-US", {
+        style: "currency", currency: code, minimumFractionDigits: 2, maximumFractionDigits: 2,
+      });
+      moneyFormatters.set(code, formatter);
+    }
+    return formatter.format(value);
   } catch {
     return `${currency || "USD"} ${value.toFixed(2)}`;
   }
@@ -191,6 +196,65 @@ function approvedSupplyOptions(records: DecisionRecord[], analysisId: string, re
       unitPrice: offer.unitPrice, currency: offer.currency, retrievedAt: offer.retrievedAt,
       decisionId: offer.approvedDecisionId }));
 }
+
+type EvaluatedSupplyPart = SupplyPart & {
+  selected: Mitigation | null; required: number; available: number | null;
+  shortage: number | null; lifecycleRisk: boolean; shortfall: boolean;
+  singleSource: boolean; longLead: boolean;
+};
+type SupplyRowProps = {
+  part: EvaluatedSupplyPart; buildQty: number; simulatedInputsMatch: boolean;
+  selectedAnalysisId: string; gapReason: string;
+  updateSelectedMitigation: (part: SupplyPart, id: string | null) => void;
+  openSupplyDrawer: (key: string) => void;
+};
+// Unchanged rows retain their DOM when a single mitigation is toggled.
+const SupplyTableRow = memo(function SupplyTableRow({
+  part, buildQty, simulatedInputsMatch, selectedAnalysisId, gapReason,
+  updateSelectedMitigation, openSupplyDrawer,
+}: SupplyRowProps) {
+
+                      const selected = part.selected;
+                      const recommended = part.mitigations[0] || null;
+                      const required = part.required;
+                      const available = part.available;
+                      const delta = selected && selected.unitPrice !== null && part.unitPrice !== null && selected.currency === part.currency
+                        ? (selected.unitPrice - part.unitPrice) * part.quantityPerBuild * buildQty
+                        : selected ? null : 0;
+                      const riskBadges = [
+                        part.shortfall ? "Stock shortfall" : null,
+                        part.lifecycleRisk ? "Obsolete / EOL" : null,
+                        part.singleSource ? part.sourceCount === 0 ? "No remaining source" : "Single-source" : null,
+                        part.longLead ? `Lead time ${formatLeadWeeks(part.leadWeeks)}` : null,
+                        part.unverified ? "Stock unverified" : null,
+                      ].filter(Boolean) as string[];
+                      return <tr>
+                        <td><input type="checkbox" onChangeCapture={() => measureSimulationChange("/supply-risk", "mitigation-checkbox")} aria-label={`Select mitigation for ${part.mpn}`} checked={Boolean(selected)} disabled={!simulatedInputsMatch} onChange={(event) => {
+                          if (!event.target.checked) updateSelectedMitigation(part, null);
+                          else if (recommended) updateSelectedMitigation(part, recommended.id);
+                          else openSupplyDrawer(part.key);
+                        }} /></td>
+                        <td><strong>{part.mpn}</strong><small>{cleanUserText(part.manufacturer || "Manufacturer not recorded")} · {part.quantityPerBuild.toLocaleString()} per build</small>
+                          {part.stockVerified && (part.baseStock ?? 0) >= required && part.mitigations.some(option =>
+                            option.kind === "approved-alternate" && option.stock >= required && option.manufacturer.toLowerCase() !== part.manufacturer.toLowerCase())
+                            ? <small><span className="cv-cost-pill green">Dual-sourced · approved AVL backup</span></small> : null}</td>
+                        <td><div className="cv-supply-badges">{riskBadges.length ? riskBadges.map((badge) => <span key={badge} className={`cv-cost-pill ${badge === "Stock unverified" || badge === "Obsolete / EOL" ? "amber" : "blue"}`}>{badge}</span>) : <span className="cv-cost-pill green">No active trigger</span>}</div></td>
+                        <td><strong>Req: {required.toLocaleString()}</strong><small>Avail: {available === null ? "Not recorded" : available.toLocaleString()} · {part.shortage === null ? "Shortfall unknown" : `Short ${part.shortage.toLocaleString()}`}</small></td>
+                        <td><strong>{selected?.label || recommended?.label || "No eligible mitigation"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} available for simulation` : gapReason}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : null}{!selected && (part.shortfall || part.lifecycleRisk || part.unverified || !recommended) ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Enter Warehouse / Broker Stock</button> : null}</td>
+                        <td>{part.leadWeeks === null ? "Not recorded" : selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${formatLeadWeeks(part.leadWeeks)} → ${formatLeadWeeks(selected.leadWeeks)}` : formatLeadWeeks(part.leadWeeks)}<small>{selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${selected.supplier} snapshot` : "Saved analysis"}</small></td>
+                        <td><strong className={delta === null ? "" : delta <= 0 ? "cv-cost-positive" : "cv-cost-caution"}>{delta === null ? "Not recorded" : `${delta >= 0 ? "+" : "−"}${formatMoney(Math.abs(delta), part.currency)}`}</strong><small>at target build qty</small></td>
+                        <td><span className={`cv-cost-pill ${part.unverified || part.lifecycleRisk || selected?.manual ? "amber" : "green"}`}>{part.lifecycleRisk ? part.lifecycle : selected?.manual ? "User-entered · verify" : part.unverified ? "Needs verification" : "Recorded"}</span><small>{part.sourceCount === null ? "Source count unknown" : `${part.sourceCount} source${part.sourceCount === 1 ? "" : "s"}`} · {cleanUserText(selected?.manual ? "manual stock is not verified" : part.stockEvidenceStatus)}</small></td>
+                        <td className="cv-cost-row-actions"><div className="cv-cost-row-actions-inner"><button type="button" className="cv-button small secondary" onClick={() => openSupplyDrawer(part.key)}>Inspect &amp; Compare</button><a className="cv-button small secondary" href={`/compare-parts?analysis_id=${encodeURIComponent(selectedAnalysisId)}&part_a=${encodeURIComponent(part.mpn)}`}>Compare &amp; Record</a></div></td>
+                      </tr>;
+                    
+}, (previous, next) => {
+  if (previous.buildQty !== next.buildQty || previous.simulatedInputsMatch !== next.simulatedInputsMatch
+    || previous.selectedAnalysisId !== next.selectedAnalysisId || previous.gapReason !== next.gapReason
+    || previous.updateSelectedMitigation !== next.updateSelectedMitigation || previous.openSupplyDrawer !== next.openSupplyDrawer) return false;
+  const a = previous.part as unknown as Record<string, unknown>;
+  const b = next.part as unknown as Record<string, unknown>;
+  return Object.keys(a).every(key => Object.is(a[key], b[key]));
+});
 
 function SupplyRiskInner() {
   const session = useRequireSession();
@@ -533,6 +597,7 @@ function SupplyRiskInner() {
           analysis_id: selectedAnalysisId, parts: requestParts,
         })).job;
       let pollFailures = 0;
+      const pollStarted = Date.now();
       while (current()) {
         setRefreshProgress({ completed: job.processed, total: job.total });
         setCooldowns(job.provider_cooldowns || {});
@@ -549,8 +614,11 @@ function SupplyRiskInner() {
           return next;
         });
         if (job.status === "queued" && job.retry_at) {
-          setRefreshMessage(`Partial results are ready. Throttled suppliers will be retried after ${new Date(job.retry_at).toLocaleTimeString()}. Refresh to reconnect.`);
-          return;
+          setRefreshMessage(`Partial results are ready. Throttled suppliers will be retried after ${new Date(job.retry_at).toLocaleTimeString()}.`);
+          if (Date.now() - pollStarted > 120_000) {
+            setRefreshMessage("Partial results are ready. Refresh to reconnect to the background job.");
+            return;
+          }
         }
         if (job.status === "failed") throw new Error(job.error || "Supplier refresh failed.");
         if (job.status === "succeeded") {
@@ -772,20 +840,20 @@ function SupplyRiskInner() {
     await loadScenario(selectedAnalysisId, buildQty, stressTest);
   }
 
-  function updateSelectedMitigation(part: SupplyPart, mitigationId: string | null) {
+  const updateSelectedMitigation = useCallback((part: SupplyPart, mitigationId: string | null) => {
     setSelectedMitigations((current) => {
       const next = { ...current };
       if (!mitigationId) delete next[part.key];
       else next[part.key] = mitigationId;
       return next;
     });
-  }
+  }, []);
 
-  function openSupplyDrawer(partKeyValue: string) {
+  const openSupplyDrawer = useCallback((partKeyValue: string) => {
     setManualStockMessage("");
     setManualStockDraft({ quantity: "", unitCost: "", leadWeeks: "0", sourceNote: "" });
     setDrawerPartKey(partKeyValue);
-  }
+  }, []);
 
   async function saveManualStock(event: FormEvent) {
     event.preventDefault();
@@ -1082,7 +1150,7 @@ function SupplyRiskInner() {
             </select>
           </div>
           <button className="cv-button primary" type="submit" disabled={busy || !selectedAnalysisId}>{busy ? "Simulating…" : "Simulate"}</button>
-          <button className="cv-button small secondary" type="button" disabled={refreshing || busy || !selectedAnalysisId || !parts.length} onClick={() => void refreshLiveEvidence(parts.filter((part) => part.refreshRequired).length ? parts.filter((part) => part.refreshRequired) : parts)}>{refreshing ? `Refreshing ${refreshProgress.completed} / ${refreshProgress.total} parts…` : "Refresh Live Quotes & Stock"}</button>
+          <button className="cv-button small secondary" type="button" disabled={refreshing || busy || !selectedAnalysisId || !parts.length} onClick={() => void refreshLiveEvidence(parts)}>{refreshing ? `Refreshing ${refreshProgress.completed} / ${refreshProgress.total} parts…` : "Refresh Live Quotes & Stock"}</button>
         </form>
         <div className="cv-cost-context cv-supply-context">
           <strong className="cv-cost-context-label">{analysisLabel(selectedAnalysis)}</strong>
@@ -1171,40 +1239,10 @@ function SupplyRiskInner() {
                 <div className="cv-cost-table-wrap cv-supply-table-wrap">
                   <table className="cv-cost-table cv-supply-table">
                     <thead><tr><th>Select</th><th>Original Part</th><th>Risk Trigger</th><th>Required vs. In Stock</th><th>Recommended Mitigation</th><th>Lead-Time Impact</th><th>Cost Delta</th><th>Guardrails</th><th>Inspect</th></tr></thead>
-                    <tbody>{visibleRows.map((part) => {
-                      const selected = part.selected;
-                      const recommended = part.mitigations[0] || null;
-                      const required = part.required;
-                      const available = part.available;
-                      const delta = selected && selected.unitPrice !== null && part.unitPrice !== null && selected.currency === part.currency
-                        ? (selected.unitPrice - part.unitPrice) * part.quantityPerBuild * buildQty
-                        : selected ? null : 0;
-                      const riskBadges = [
-                        part.shortfall ? "Stock shortfall" : null,
-                        part.lifecycleRisk ? "Obsolete / EOL" : null,
-                        part.singleSource ? part.sourceCount === 0 ? "No remaining source" : "Single-source" : null,
-                        part.longLead ? `Lead time ${formatLeadWeeks(part.leadWeeks)}` : null,
-                        part.unverified ? "Stock unverified" : null,
-                      ].filter(Boolean) as string[];
-                      return <tr key={part.key}>
-                        <td><input type="checkbox" onChangeCapture={() => measureSimulationChange("/supply-risk", "mitigation-checkbox")} aria-label={`Select mitigation for ${part.mpn}`} checked={Boolean(selected)} disabled={!simulatedInputsMatch} onChange={(event) => {
-                          if (!event.target.checked) updateSelectedMitigation(part, null);
-                          else if (recommended) updateSelectedMitigation(part, recommended.id);
-                          else openSupplyDrawer(part.key);
-                        }} /></td>
-                        <td><strong>{part.mpn}</strong><small>{cleanUserText(part.manufacturer || "Manufacturer not recorded")} · {part.quantityPerBuild.toLocaleString()} per build</small>
-                          {part.stockVerified && (part.baseStock ?? 0) >= required && part.mitigations.some(option =>
-                            option.kind === "approved-alternate" && option.stock >= required && option.manufacturer.toLowerCase() !== part.manufacturer.toLowerCase())
-                            ? <small><span className="cv-cost-pill green">Dual-sourced · approved AVL backup</span></small> : null}</td>
-                        <td><div className="cv-supply-badges">{riskBadges.length ? riskBadges.map((badge) => <span key={badge} className={`cv-cost-pill ${badge === "Stock unverified" || badge === "Obsolete / EOL" ? "amber" : "blue"}`}>{badge}</span>) : <span className="cv-cost-pill green">No active trigger</span>}</div></td>
-                        <td><strong>Req: {required.toLocaleString()}</strong><small>Avail: {available === null ? "Not recorded" : available.toLocaleString()} · {part.shortage === null ? "Shortfall unknown" : `Short ${part.shortage.toLocaleString()}`}</small></td>
-                        <td><strong>{selected?.label || recommended?.label || "No eligible mitigation"}</strong><small>{recommended ? `${part.mitigations.length} option${part.mitigations.length === 1 ? "" : "s"} available for simulation` : mitigationGapReason(liveEvidenceByKey[part.key])}</small>{selected ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Change selected option</button> : null}{!selected && (part.shortfall || part.lifecycleRisk || part.unverified || !recommended) ? <button type="button" className="cv-supply-inline-action" onClick={() => openSupplyDrawer(part.key)}>Enter Warehouse / Broker Stock</button> : null}</td>
-                        <td>{part.leadWeeks === null ? "Not recorded" : selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${formatLeadWeeks(part.leadWeeks)} → ${formatLeadWeeks(selected.leadWeeks)}` : formatLeadWeeks(part.leadWeeks)}<small>{selected?.leadWeeks !== null && selected?.leadWeeks !== undefined ? `${selected.supplier} snapshot` : "Saved analysis"}</small></td>
-                        <td><strong className={delta === null ? "" : delta <= 0 ? "cv-cost-positive" : "cv-cost-caution"}>{delta === null ? "Not recorded" : `${delta >= 0 ? "+" : "−"}${formatMoney(Math.abs(delta), part.currency)}`}</strong><small>at target build qty</small></td>
-                        <td><span className={`cv-cost-pill ${part.unverified || part.lifecycleRisk || selected?.manual ? "amber" : "green"}`}>{part.lifecycleRisk ? part.lifecycle : selected?.manual ? "User-entered · verify" : part.unverified ? "Needs verification" : "Recorded"}</span><small>{part.sourceCount === null ? "Source count unknown" : `${part.sourceCount} source${part.sourceCount === 1 ? "" : "s"}`} · {cleanUserText(selected?.manual ? "manual stock is not verified" : part.stockEvidenceStatus)}</small></td>
-                        <td className="cv-cost-row-actions"><div className="cv-cost-row-actions-inner"><button type="button" className="cv-button small secondary" onClick={() => openSupplyDrawer(part.key)}>Inspect &amp; Compare</button><a className="cv-button small secondary" href={`/compare-parts?analysis_id=${encodeURIComponent(selectedAnalysisId)}&part_a=${encodeURIComponent(part.mpn)}`}>Compare &amp; Record</a></div></td>
-                      </tr>;
-                    })}</tbody>
+                    <tbody>{visibleRows.map(part => <SupplyTableRow key={part.key} part={part}
+                      buildQty={buildQty} simulatedInputsMatch={simulatedInputsMatch} selectedAnalysisId={selectedAnalysisId}
+                      gapReason={mitigationGapReason(liveEvidenceByKey[part.key])}
+                      updateSelectedMitigation={updateSelectedMitigation} openSupplyDrawer={openSupplyDrawer} />)}</tbody>
                   </table>
                 </div>
               ) : <EmptyState icon="risk" title={activeTab === "shortfall" ? "No shortfall or at-risk parts" : "No parts in this view"} body={activeTab === "unverified" ? "Every listed part has a usable stock quantity in the saved scenario. Review the supplier evidence date before release." : "No BOM components match this category in the selected scenario."} />}

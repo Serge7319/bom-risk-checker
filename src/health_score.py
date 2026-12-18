@@ -45,6 +45,17 @@ def calculate_bom_health_score(results_df: pd.DataFrame) -> dict:
         calculate_risk(row.to_dict())
         for _, row in results_df.iterrows()
     ]
+    return summarize_risk_assessments(assessments)
+
+
+def summarize_risk_assessments(assessments: list[dict]) -> dict:
+    """Summarize already calculated risk assessments without rescoring rows."""
+    if not assessments:
+        return {
+            "health_score": None, "health_status": "No Data",
+            "summary_message": "No BOM data available.",
+            "assessment_coverage": 0.0, "needs_verification_count": 0,
+        }
     complete = [
         bool(item.get("evidence_coverage_complete"))
         and item.get("risk_score") is not None
@@ -59,7 +70,7 @@ def calculate_bom_health_score(results_df: pd.DataFrame) -> dict:
             "summary_message": (
                 f"An overall health score is withheld because exact-part supplier evidence, "
                 f"inventory coverage, or configured-source checks are incomplete for "
-                f"{needs_verification_count} of {len(results_df)} component(s)."
+                f"{needs_verification_count} of {len(assessments)} component(s)."
             ),
             "assessment_coverage": coverage,
             "needs_verification_count": needs_verification_count,

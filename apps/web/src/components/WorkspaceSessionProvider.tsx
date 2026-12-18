@@ -1,0 +1,55 @@
+"use client";
+
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { getSession, LEGACY_SESSION_KEY, SESSION_KEY, type Session } from "@/lib/api";
+import { getSupabaseBrowserClient } from "@/lib/supabase";
+
+type SessionState = { session: Session | null; initialized: boolean; reason?: string };
+const SessionContext = createContext<SessionState>({ session: null, initialized: false });
+
+export function WorkspaceSessionProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<SessionState>({ session: null, initialized: false });
+  useEffect(() => {
+    const sync = () => setState({ session: getSession(), initialized: true });
+    sync();
+    const storage = (event: StorageEvent) => {
+      if (event.key === null || event.key === SESSION_KEY || event.key === LEGACY_SESSION_KEY) sync();
+    };
+    window.addEventListener("storage", storage);
+    window.addEventListener("cadivor-session-updated", sync);
+    return () => {
+      window.removeEventListener("storage", storage);
+      window.removeEventListener("cadivor-session-updated", sync);
+    };
+  }, []);
+  const signedIn = Boolean(state.session);
+  useEffect(() => {
+    if (!signedIn) return;
+    const client = getSupabaseBrowserClient();
+    if (!client) return;
+    const { data } = client.auth.onAuthStateChange((_event, authSession) => {
+      window.setTimeout(() => {
+        const current = getSession();
+        if (!current) {
+          setState({ session: null, initialized: true });
+          return;
+        }
+        const authUser = authSession?.user;
+        const matches = Boolean(authUser && (current.user_id
+          ? current.user_id === authUser.id
+          : current.email.trim().toLowerCase() === (authUser.email || "").trim().toLowerCase()));
+        if (matches) return;
+        window.localStorage.removeItem(SESSION_KEY);
+        window.localStorage.removeItem(LEGACY_SESSION_KEY);
+        setState({ session: null, initialized: true, reason: "session-refresh" });
+      }, 0);
+    });
+    return () => data.subscription.unsubscribe();
+  }, [signedIn]);
+  const value = useMemo(() => state, [state]);
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+}
+
+export function useWorkspaceSession() {
+  return useContext(SessionContext);
+}
