@@ -104,6 +104,7 @@ from apps.api import subscription_billing_service  # noqa: E402
 from apps.api import team_service  # noqa: E402
 from apps.api.team_service import TeamError  # noqa: E402
 from apps.api.evidence_contract import annotate_report_parts  # noqa: E402
+from apps.api.decision_risk import annotate_with_decisions  # noqa: E402
 from apps.api.comparison_snapshot_trust import (  # noqa: E402
     attach_snapshot_token,
     materialize_snapshot_for_reuse,
@@ -1676,7 +1677,7 @@ def reports_csv_get(request: Request) -> Response:
         return _json({"detail": str(exc)}, 503)
     if not report:
         return _json({"detail": "Report not found"}, 404)
-    export_report = annotate_report_parts(report)
+    export_report = annotate_with_decisions(report, get_store(), ctx["workspace_id"], analysis_id)
     payload, media_type, _ = build_report_export(export_report, "csv")
     return Response(
         payload,
@@ -1703,9 +1704,9 @@ def reports_get(request: Request) -> JSONResponse:
         return _json({"detail": str(exc)}, 503)
     if not report:
         return _json({"detail": "Report not found"}, 404)
-    enriched = annotate_report_parts(report)
     try:
         workspace_store = get_store()
+        enriched = annotate_with_decisions(report, workspace_store, ctx["workspace_id"], analysis_id)
         enriched["supply_scenarios"] = workspace_store.list_supply_scenarios(
             workspace_id=ctx["workspace_id"], analysis_id=analysis_id
         )
@@ -1736,7 +1737,7 @@ def reports_export(request: Request) -> Response:
     if file_format not in {"pdf", "csv", "xlsx", "plm-csv"}:
         return _json({"detail": "Choose one of the supported export formats: PDF, Excel, or CSV; PLM/ERP CSV is also available."}, 400)
 
-    export_report = annotate_report_parts(report)
+    export_report = annotate_with_decisions(report, get_store(), ctx["workspace_id"], analysis_id)
     try:
         payload, media_type, extension = build_report_export(export_report, file_format)
     except ValueError as exc:
@@ -1841,9 +1842,9 @@ async def reports_build_post(request: Request) -> Response:
                 return _json({"detail": "Only revisions from the same BOM can be compared."}, 400)
         if options["scope"] == "rollup" and not bool((report.get("hierarchy") or {}).get("has_hierarchy")):
             return _json({"detail": "This BOM does not contain a multi-level assembly to roll up."}, 400)
-        export_report = await run_in_threadpool(annotate_report_parts, report)
+        export_report = await run_in_threadpool(annotate_with_decisions, report, get_store(), ctx["workspace_id"], source_id)
         if comparison is not None:
-            comparison = await run_in_threadpool(annotate_report_parts, comparison)
+            comparison = await run_in_threadpool(annotate_with_decisions, comparison, get_store(), ctx["workspace_id"], comparison_id)
         payload, media_type, extension, options = await run_in_threadpool(
             build_guided_report, export_report, body, comparison=comparison
         )
@@ -2201,6 +2202,7 @@ _DECISION_LABELS = {
     "retain_current_part": "Retain current part",
     "defer_for_validation": "Defer pending validation",
     "accept_residual_risk": "Accept residual risk",
+    "override_safe": "Override safe",
 }
 
 _DECISION_VALIDATION_CHECKS = {
@@ -2665,6 +2667,7 @@ async def decision_records_post(request: Request) -> JSONResponse:
         "hold_for_review",
         "retain_current_part",
         "accept_residual_risk",
+        "override_safe",
     }
     is_single_part_decision = (
         decision in single_part_decisions
