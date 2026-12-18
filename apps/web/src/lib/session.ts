@@ -31,7 +31,7 @@ export function useRequireSession(): Session | null {
   const router = useRouter();
   const { session, initialized, reason } = useWorkspaceSession();
   useEffect(() => {
-    if (initialized && !session) router.replace(loginHrefForCurrentRoute(reason));
+    if (initialized && !session) router.replace(reason ? loginHrefForCurrentRoute(reason) : loginHrefForCurrentRoute());
   }, [initialized, session, reason, router]);
   return session;
 }
