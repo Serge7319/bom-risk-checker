@@ -60,3 +60,45 @@ test("risk override permits the original only with usable stock and price", () =
   assert.equal(buildBuyingPlan([{ key: "A", eligible: false,
     options: [{ ...original, isApprovedAlternate: true, approvedAlternateMpn: "ALT" }] }], "resilient").ready, 0);
 });
+
+test("compares exact baskets and counts only selected supplier lines", async () => {
+  const { buyingVendorSplit, compareBuyingPlans, hasAlternateExecutableOffers, formatBuyingPlanDelta } =
+    await import("../src/lib/buyingStrategies.ts");
+  const limited = [
+    { key: "A", eligible: true, options: [offer("Digi-Key", 10, 8)] },
+    { key: "B", eligible: true, options: [offer("Mouser", 9, 4)] },
+    { key: "C", eligible: false, options: [offer("Newark", 1, 1)] },
+  ];
+  const baseline = buildBuyingPlan(limited, "low-cost");
+  const fast = buildBuyingPlan(limited, "fastest");
+  assert.deepEqual(buyingVendorSplit(baseline), ["1 DigiKey", "1 Mouser"]);
+  assert.equal(compareBuyingPlans(fast, baseline).sameBasket, true);
+  assert.equal(hasAlternateExecutableOffers(limited, baseline), false);
+  assert.equal(formatBuyingPlanDelta(compareBuyingPlans(fast, baseline)), "$0.00 · 0 wks lead time");
+});
+
+test("reports cost and max-lead deltas and detects distinct offers at the same vendor", async () => {
+  const { compareBuyingPlans, hasAlternateExecutableOffers, formatBuyingPlanDelta } =
+    await import("../src/lib/buyingStrategies.ts");
+  const rows = [{ key: "A", eligible: true, options: [offer("DigiKey", 10, 4), offer("DigiKey", 10.04, 2)] }];
+  const baseline = buildBuyingPlan(rows, "low-cost");
+  const fast = buildBuyingPlan(rows, "fastest");
+  const delta = compareBuyingPlans(fast, baseline);
+  assert.equal(delta.sameBasket, false);
+  assert.equal(formatBuyingPlanDelta(delta), "+$0.04 · -2 wks lead time");
+  assert.equal(hasAlternateExecutableOffers(rows, baseline), true);
+});
+
+test("does not claim a basket or lead delta when coverage or evidence differs", async () => {
+  const { compareBuyingPlans, formatBuyingPlanDelta } = await import("../src/lib/buyingStrategies.ts");
+  const baseline = buildBuyingPlan([{ key: "A", eligible: true, options: [offer("DigiKey", 10, 4)] }], "low-cost");
+  const other = buildBuyingPlan([{ key: "B", eligible: true, options: [offer("DigiKey", 10, 4)] }], "fastest");
+  assert.equal(compareBuyingPlans(other, baseline).sameBasket, false);
+  assert.equal(compareBuyingPlans(other, baseline).costDeltas, null);
+  const unknown = buildBuyingPlan([{ key: "A", eligible: true, options: [offer("DigiKey", 10, null, { leadTimeVerified: false })] }], "fastest");
+  assert.match(formatBuyingPlanDelta(compareBuyingPlans(unknown, baseline)), /Lead-time delta unverified/);
+  const euro = buildBuyingPlan([{ key: "A", eligible: true, options: [offer("DigiKey", 10, 4, { currency: "EUR" })] }], "fastest");
+  assert.equal(compareBuyingPlans(euro, baseline).costDeltas, null);
+  const empty = buildBuyingPlan([], "low-cost");
+  assert.equal(compareBuyingPlans(empty, empty).sameBasket, false);
+});
