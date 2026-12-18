@@ -7,6 +7,8 @@ export type PortfolioPart = {
   mpn: string; manufacturer?: string; projects: number; quantity: number | null;
   risk_score: number | null; obsolete: boolean; nrnd: boolean; active: boolean;
   stock: number | null; sources: number | null; lead_weeks: number | null;
+  lifecycle_status?: string; datasheet_urls?: string[];
+  pooling_opportunity?: { supplier: string; currency: string; savings: number } | null;
   affected: Array<{ project_id: string; analysis_id: string; project: string }>;
 };
 export type PortfolioSummary = {

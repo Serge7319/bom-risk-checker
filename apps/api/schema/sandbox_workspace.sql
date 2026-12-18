@@ -625,3 +625,47 @@ CREATE INDEX IF NOT EXISTS migration_decision_records_ws_analysis_part_idx
 
 -- Editable display labels leave the immutable revision identifier and evidence untouched.
 ALTER TABLE migration_analyses ADD COLUMN IF NOT EXISTS display_name TEXT;
+
+-- Keep portfolio lifecycle projections in sync with saved, identity-matched
+-- supplier refreshes. A conflict remains unverified until it is resolved.
+CREATE OR REPLACE FUNCTION cadivor_project_portfolio_lifecycle(wid TEXT, aid TEXT, report JSONB)
+RETURNS void LANGUAGE sql AS $$
+  UPDATE migration_portfolio_parts p SET lifecycle = CASE
+    WHEN e.value->>'lifecycle_conflict' = 'true' OR raw.part->>'lifecycle_conflict' = 'true'
+      THEN 'Unverified'
+    ELSE coalesce(nullif(CASE WHEN e.value->>'stock_verified' = 'true'
+        OR e.value->>'supplier_data_verified' = 'true' THEN e.value->>'lifecycle_status' END, ''),
+      nullif(raw.part->>'lifecycle_status',''), nullif(raw.part->>'Lifecycle Status',''),
+      nullif(raw.part->>'Lifecycle',''), nullif(raw.part->>'lifecycle',''), 'Unverified')
+    END
+  FROM migration_portfolio_parts line
+  CROSS JOIN LATERAL (SELECT report->'parts'->(line.line_no::int - 1) AS part) raw
+  LEFT JOIN LATERAL (
+    SELECT value FROM jsonb_each(CASE WHEN jsonb_typeof(report->'supply_risk_live_evidence') = 'object'
+      THEN report->'supply_risk_live_evidence' ELSE '{}'::jsonb END)
+    WHERE key = regexp_replace(lower(line.mpn), '[^a-z0-9]', '', 'g') || '::' ||
+      lower(trim(coalesce(line.manufacturer,'')))
+    LIMIT 1
+  ) e ON true
+  WHERE p.workspace_id = wid AND p.analysis_id = aid AND line.workspace_id = p.workspace_id
+    AND line.analysis_id = p.analysis_id AND line.line_no = p.line_no;
+$$;
+CREATE OR REPLACE FUNCTION cadivor_portfolio_lifecycle_sync() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM cadivor_project_portfolio_lifecycle(NEW.workspace_id, NEW.id, NEW.payload);
+  RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS cadivor_portfolio_report_z_lifecycle ON migration_reports;
+CREATE TRIGGER cadivor_portfolio_report_z_lifecycle AFTER INSERT OR UPDATE OF payload ON migration_reports
+  FOR EACH ROW EXECUTE FUNCTION cadivor_portfolio_lifecycle_sync();
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(706274319);
+  IF NOT EXISTS (SELECT 1 FROM migration_projection_versions WHERE name = 'portfolio_lifecycle_v2') THEN
+    PERFORM cadivor_project_portfolio_lifecycle(workspace_id, id, payload) FROM migration_reports;
+    INSERT INTO migration_projection_versions(name) VALUES ('portfolio_lifecycle_v2');
+  END IF;
+END
+$$;

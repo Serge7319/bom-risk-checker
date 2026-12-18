@@ -4509,6 +4509,39 @@ async def supply_risk_scenarios(request: Request) -> JSONResponse:
     return _json({"ok": True, "scenario": saved}, 201)
 
 
+async def portfolio_candidates_post(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    if not plan_limits.effective_plan(ctx).get("datasheet_comparison"):
+        return _json({"detail": "Component qualification is not included in this account's entitlements."}, 402)
+    try:
+        body = await request.json()
+        analysis_id = str(body.get("analysis_id") or "").strip()
+        mpn = str(body.get("mpn") or "").strip()
+        if not analysis_id or not mpn or len(mpn) > 160:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        return _json({"detail": "Select a saved component."}, 400)
+    try:
+        report = await run_in_threadpool(_get_visible_report, analysis_id, workspace_id=ctx["workspace_id"])
+    except WorkspaceAccessError:
+        report = None
+    if not report:
+        return _json({"detail": "Report not found"}, 404)
+    part = next((p for p in report.get("parts") or [] if isinstance(p, dict) and
+                 str(p.get("mpn") or p.get("MPN") or p.get("Part Number") or "").strip().casefold() == mpn.casefold()), None)
+    if not part:
+        return _json({"detail": "Component not found in this revision."}, 404)
+    from apps.api.portfolio_candidates import discover
+    try:
+        candidates = await run_in_threadpool(discover, part, mpn)
+    except Exception:
+        logging.exception("Portfolio candidate lookup failed")
+        return _json({"detail": "Supplier candidate lookup is temporarily unavailable. Retry or enter an MPN for comparison."}, 503)
+    return _json({"ok": True, "candidates": candidates})
+
+
 @offload_sync_handler
 def portfolio_details_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
@@ -8283,6 +8316,7 @@ app = Starlette(
         Route("/tools/supply-risk/export/{format}", supply_risk_export, methods=["POST"]),
         Route("/tools/supply-risk/scenarios", supply_risk_scenarios, methods=["GET", "POST"]),
         Route("/api/portfolio/details", portfolio_details_get, methods=["GET"]),
+        Route("/api/portfolio/candidates", portfolio_candidates_post, methods=["POST"]),
         Route("/api/portfolio/summary", portfolio_summary_get, methods=["GET"]),
         Route("/tools/portfolio", portfolio_get, methods=["GET"]),
         Route("/tools/portfolio/recalculate-health", portfolio_health_recalculate_post, methods=["POST"]),

@@ -46,3 +46,9 @@
 @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
 .modal { width: min(900px, 94vw); min-width: 0; height: min(850px, 92vh); border-radius: 16px; }
 .cardHead { display: grid; gap: 3px; }
+.suggestions { display: grid; gap: 8px; }
+.suggestions h4, .suggestions p { margin: 0; }
+.suggestion { display: grid; gap: 3px; text-align: left; border: 1px solid #dbe4ef; border-radius: 9px; padding: 10px 12px; background: #fff; color: #203a5c; cursor: pointer; }
+.suggestion:hover, .suggestion:focus-visible { background: #eff6ff; border-color: #93b7ef; }
+.suggestion small { color: #61738c; }
+.table a { color: #245caf; }

@@ -168,4 +168,4 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install pytest streamlit==1.60.0 'psycopg[binary]>=3.1,<4'
-      - run: python -m pytest tests/test_supplier_request_manager.py tests/test_supply_refresh_jobs.py tests/test_portfolio_summary.py tests/test_report_directory.py -q
+      - run: python -m pytest tests/test_supplier_request_manager.py tests/test_supply_refresh_jobs.py tests/test_portfolio_summary.py tests/test_portfolio_drawers.py tests/test_report_directory.py -q

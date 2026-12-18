@@ -23,7 +23,7 @@ WITH /* REPORT_PRICING */, history AS (
     sum(quantity) AS quantity, max(risk_score) AS risk_score,
     bool_or(lower(coalesce(lifecycle,'')) ~ 'obsolete|eol|discontinued') AS obsolete,
     bool_or(lower(coalesce(lifecycle,'')) ~ 'nrnd|not recommended') AS nrnd,
-    bool_and(lower(coalesce(lifecycle,'')) ~ '^active') AS active,
+    bool_and(lower(coalesce(lifecycle,'')) ~ '^(active|in production)([^a-z]|$)') AS active,
     min(stock) AS stock, min(supplier_count) AS sources, max(lead_weeks) AS lead_weeks,
     jsonb_agg(DISTINCT jsonb_build_object('project_id', project_id, 'analysis_id', analysis_id,
       'project', project)) AS affected
@@ -47,7 +47,7 @@ WITH /* REPORT_PRICING */, history AS (
     count(*) FILTER (WHERE l.quantity > 0 AND pr.price > 0) AS priced, count(*) AS lines
   FROM lines l LEFT JOIN priced_lines pr ON pr.analysis_id = l.analysis_id AND pr.line_no = l.line_no
 ), shared AS (
-  SELECT * FROM parts WHERE projects >= 2 ORDER BY projects DESC, risk_score DESC NULLS LAST, mpn
+  SELECT * FROM parts WHERE projects >= 2 ORDER BY quantity DESC NULLS LAST, projects DESC, mpn
 ), decisions AS (
   SELECT count(*) FILTER (WHERE coalesce(d.payload->>'decision', d.payload->>'decision_type') = 'approve_alternate') AS approved,
     count(*) AS recorded
