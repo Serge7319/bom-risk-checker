@@ -1,125 +1,79 @@
-# December 18 sidebar release gate
+# December 18 release gate audit
 
-## Initial production checks
+**Gate blocked. Customer onboarding must wait.** Sidebar PR #862 and follow-ups
+#863 and #864 merged. Railway reported SUCCESS for both web and API at
+`0ffe2f6` after #864. Tests and a production Next build passed. CI regression
+and Postgres jobs passed.
 
-PR #862 deployed successfully to the Railway web service. The authenticated
-workspace showed the three sidebar groups and the admin link for an administrator.
-The sidebar accordion opened and remained open across navigation. The report grid
-on a 1348 × 936 viewport had nine cards within the viewport, with distinct
-detail views and the top-risk card opening component review.
+## Production scorecard
 
-The named test BOM `cadivor_test_bom_10_parts` created revision C from B.
-The duplicate C preflight rejected the name with a suggestion for D before
-analysis. The new revision took approximately 34 seconds. The report builder
-produced an 11-row CSV with 85 columns and one header row. The SPY-8 decision
-view showed Engineer Verified, the multi-alternate badge, and an internal
-record with a print action. Its revision editor displayed both primary choices
-and stated that other candidates remain linked as backups. Those decisions
-belonged to a prior revision, so a new approved backup was not saved.
+Measurements are single-browser samples. Document load runs from navigation to
+usable data and two animation frames. Browser cache was not cleared, so fully
+cold-cache performance remains unverified. Warm switches are the second pass
+through all five sidebar links. The app logs timing only when
+`?releaseTiming=1` is enabled. No timings are sent to the server.
 
-The public audit accepted a synthetic two-part CSV and displayed a preview.
-Share-link creation displayed Copied with no raw clipboard error. Email
-validation and delivery through a completed legal consent flow remain unverified.
+| Page or workflow | Status | Cold load (s) | Cached switch (ms) | Issues and MPN evidence |
+| --- | --- | ---: | ---: | --- |
+| Marketing and Free Audit | ⚠️ | — | — | Synthetic two-part preview and share copy succeeded. Completed email delivery unverified. |
+| Signup and login | ⚠️ | — | — | Forms loaded. Hosted SQL hook rejects Gmail and Yahoo with the requested message; Google redirect/error and consent completion unverified. |
+| Sidebar and Home | ❌ | 5.763 | 59 | Accordions and footer visible. Home exceeds 1.5 s document target. |
+| BOM Analyzer | ✅ | — | — | Continue review and centered preflight checked. Live progress observed during 10-part revision. |
+| Saved BOM report | ✅ | — | — | All nine cards fit at 1348 × 936. Nine distinct detail views opened. |
+| Component resolution and EDR | ✅ | — | — | MPU-6050 comparison and prefilled replacement handoff worked. ERJ-3GEYJ103V showed Engineer Verified, +1 more and internal record. |
+| Revision creation | ⚠️ | — | — | Test revision C saved from B. Duplicate C rejected before analysis with D suggested. Two primary choices shown; persistence of a newly approved backup unverified. |
+| Reports and exports | ❌ | 1.590 | 53 | Document exceeds 1.5 s. Custom PDF, three-sheet XLSX and single-header CSV downloaded. Export now defaults to open rev C. |
+| Cost Optimization | ⚠️ | — | 42 | Saved simulation checkbox updated in 42 ms. Build quantity can require an API recalculation, not fully timed. |
+| Supply Risk Scenario | ⚠️ | — | — | Build-quantity input paint 7 ms. New snapshot requires Simulate; test selection had no eligible mitigation checkbox. |
+| Procurement Advisor | ✅ | — | 90 | Priority 27 ms, checkbox 20 ms, quantity 27 ms through two animation frames. SPY-8 PO CSV and RFQ CSV downloaded. |
+| Find a replacement | ✅ | — | — | MPU-6050 and manufacturer prefilled; MPU-6050A returned to comparison. |
+| Compare Parts | ✅ | — | — | Route loaded. |
+| Monitoring | ❌ | — | — | 10-part refresh completed in about 10–14 s with 8 verified. 50-part refresh took about 83–86 s with 46 verified; progress and count displayed. |
+| Portfolio Intelligence | ❌ | 1.729 | 49 | Unique active projects displayed. Document exceeds 1.5 s in final sample. An earlier sample was 1.375 s. |
+| Admin | ✅ | — | — | Four tabs, activity/sign-in fallback and exact-filter CSV with 13 columns checked. |
+| Ask Cadivor | ✅ | — | — | Route loaded. |
+
+Status describes the checked workflow. A page with unmeasured behavior remains
+partial. Full-page spinner flashes were not independently instrumented. The
+five warmed switches met the 300 ms threshold after #864.
 
 ## Release blockers and reproduction
 
-### Live supplier refresh exceeded the gate
+### 50-part supplier refresh
 
-1. Sign in and open Monitoring for `cadivor_test_bom_10_parts`.
-2. Select Refresh supplier data and observe the result and last-refresh time.
-3. Repeat on SPY-1 / ADFC with 50 parts.
+1. Open Monitoring for SPY-1 / ADFC with 50 tracked components.
+2. Select Refresh supplier data and observe the progress bar and count.
+3. Wait for completion. The final run started at 5:23:42 PM Eastern and the
+   displayed refresh timestamp was 5:25:05 PM Eastern. Browser observation
+   completed at about 86 s. The target is under 45 s.
+4. The UI reported 46 verified parts and 17 parts with incomplete provider
+   evidence. Provider failures are not equivalent to no matching part.
 
-The 10-part refresh ran approximately 25 seconds and saved evidence for 8
-parts. The 50-part refresh ran approximately 132 seconds and saved evidence for
-46 parts. The latter displayed only “Checking suppliers…” during execution.
-Times are calculated from browser click timestamps and the displayed completion
-timestamps, which have one-second precision. The thresholds are 20 and 45 seconds.
+The bounded worker pool, MPN deduplication and zero bulk retry backoff did not
+meet the target. Profile supplier response and persistence latency before
+changing concurrency. Provider limits and exact identity checks must remain
+in place. Do not mark a timed-out lookup as verified.
 
-The implementation used sequential lookups and performed synchronous work in
-the async API handler. The remediation uses a bounded six-worker pool,
-deduplicates MPNs, executes work in a background job, and exposes authenticated,
-workspace-scoped progress. Provider pacing and identity validation remain in
-place. Retest both sizes against production after deploying the API and web
-services. Provider rate limits and outages can still prevent meeting the gate.
+### Cold document loads
 
-### Admin last-active display
+1. Open Home, Reports and Portfolio in fresh browser documents with
+   `?releaseTiming=1`.
+2. Read the `[cadivor-release-timing]` document events in the console.
+3. The final samples were 5.763 s, 1.590 s and 1.729 s respectively.
+   Repeat with a genuinely empty browser cache and representative load.
 
-1. Open Admin and select View profile for an account with a recent sign-in.
-2. Compare the overview activity time with the account field.
+### Work-email and remaining checks
 
-A duplicate account field displayed an older timestamp. The remediation
-selects the latest valid activity or sign-in timestamp and removes the
-duplicate field. The CSV export uses the same fallback.
+The hosted `public.cadivor_valid_work_email` and
+`public.cadivor_before_user_created` functions exist. The
+`cadivor_work_email_guard` trigger is enabled. Read-only SQL tests accepted
+an example work domain and rejected Gmail, Yahoo and Mailinator. The hook
+returned the friendly HTTP 400 error for Gmail and Yahoo. This does not verify
+that the hosted Auth hook is selected in Dashboard or that Google OAuth
+renders the same error. Complete an authorized test-account OAuth and email
+confirmation journey with a controlled inbox. Confirm a newly approved AVL
+backup persists in a new revision. Measure complete cost recalculation and
+eligible supply mitigation toggles.
 
-### Navigation timing evidence
-
-Initial browser automation timings include tool transport and are unsuitable
-for the 300 ms rendering gate. To measure in the application, open a workspace
-page with `?releaseTiming=1` and inspect the browser console for
-`[cadivor-release-timing]`. Sidebar measurements run from the link click to
-two animation frames after the view has usable data. Document measurements
-include navigation type and transferred document bytes. A document measurement
-alone does not establish a fully cold browser cache. Disable with
-`?releaseTiming=0`. No measurements are sent to a server.
-
-## Production retest after PR #863
-
-Both Railway services reported SUCCESS for commit `b9c6df9`. The following
-results were observed in the authenticated production browser on December 18.
-Document timings include app data readiness and two animation frames. Browser
-cache was not cleared, so these are document-navigation samples and the fully
-cold-cache gate remains unverified. Sidebar timings are the second warmed pass,
-measured in the app from click to usable data and two animation frames.
-
-| Page or workflow | Status | Document load (s) | Cached switch (ms) | Evidence and issues |
-| --- | --- | ---: | ---: | --- |
-| Marketing and Free Audit | Partial | — | — | Synthetic audit preview and copy succeeded; completed email confirmation and delivery unverified |
-| Signup and login | Partial | — | — | Forms loaded; Google consumer rejection and completed signup unverified because consent was not submitted |
-| Home | Fail | 4.449 | 64 | Document exceeds 1.5 s |
-| Sidebar | Pass | — | — | Accordion groups and admin visibility checked |
-| BOM Analyzer | Pass | — | — | Continue review rendered and preflight centered; revision analysis progressed |
-| Saved BOM report | Pass | — | — | Nine cards fit at 1348 × 936 and distinct drawers opened |
-| Component resolution and EDR | Pass | — | — | MPU-6050 comparison and replacement handoff; ERJ-3GEYJ103V showed Engineer Verified, +1 more and internal record |
-| Revision creation | Pass | — | — | Test rev C saved from B; duplicate C rejected with D suggestion before analysis; multi-alternate selector verified, saved backup on a new approval unverified |
-| Reports and exports | Pass | 1.763 | 60 | Document exceeds 1.5 s. Custom PDF, three-sheet XLSX and single-header CSV generated; revision picker initially selected A on a C report |
-| Cost Optimization | Partial | — | 61 | Warm switch passed; simulation latency not measured reliably |
-| Supply Risk Scenario | Partial | — | — | Build quantity and stress scenario updated; no eligible mitigation checkbox in test selection |
-| Procurement Advisor | Fail | — | 1410 | Warm switch exceeds 300 ms; PO CSV and RFQ CSV downloaded from SPY-8 |
-| Find a replacement | Pass | — | — | MPU-6050 prefilled and searched; MPU-6050A returned to comparison |
-| Compare Parts | Pass | — | — | Route loaded |
-| Monitoring | Fail | — | — | 10 parts took 19.674 s with 8 verified; 50 took 77.716 s with 44 verified. Progress percent was visible |
-| Portfolio Intelligence | Pass | 1.375 | 53 | Unique active projects displayed |
-| Admin | Pass | — | — | Four tabs, last sign-in/activity fallback and exact-filter CSV with 13 columns checked |
-| Ask Cadivor | Pass | — | — | Route loaded |
-
-Document samples for Home and Reports exceed the target, and Portfolio has only
-an uncontrolled-cache sample. Status on individual functional rows describes
-the checks performed; the separate release gate remains blocked.
-
-### Reproduction and follow-up
-
-1. Open `/?releaseTiming=1`, then visit each sidebar route twice. Inspect
-   `[cadivor-release-timing]` console messages. On the second pass, Procurement
-   took 1410 ms. Reports, Portfolio, Cost and Home took 60, 53, 61 and 64 ms.
-   Full-page spinner flashes were not instrumented independently.
-2. Open Monitoring for SPY-1 / ADFC, select Refresh supplier data and wait for
-   completion. The 50-part refresh took approximately 77.7 s and displayed
-   progress. Some Mouser lookups failed. A separate 10-part test took 19.7 s
-   with two unverified parts.
-3. Open revision C of `cadivor_test_bom_10_parts`, then Export report. The
-   builder initially selected revision A. Select C explicitly to avoid exporting
-   the wrong revision.
-
-The follow-up change retains Procurement results across navigation, restores
-the default Cost selection, selects the current report revision in the export
-builder, and avoids per-provider retry backoff in bulk monitoring. Rate limits
-and identity checks remain enforced. Retest after deployment. Provider failures
-must remain visible.
-
-## Gate status
-
-**Blocked.** Do not start customer onboarding. Retest the 50-part refresh and
-cached Procurement switch after deployment. Complete the cold-cache, spinner,
-simulation timing, work-email Google rejection and confirmation-delivery checks.
-Verify a newly approved AVL backup survives revision creation. Any remaining
-failure or partial on a mandatory gate must be resolved before release.
+Do not start customer onboarding until all mandatory checks pass. Disable
+browser timing with `?releaseTiming=0`.
