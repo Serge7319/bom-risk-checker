@@ -10,6 +10,10 @@ export type BasketOffer = {
   leadTimeWeeks: number | null;
   leadTimeVerified: boolean;
   verified: boolean;
+  source?: string;
+  sourceUrl?: string;
+  quoteReference?: string;
+  priceBreakQuantity?: number | null;
   isApprovedAlternate?: boolean;
   approvedAlternateMpn?: string;
   approvedAlternateManufacturer?: string;
@@ -151,4 +155,78 @@ export function buildBuyingPlan(lines: BasketLine[], strategy: BuyingStrategy): 
   return { strategy, offers, ready: offers.size, suppliers: assigned.size, totals, maxLead, leadComplete,
     backedUp: rows.filter(r => new Set(r.options.map(supplierKey)).size >= 2).length,
     consolidationExact: exact };
+}
+
+/** Display names for distributors that appear under several spellings. */
+export function buyingSupplierLabel(value: string): string {
+  const label = value.trim();
+  const key = label.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (key.includes("digikey")) return "DigiKey";
+  if (key.includes("mouser")) return "Mouser";
+  if (key.includes("newark")) return "Newark";
+  return label || "Other";
+}
+
+/** Compare the selected offer on each line, including its purchasing terms. */
+export function buyingOfferIdentity(offer: BasketOffer): string {
+  return JSON.stringify([
+    buyingSupplierLabel(offer.supplier).toLowerCase(),
+    offer.currency.trim().toUpperCase(), offer.purchaseQuantity, offer.extendedPrice,
+    offer.priceBreakQuantity ?? null, offer.sourceUrl?.trim() || "",
+    offer.quoteReference?.trim() || "", offer.source?.trim() || "",
+    offer.leadTimeVerified ? offer.leadTimeWeeks : null,
+    offer.isApprovedAlternate === true, offer.approvedAlternateMpn?.trim().toUpperCase() || "",
+    offer.approvedAlternateManufacturer?.trim().toLowerCase() || "", offer.approvedDecisionId || "",
+  ]);
+}
+
+export function buyingVendorSplit(plan: BasketPlan): string[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const offer of plan.offers.values()) {
+    const label = buyingSupplierLabel(offer.supplier);
+    const key = label.toLowerCase();
+    const entry = counts.get(key) || { label, count: 0 };
+    entry.count++;
+    counts.set(key, entry);
+  }
+  return [...counts.values()]
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .map(({ label, count }) => `${count} ${label}`);
+}
+
+export function compareBuyingPlans(plan: BasketPlan, baseline: BasketPlan) {
+  const sameLines = baseline.ready > 0 && plan.offers.size === baseline.offers.size
+    && [...baseline.offers.keys()].every(key => plan.offers.has(key));
+  const sameBasket = sameLines && [...baseline.offers].every(([key, offer]) =>
+    buyingOfferIdentity(offer) === buyingOfferIdentity(plan.offers.get(key)!));
+  const sameCurrencies = sameLines && [...baseline.offers].every(([key, offer]) =>
+    offer.currency.trim().toUpperCase() === plan.offers.get(key)!.currency.trim().toUpperCase());
+  // Match the cents displayed on the cards and never convert currencies implicitly.
+  const costDeltas = sameCurrencies ? Object.fromEntries(Object.keys(baseline.totals).sort().map(currency => [
+    currency, (Math.round((plan.totals[currency] || 0) * 100) - Math.round((baseline.totals[currency] || 0) * 100)) / 100,
+  ])) : null;
+  const leadDelta = sameLines && plan.leadComplete && baseline.leadComplete
+    && plan.maxLead !== null && baseline.maxLead !== null ? plan.maxLead - baseline.maxLead : null;
+  return { sameBasket, costDeltas, leadDelta };
+}
+
+export function hasAlternateExecutableOffers(lines: BasketLine[], baseline: BasketPlan): boolean {
+  return lines.some(line => {
+    const chosen = baseline.offers.get(line.key);
+    return chosen && line.options.some(offer => canUseBuyingOffer(line, offer)
+      && buyingOfferIdentity(offer) !== buyingOfferIdentity(chosen));
+  });
+}
+
+export function formatBuyingPlanDelta(comparison: ReturnType<typeof compareBuyingPlans>): string {
+  const { costDeltas, leadDelta } = comparison;
+  const costs = costDeltas ? Object.entries(costDeltas).map(([currency, amount]) => {
+    const sign = amount > 0 ? "+" : amount < 0 ? "-" : "";
+    const value = Math.abs(amount).toFixed(2);
+    return currency === "USD" ? `${sign}$${value}` : `${sign}${currency} ${value}`;
+  }) : ["Cost delta unavailable"];
+  const weeks = leadDelta === null ? null : Number(leadDelta.toFixed(1));
+  const lead = weeks === null ? "Lead-time delta unverified"
+    : `${weeks > 0 ? "+" : weeks < 0 ? "-" : ""}${Math.abs(weeks)} wks lead time`;
+  return [...costs, lead].join(" · ");
 }

@@ -20,7 +20,10 @@ import {
   type ProcurementQuote,
 } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
-import { buildBuyingPlan, canUseBuyingOffer, type BuyingStrategy } from "@/lib/buyingStrategies";
+import {
+  buildBuyingPlan, buyingVendorSplit, canUseBuyingOffer, compareBuyingPlans,
+  formatBuyingPlanDelta, hasAlternateExecutableOffers, type BuyingStrategy,
+} from "@/lib/buyingStrategies";
 import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { PAGE_META } from "@/lib/routes";
 import { readLastAnalysis, useRequireSession } from "@/lib/session";
@@ -964,6 +967,9 @@ function ProcurementPageInner() {
     return Object.fromEntries((["low-cost", "fastest", "resilient"] as BuyingStrategy[])
       .map(strategy => [strategy, buildBuyingPlan(lines, strategy)])) as Record<BuyingStrategy, ReturnType<typeof buildBuyingPlan>>;
   }, [procurementLines]);
+  const lowCostPlan = strategyPlans["low-cost"];
+  const alternateOffersAvailable = hasAlternateExecutableOffers(procurementLines, lowCostPlan);
+  const blockedPlanLines = procurementLines.length - lowCostPlan.ready;
   const autoPlanScope = useRef("");
   useEffect(() => {
     if (!procurementLines.length) return;
@@ -1541,10 +1547,25 @@ function ProcurementPageInner() {
             <div className="cv-buying-strategy-grid">{planChoices.map(({ strategy, label, description }) => {
               const plan = strategyPlans[strategy];
               const total = Object.entries(plan.totals).map(([currency, amount]) => formatProcurementMoney(amount, currency)).join(" + ") || "No priced lines";
+              const split = buyingVendorSplit(plan);
+              const comparison = compareBuyingPlans(plan, lowCostPlan);
+              const sameBasket = strategy !== "low-cost" && comparison.sameBasket;
               return <article className="cv-cost-kpi" key={strategy}>
                 <span className="cv-cost-kpi-label">{label}</span>
                 <strong className="cv-cost-kpi-value">{total}</strong>
                 <div className="cv-cost-kpi-detail"><span>{plan.suppliers} suppliers</span><span>{plan.ready}/{procurementLines.length} lines ready</span></div>
+                <p><strong>Split:</strong> {split.length ? split.join(" · ") : "No ready lines"}</p>
+                <p>{strategy === "low-cost" ? "Baseline" : `vs. Low-Cost: ${formatBuyingPlanDelta(comparison)}`}</p>
+                {sameBasket ? (
+                  <div>
+                    <span className="cv-cost-pill blue">Same basket as Low-Cost</span>
+                    <p className="cv-small-note">{alternateOffersAvailable
+                      ? "Other executable offers are available, but this strategy selected the same basket."
+                      : `No alternate executable offers exist on the ${lowCostPlan.ready} ready ${lowCostPlan.ready === 1 ? "line" : "lines"}; ${blockedPlanLines > 0
+                        ? "resolve blocked/unverified lines to unlock multi-source splits."
+                        : "additional executable offers are needed for a multi-source split."}`}</p>
+                  </div>
+                ) : null}
                 <p>Max lead: {plan.leadComplete && plan.maxLead !== null ? formatLeadWeeks(plan.maxLead) : "Not fully verified"} · {plan.backedUp} lines with backup sources</p>
                 <small>{description}. Includes eligible, scoped EDR alternates.</small>
                 <button type="button" className="cv-button small secondary" disabled={!plan.ready} onClick={() => {
