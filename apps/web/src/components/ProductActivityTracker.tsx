@@ -1,0 +1,62 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { getSession, sendProductActivity } from "@/lib/api";
+import { getSupabaseBrowserClient } from "@/lib/supabase";
+
+function safePage(path: string): string {
+  return "/" + path.split("/").filter(Boolean)
+    .map(segment => segment.length > 24 || /^[0-9a-f-]{12,}$/i.test(segment) ? "_id" :
+      segment.replace(/[^a-zA-Z0-9_-]/g, "_"))
+    .join("/").slice(0, 159);
+}
+
+export function ProductActivityTracker() {
+  const path = usePathname();
+  const [token, setToken] = useState("");
+  useEffect(() => {
+    const sync = () => setToken(getSession()?.access_token || "");
+    sync();
+    window.addEventListener("cadivor-session-updated", sync);
+    window.addEventListener("storage", sync);
+    const client = getSession() ? getSupabaseBrowserClient() : null;
+    const subscription = client?.auth.onAuthStateChange((_event, session) => {
+      if (session && getSession()) setToken(session.access_token);
+    }).data.subscription;
+    return () => {
+      subscription?.unsubscribe();
+      window.removeEventListener("cadivor-session-updated", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  useEffect(() => {
+    if (!token || !path) return;
+    let session = "";
+    try {
+      session = sessionStorage.getItem("cadivor_product_session") || crypto.randomUUID();
+      sessionStorage.setItem("cadivor_product_session", session);
+    } catch { return; }
+    const page = safePage(path);
+    const send = (event: string, duration_ms = 0) =>
+      sendProductActivity(token, { event, page, session_id: session, duration_ms });
+    send("page_view");
+    if (/cost-optimization|supply-risk|procurement|reports|bom-analyzer/i.test(page)) send("feature_opened");
+    let since = document.visibilityState === "visible" ? Date.now() : 0;
+    const flush = () => {
+      if (since) send("page_duration", Date.now() - since);
+      since = document.visibilityState === "visible" ? Date.now() : 0;
+    };
+    const timer = window.setInterval(flush, 30000);
+    const hide = () => { if (since) send("page_duration", Date.now() - since); since = 0; };
+    document.addEventListener("visibilitychange", flush);
+    window.addEventListener("pagehide", hide);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", flush);
+      window.removeEventListener("pagehide", hide);
+      hide();
+    };
+  }, [path, token]);
+  return null;
+}

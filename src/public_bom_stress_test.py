@@ -1068,7 +1068,7 @@ def capture_lead(report_id: str, address: str, *, source: str = "homepage_stress
         lead_source = "homepage_stress_test"
     try:
         report = (_service_client().table("cadivor_public_bom_stress_tests")
-                  .select("id,row_count,status,work_email,results").eq("id", report_id).single().execute()).data
+                  .select("id,filename,row_count,status,work_email,results").eq("id", report_id).single().execute()).data
         if not report or report["status"] not in {"ready", "lead_captured"} or report.get("work_email") not in (None, email):
             raise StressTestError("This report is no longer available.")
         if report["status"] == "ready":
@@ -1080,6 +1080,7 @@ def capture_lead(report_id: str, address: str, *, source: str = "homepage_stress
         checked = list(report.get("results") or [])
         _service_client().table("cadivor_public_bom_leads").upsert({
             "report_id": report_id, "work_email": email,
+            "filename": report.get("filename"),
             "row_count": report["row_count"], "source": lead_source,
             "high_risk_count": sum(row.get("verified") and row.get("risk") == "High" for row in checked),
             "unverified_count": sum(not row.get("verified") for row in checked),

@@ -4,7 +4,7 @@ import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { TermsAcceptance } from "@/components/TermsAcceptance";
 import { TurnstileWidget } from "@/components/TurnstileWidget";
-import { getSession } from "@/lib/api";
+import { getSession, validateWorkEmail } from "@/lib/api";
 import {
   analyticsSessionId,
   marketingAnalyticsAllowed,
@@ -182,6 +182,7 @@ function PublicBomAuditInner() {
     setLeadBusy(true);
     setLeadError("");
     try {
+      await validateWorkEmail(email);
       const result = await requestPublicBomFullReport({
         reportId: report.id,
         email,
@@ -542,7 +543,7 @@ function PublicBomAuditInner() {
             ) : (
               <form className="cv-public-stress-lead" onSubmit={onLead}>
                 <label>
-                  Email address
+                  Work email address
                   <input
                     type="email"
                     autoComplete="email"

@@ -839,6 +839,8 @@ def ensure_owner_membership(
             "This account is not provisioned for Cadivor. Contact support for access.",
             403,
         )
+    if not existing:
+        require_work_email(email)
     if existing:
         workspace_id = str(existing["workspace_id"])
         existing_name = str(existing.get("workspace_name") or existing["workspace_id"])
@@ -912,6 +914,23 @@ def user_email_verified(user: Any) -> bool:
     return False
 
 
+WORK_EMAIL_MESSAGE = "Please enter a valid work email address to unlock full audit details or create a workspace."
+
+
+def require_work_email(email: str) -> str:
+    """Use the same policy as the Auth hook, including operator exceptions."""
+    normalized = (email or "").strip().lower()
+    if len(normalized) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", normalized):
+        raise AuthError(WORK_EMAIL_MESSAGE, 400)
+    try:
+        allowed = _client().rpc("cadivor_valid_work_email", {"address": normalized}).execute().data
+    except Exception as exc:  # noqa: BLE001
+        raise AuthNotConfiguredError("Work email validation is temporarily unavailable.") from exc
+    if allowed is not True:
+        raise AuthError(WORK_EMAIL_MESSAGE, 400)
+    return normalized
+
+
 def validate_signup_fields(
     email: str,
     password: str,
@@ -923,8 +942,7 @@ def validate_signup_fields(
     email_n = (email or "").strip().lower()
     workspace_n = " ".join((workspace_name or "").split())
     token = (captcha_token or "").strip() or None
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email_n):
-        raise AuthError("Enter a valid email address", 400)
+    email_n = require_work_email(email_n)
     if len(password or "") < 12:
         raise AuthError("Use a password with at least 12 characters", 400)
     if not workspace_n or len(workspace_n) > 80:
@@ -1089,6 +1107,8 @@ def _complete_authenticated_login(
 ) -> dict[str, Any]:
     """Create Cadivor workspace state only after Supabase MFA is satisfied."""
     user_id, user_email = _user_payload(user)
+    if _is_google_user(user) and not get_auth_store().membership_for_user(user_id):
+        raise AuthError("Complete workspace signup before signing in with Google.", 403)
     _require_mfa_step_up(access_token, user_id, force_refresh=True)
     membership = ensure_owner_membership(
         user_id=user_id,
@@ -1148,6 +1168,27 @@ def _complete_authenticated_login(
         "production_auth": True,
         **trial_payload,
     }
+
+
+def _is_google_user(user: Any) -> bool:
+    meta = getattr(user, "app_metadata", None) or (
+        user.get("app_metadata") if isinstance(user, dict) else {}) or {}
+    return meta.get("provider") == "google"
+
+
+def verified_google_user(token: str) -> tuple[str, str]:
+    try:
+        response = _client().auth.get_user(token)
+        user = getattr(response, "user", None)
+    except Exception as exc:  # noqa: BLE001
+        raise AuthError("Invalid Google session.", 401) from exc
+    if not user or not _is_google_user(user) or not user_email_verified(user):
+        raise AuthError("A verified Google session is required.", 403)
+    user_id, email = _user_payload(user)
+    require_work_email(email)
+    _require_mfa_step_up(token, user_id, force_refresh=True)
+    require_active_account(token)
+    return user_id, email
 
 
 def complete_login_session(
@@ -1236,7 +1277,7 @@ def resolve_bearer(access_token: str) -> AuthContext:
         user_id=user_id,
         email=email,
         workspace_name=user_workspace_name(user),
-        allow_create=signup_enabled(),
+        allow_create=signup_enabled() and not _is_google_user(user),
     )
     # Trial / billing provisioning runs only on password sign-in, not here.
     entitlements = account_entitlements(access_token)
