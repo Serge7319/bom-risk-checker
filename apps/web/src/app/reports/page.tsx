@@ -29,6 +29,7 @@ import {
 import { PAGE_META } from "@/lib/routes";
 import { userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
+import { cachedQuery } from "@/lib/queryCache";
 
 function projectNameDraftsFor(projects: Array<Record<string, unknown>>): Record<string, string> {
   const drafts: Record<string, string> = {};
@@ -94,7 +95,19 @@ function ReportsInner() {
 
   useEffect(() => {
     if (!session) return;
-    setBusy(true);
+    const saved = cachedQuery<Awaited<ReturnType<typeof listReports>>>(session.access_token, "/reports");
+    const projects = cachedQuery<Awaited<ReturnType<typeof listProjects>>>(session.access_token, "/projects");
+    if (saved && projects) {
+      setReports(saved.reports || []);
+      setGap(saved.gap || "");
+      setProjects(projects.projects || []);
+      setProjectDrafts(projectNameDraftsFor(projects.projects || []));
+      setBomDrafts(bomNameDraftsFor(projects.projects || []));
+      setBomProjectDrafts(Object.fromEntries((projects.projects || []).flatMap(project =>
+        ((project.boms || []) as Array<Record<string, unknown>>).map(bom =>
+          [String(bom.id || ""), String(project.id || "")] as const))));
+    }
+    setBusy(!(saved && projects));
     Promise.all([
       listReports(session.access_token),
       listProjects(session.access_token),

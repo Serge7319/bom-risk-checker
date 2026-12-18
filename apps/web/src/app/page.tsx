@@ -11,6 +11,7 @@ import { Shell } from "@/components/Shell";
 import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
+import { cachedQuery } from "@/lib/queryCache";
 import "./home-dashboard-fixes.css";
 
 type HomePayload = {
@@ -123,7 +124,9 @@ export default function HomePage() {
   useEffect(() => {
     if (!accessToken) return;
     let active = true;
-    setBusy(true);
+    const cached = cachedQuery<HomePayload>(accessToken, "/workspace/home");
+    if (cached) setData(cached);
+    setBusy(!cached);
     setError("");
     fetchWorkspaceHome(accessToken)
       .then((payload) => {
@@ -163,7 +166,9 @@ export default function HomePage() {
   useEffect(() => {
     if (!accessToken || !data) return;
     let active = true;
-    setMonitoringBusy(true);
+    const cached = cachedQuery<MonitoringPayload>(accessToken, "/tools/monitoring" + (latestAnalysisId ? "?analysis_id=" + encodeURIComponent(latestAnalysisId) : ""));
+    if (cached) setMonitoring(cached);
+    setMonitoringBusy(!cached);
     fetchMonitoring(accessToken, latestAnalysisId || undefined)
       .then((payload) => {
         if (active) setMonitoring(payload);

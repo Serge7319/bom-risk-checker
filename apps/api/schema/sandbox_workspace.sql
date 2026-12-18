@@ -511,3 +511,114 @@ CREATE UNIQUE INDEX IF NOT EXISTS migration_report_presets_ws_name_uidx
 
 CREATE INDEX IF NOT EXISTS migration_report_presets_ws_updated_idx
   ON migration_report_presets (workspace_id, updated_at DESC);
+
+-- Compact portfolio projection. Report payloads remain the source of truth.
+CREATE TABLE IF NOT EXISTS migration_portfolio_parts (
+  workspace_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL REFERENCES migration_reports(id) ON DELETE CASCADE,
+  line_no BIGINT NOT NULL,
+  mpn TEXT NOT NULL,
+  manufacturer TEXT,
+  quantity DOUBLE PRECISION,
+  unit_price_usd DOUBLE PRECISION,
+  risk_score DOUBLE PRECISION,
+  risk_level TEXT,
+  lifecycle TEXT,
+  stock DOUBLE PRECISION,
+  supplier_count DOUBLE PRECISION,
+  lead_weeks DOUBLE PRECISION,
+  PRIMARY KEY (workspace_id, analysis_id, line_no)
+);
+CREATE INDEX IF NOT EXISTS migration_portfolio_parts_mpn_idx
+  ON migration_portfolio_parts (workspace_id, mpn, analysis_id);
+CREATE INDEX IF NOT EXISTS migration_analyses_ws_project_created_idx
+  ON migration_analyses (workspace_id, project_id, created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS migration_projection_versions (
+  name TEXT PRIMARY KEY
+);
+CREATE OR REPLACE FUNCTION cadivor_portfolio_number(value TEXT) RETURNS DOUBLE PRECISION
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN value ~ '^[0-9]{1,12}(\.[0-9]{1,8})?$' THEN value::double precision ELSE NULL END
+$$;
+CREATE OR REPLACE FUNCTION cadivor_project_portfolio_report(wid TEXT, aid TEXT, report JSONB)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM migration_portfolio_parts WHERE workspace_id = wid AND analysis_id = aid;
+  INSERT INTO migration_portfolio_parts
+    (workspace_id, analysis_id, line_no, mpn, manufacturer, quantity, unit_price_usd,
+     risk_score, risk_level, lifecycle, stock, supplier_count, lead_weeks)
+  SELECT wid, aid, n,
+    upper(trim(coalesce(nullif(p->>'mpn',''), nullif(p->>'MPN',''), nullif(p->>'Part Number',''), nullif(p->>'part_number','')))),
+    coalesce(nullif(p->>'manufacturer',''), p->>'Manufacturer'),
+    cadivor_portfolio_number(coalesce(p->>'quantity', p->>'qty', p->>'Quantity', p->>'required_quantity')),
+    CASE WHEN upper(coalesce(p->>'unit_price_currency', p->>'currency', '')) = 'USD'
+      AND coalesce(p->>'unit_price_known', 'true') <> 'false'
+      THEN cadivor_portfolio_number(coalesce(p->>'unit_price', p->>'Unit Price')) END,
+    CASE WHEN lower(coalesce(p->>'risk_level', p->>'Risk Level', ''))
+      !~ 'needs verification|not assessed|unassessed|unknown'
+      THEN cadivor_portfolio_number(coalesce(p->>'risk_score', p->>'Risk Score')) END,
+    coalesce(p->>'risk_level', p->>'Risk Level'),
+    coalesce(p->>'lifecycle_status', p->>'Lifecycle Status', p->>'Lifecycle'),
+    cadivor_portfolio_number(coalesce(p->>'stock_available', p->>'total_market_stock', p->>'Total Market Stock', p->>'stock', p->>'Stock')),
+    cadivor_portfolio_number(coalesce(p->>'supplier_count', p->>'Supplier Sources')),
+    cadivor_portfolio_number(coalesce(p->>'lead_time_weeks', p->>'Lead Time Weeks', p->>'Lead Time (Weeks)'))
+  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(report->'parts') = 'array'
+    THEN report->'parts' ELSE '[]'::jsonb END) WITH ORDINALITY AS lines(p,n)
+  WHERE jsonb_typeof(p) = 'object'
+    AND coalesce(nullif(trim(p->>'mpn'),''), nullif(trim(p->>'MPN'),''),
+      nullif(trim(p->>'Part Number'),''), nullif(trim(p->>'part_number'),'')) IS NOT NULL;
+END
+$$;
+CREATE OR REPLACE FUNCTION cadivor_portfolio_report_trigger() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM cadivor_project_portfolio_report(NEW.workspace_id, NEW.id, NEW.payload);
+  RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS cadivor_portfolio_report_sync ON migration_reports;
+CREATE TRIGGER cadivor_portfolio_report_sync AFTER INSERT OR UPDATE OF payload ON migration_reports
+  FOR EACH ROW EXECUTE FUNCTION cadivor_portfolio_report_trigger();
+-- Backfill once, under a transaction lock shared by all app replicas.
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(706274319);
+  IF NOT EXISTS (SELECT 1 FROM migration_projection_versions WHERE name = 'portfolio_parts_v1') THEN
+    PERFORM cadivor_project_portfolio_report(workspace_id, id, payload) FROM migration_reports;
+    INSERT INTO migration_projection_versions(name) VALUES ('portfolio_parts_v1');
+  END IF;
+END
+$$;
+CREATE TABLE IF NOT EXISTS migration_portfolio_snapshots (
+  workspace_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL REFERENCES migration_reports(id) ON DELETE CASCADE,
+  internal_fixture BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (workspace_id, analysis_id)
+);
+CREATE OR REPLACE FUNCTION cadivor_portfolio_report_trigger() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO migration_portfolio_snapshots(workspace_id, analysis_id, internal_fixture)
+  VALUES (NEW.workspace_id, NEW.id,
+    coalesce(NEW.payload->>'internal_test_fixture','false') = 'true'
+    OR coalesce(NEW.payload->>'is_test_fixture','false') = 'true')
+  ON CONFLICT (workspace_id, analysis_id) DO UPDATE SET internal_fixture = EXCLUDED.internal_fixture;
+  PERFORM cadivor_project_portfolio_report(NEW.workspace_id, NEW.id, NEW.payload);
+  RETURN NEW;
+END
+$$;
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(706274319);
+  IF NOT EXISTS (SELECT 1 FROM migration_projection_versions WHERE name = 'portfolio_snapshots_v1') THEN
+    INSERT INTO migration_portfolio_snapshots(workspace_id, analysis_id, internal_fixture)
+    SELECT workspace_id, id, coalesce(payload->>'internal_test_fixture','false') = 'true'
+      OR coalesce(payload->>'is_test_fixture','false') = 'true' FROM migration_reports
+    ON CONFLICT (workspace_id, analysis_id) DO NOTHING;
+    INSERT INTO migration_projection_versions(name) VALUES ('portfolio_snapshots_v1');
+  END IF;
+END
+$$;
+
+CREATE INDEX IF NOT EXISTS migration_decision_records_ws_analysis_part_idx
+  ON migration_decision_records (workspace_id, analysis_id, upper(payload->>'part_a'));

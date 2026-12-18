@@ -4472,6 +4472,31 @@ async def supply_risk_scenarios(request: Request) -> JSONResponse:
 
 
 @offload_sync_handler
+def portfolio_details_get(request: Request) -> JSONResponse:
+    ctx, denied = _auth_context(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    from apps.api.portfolio_summary import portfolio_details
+    from apps.api.workspace_store import get_store
+    try:
+        result = portfolio_details(workspace_id=ctx["workspace_id"], store=get_store(),
+            kind=request.query_params.get("kind", ""), offset=int(request.query_params.get("offset", "0")))
+    except (ValueError, TypeError):
+        return _json({"detail": "Invalid portfolio detail request"}, 400)
+    return _json({"ok": True, **result})
+
+
+@offload_sync_handler
+def portfolio_summary_get(request: Request) -> JSONResponse:
+    ctx, denied = _auth_context(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    from apps.api.portfolio_summary import portfolio_summary
+    from apps.api.workspace_store import get_store
+    return _json(portfolio_summary(workspace_id=ctx["workspace_id"], store=get_store()))
+
+
+@offload_sync_handler
 def portfolio_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
     if denied or not ctx:
@@ -8217,6 +8242,8 @@ app = Starlette(
         Route("/tools/supply-risk/refresh-jobs/{job_id}", supply_refresh_jobs_get, methods=["GET"]),
         Route("/tools/supply-risk/export/{format}", supply_risk_export, methods=["POST"]),
         Route("/tools/supply-risk/scenarios", supply_risk_scenarios, methods=["GET", "POST"]),
+        Route("/api/portfolio/details", portfolio_details_get, methods=["GET"]),
+        Route("/api/portfolio/summary", portfolio_summary_get, methods=["GET"]),
         Route("/tools/portfolio", portfolio_get, methods=["GET"]),
         Route("/tools/portfolio/recalculate-health", portfolio_health_recalculate_post, methods=["POST"]),
         Route("/tools/detailed-risk", detailed_risk_get, methods=["GET"]),

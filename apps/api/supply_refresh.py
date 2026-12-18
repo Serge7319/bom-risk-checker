@@ -150,6 +150,38 @@ def catalog_simulation_fit(candidate: dict, matched: list[dict], original_mpn: s
     return bool((matched_specs and "package" in agreements) or len(matched_specs) >= 2)
 
 
+def provisional_category_value_match(candidate: dict, matched: list[dict], original_mpn: str) -> bool:
+    """Permit a category/value match for planning while rejecting known spec conflicts.
+
+    This evidence cannot qualify a replacement for a revision. The EDR workflow
+    independently requires the engineer's signed verification.
+    """
+    from src.component_family_profiles import get_family_profile, infer_family_id
+    family = str(candidate.get("comparison_family") or "")
+    if not original_mpn or not family or family == "General electronic component":
+        return False
+    if not any(infer_family_id(row) == family for row in matched):
+        return False
+    profile = get_family_profile(family)
+    values = {field.key for field in profile.fields if field.required and field.key not in {
+        "package", "footprint", "pin_count", "mounting_style", "tolerance",
+        "lifecycle_status", "rohs_status", "reach_status"
+    }}
+    agreement = False
+    for row in candidate.get("comparison_rows") or []:
+        if not isinstance(row, dict):
+            continue
+        if (normalize_part_number(str(row.get("Part A MPN") or "")) != normalize_part_number(original_mpn)
+            or normalize_part_number(str(row.get("Part B MPN") or "")) != normalize_part_number(str(candidate.get("mpn") or ""))):
+            return False
+        key = str(row.get("Key") or "")
+        status = str(row.get("Status") or "").casefold()
+        if key not in {"lifecycle_status", "rohs_status", "reach_status"} and status in {"different", "conflicting"}:
+            return False
+        agreement |= key in values and status in {"match", "listing agreement"}
+    return agreement
+
+
 def passive_simulation_match(original: dict, offers: list[dict], *, provisional: bool = False) -> bool:
     """Conservative catalog-only fit for simulation, never engineering approval."""
     from src.datasheet_comparison import infer_component_family
@@ -361,12 +393,13 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
             catalog_fit = bool(original_data and original_mpn and sum(stocks.values()) >= max(1, required)
                                and passive_simulation_match(original_data, matched, provisional=True))
             listing_fit = catalog_simulation_fit(candidate, matched, original_mpn)
-            simulation_fit = document_fit or catalog_fit or listing_fit
+            provisional_fit = provisional_category_value_match(candidate, matched, original_mpn)
+            simulation_fit = document_fit or catalog_fit or listing_fit or provisional_fit
             candidate.update({"source_identity_verified": identity_verified,
                               "simulation_fit_verified": simulation_fit,
                               "simulation_fit_basis": "datasheet_package" if document_fit else
                                   "category_package_value_match" if catalog_fit else
-                                  "category_listing_agreement" if listing_fit else "",
+                                  "category_listing_agreement" if listing_fit or provisional_fit else "",
                               "stock": sum(stocks.values()) if stocks else None,
                               "stock_verified": bool(stocks),
                               "supplier_diagnostics": diag,

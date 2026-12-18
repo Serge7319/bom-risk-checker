@@ -17,6 +17,7 @@ import {
   refreshLiveMonitoring,
   refreshMonitoring,
 } from "@/lib/api";
+import { cachedQuery } from "@/lib/queryCache";
 import { markReviewProgress, readReviewProgress } from "@/lib/bomDraft";
 import { cleanUserText, evidenceSourceLabel } from "@/lib/display";
 import { PAGE_META } from "@/lib/routes";
@@ -73,9 +74,11 @@ function MonitoringPageInner() {
     const last = readLastAnalysis(session);
     const analysisId = requestedAnalysisId || last?.analysis_id || "";
     setActiveAnalysisId(analysisId);
-    setBusy(true);
+    const path = "/tools/monitoring" + (analysisId ? "?analysis_id=" + encodeURIComponent(analysisId) : "");
+    const cached = cachedQuery<Record<string, unknown>>(session.access_token, path);
+    setBusy(!cached);
     setError("");
-    setData(null);
+    setData(cached || null);
     fetchMonitoring(session.access_token, analysisId || undefined)
       .then((payload) => {
         if (!active) return;

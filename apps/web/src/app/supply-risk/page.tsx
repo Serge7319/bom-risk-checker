@@ -218,6 +218,7 @@ function SupplyRiskInner() {
   const [savedMessage, setSavedMessage] = useState("");
   const [selectedAnalysisId, setSelectedAnalysisId] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [cooldowns, setCooldowns] = useState<Record<string, number>>({});
   const [refreshProgress, setRefreshProgress] = useState({ completed: 0, total: 0 });
   const [refreshMessage, setRefreshMessage] = useState("");
   const [refreshError, setRefreshError] = useState("");
@@ -517,6 +518,7 @@ function SupplyRiskInner() {
     setRefreshing(true);
     setRefreshProgress({ completed: 0, total: requestParts.length });
     setRefreshError("");
+    setCooldowns({});
     setAutoSelectionMessage("");
     setRefreshMessage("Starting supplier refresh in the background…");
     try {
@@ -531,6 +533,7 @@ function SupplyRiskInner() {
       let pollFailures = 0;
       while (current()) {
         setRefreshProgress({ completed: job.processed, total: job.total });
+        setCooldowns(job.provider_cooldowns || {});
         setRefreshMessage(job.status === "queued" ? "Supplier refresh queued in the background…"
           : job.stage === "mitigations" ? `Discovering mitigations: ${job.processed} / ${job.total} parts…`
           : `Checking exact supplier evidence: ${job.processed} / ${job.total} parts…`);
@@ -1070,6 +1073,9 @@ function SupplyRiskInner() {
         </div>
 
         {busy ? <LoadingCard label="Recalculating saved stock and source-loss assumptions…" /> : null}
+        {Object.entries(cooldowns).map(([provider, seconds]) => <span key={provider} className="cv-bento-badge amber" role="status">
+          {provider === "digikey" ? "DigiKey" : provider} quota cooling down · Retry in {seconds}s
+        </span>)}
         {refreshing ? <div className="cv-cost-inline-note" role="status"><strong>{refreshMessage}</strong><div className="cv-supply-refresh-progress" role="progressbar" aria-label="Live supplier refresh progress" aria-valuemin={0} aria-valuemax={refreshProgress.total} aria-valuenow={refreshProgress.completed}><span style={{ width: `${refreshProgress.total ? Math.round((refreshProgress.completed / refreshProgress.total) * 100) : 0}%` }} /></div></div> : null}
         {refreshMessage && !refreshing ? <div className={`cv-cost-inline-note ${refreshError ? "cv-error" : ""}`} role={refreshError ? "alert" : "status"}>{refreshMessage}</div> : null}
         {refreshError ? <div className="cv-error" role="alert">Live supplier refresh failed. {refreshError} You can still add warehouse or broker stock from Inspect &amp; Compare.</div> : null}

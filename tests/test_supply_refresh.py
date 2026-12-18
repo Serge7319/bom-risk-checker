@@ -213,3 +213,14 @@ def test_provisional_passive_allows_unknown_rating_but_rejects_known_mismatch():
     assert not passive_simulation_match(original, [candidate])
     assert passive_simulation_match(original, [{"description": "Ceramic capacitor 100nF"}], provisional=True)
     assert not passive_simulation_match(original, [{**candidate, "rated_voltage": "16V"}], provisional=True)
+
+
+def test_provisional_category_value_matches_do_not_override_known_conflicts():
+    from apps.api.supply_refresh import provisional_category_value_match
+    candidate = {"mpn": "ALT", "comparison_family": "Capacitor", "comparison_rows": [
+        {"Key": "capacitance", "Status": "Listing agreement", "Part A MPN": "ORIG", "Part B MPN": "ALT"}]}
+    matched = [{"description": "ceramic capacitor"}]
+    assert provisional_category_value_match(candidate, matched, "ORIG")
+    assert not provisional_category_value_match(candidate, [{"description": "resistor"}], "ORIG")
+    candidate["comparison_rows"].append({"Key": "package", "Status": "Different", "Part A MPN": "ORIG", "Part B MPN": "ALT"})
+    assert not provisional_category_value_match(candidate, matched, "ORIG")

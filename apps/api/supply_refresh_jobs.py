@@ -214,7 +214,8 @@ def public_job(job: dict | None) -> dict | None:
             "parts": [public_evidence(item) for item in (data.get("parts") or {}).values()],
             "timings": data.get("timings", {}), "message": data.get("message", ""),
             "error": data.get("error", ""), "deferred": data.get("deferred", 0),
-            "request_parts": job["body"]["parts"], "retry_at": data.get("retry_at")}
+            "request_parts": job["body"]["parts"], "retry_at": data.get("retry_at"),
+            "provider_cooldowns": data.get("provider_cooldowns", {})}
 
 
 def run_job(queue, job, owner, execute):
@@ -302,6 +303,13 @@ def run_job(queue, job, owner, execute):
                     providers.add(str(diagnostic.get("supplier") or "").casefold())
                     if part not in retry_parts:
                         retry_parts.append(part)
+        if providers:
+            from integrations.supplier_request_manager import shared_state
+            try:
+                state = shared_state()
+                data["provider_cooldowns"] = {p: max(1, round(state.cooldown(p))) for p in providers if p}
+            except Exception:
+                data["provider_cooldowns"] = {}
         if retry_parts:
             from datetime import datetime, timedelta, timezone
             from integrations.supplier_request_manager import shared_state
