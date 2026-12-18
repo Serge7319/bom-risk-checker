@@ -1,6 +1,7 @@
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 import { userFacingError } from "@/lib/display";
 import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
+import type { AdminHistory, HistoryBom } from "@/lib/adminIntelligence";
 
 /** The deployed web service must set its matching API endpoint explicitly. */
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").trim().replace(/\/$/, "");
@@ -2376,6 +2377,41 @@ export type AdminAccount = {
   last_active_at?: string | null;
   activity_status?: "active" | "idle" | "offline";
 };
+
+export async function validateWorkEmail(email: string): Promise<void> {
+  await apiJson("/auth/work-email/validate", { method: "POST", body: JSON.stringify({ email }) });
+}
+
+export async function completeGoogleSignup(token: string, details: Record<string, unknown>): Promise<Session | PendingMfaSession> {
+  return apiJson("/auth/google/complete", { token, method: "POST", body: JSON.stringify(details) });
+}
+
+export async function fetchAdminHistory(token: string, userId: string) {
+  return apiJson<{ ok: boolean; history: AdminHistory }>(
+    `/admin/users/${encodeURIComponent(userId)}/history`, { token },
+  );
+}
+
+export async function fetchAdminReport(token: string, userId: string, bom: HistoryBom) {
+  return apiJson<{ ok: boolean; report: Record<string, unknown> }>(
+    `/admin/users/${encodeURIComponent(userId)}/reports/${encodeURIComponent(bom.id)}?kind=${bom.kind}`,
+    { token },
+  );
+}
+
+export async function exportAdminUsers(token: string, search: string, status: string) {
+  const query = new URLSearchParams({ search, status });
+  await downloadAuthenticatedCsv(`/admin/users/export.csv?${query}`, token, "cadivor-users.csv");
+}
+
+export function sendProductActivity(token: string, payload: Record<string, unknown>): void {
+  if (!API_BASE) return;
+  void fetch(`${API_BASE}/telemetry/events`, {
+    method: "POST", keepalive: true,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).catch(() => undefined);
+}
 
 export async function fetchAdminAccounts(token: string) {
   return apiJson<{ ok: boolean; users: AdminAccount[] }>("/admin/users", { token });

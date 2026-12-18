@@ -72,6 +72,7 @@ from apps.api.sandbox_auth import (  # noqa: E402
     sandbox_jwt_permitted,
 )
 from apps.api import supabase_auth  # noqa: E402
+from apps.api import admin_intelligence  # noqa: E402
 from apps.api.workspace_store import (  # noqa: E402
     PersistenceNotConfiguredError,
     WorkspaceAccessError,
@@ -515,6 +516,66 @@ def auth_signup_config(_: Request) -> JSONResponse:
     )
 
 
+async def auth_work_email_validate(request: Request) -> JSONResponse:
+    if _throttled(request, "work-email-validation", limit=30, window=600):
+        return _json({"detail": "Too many attempts. Please try again later."}, 429)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _json({"detail": "Invalid JSON"}, 400)
+        await run_in_threadpool(supabase_auth.require_work_email, str(body.get("email") or ""))
+    except AuthError as exc:
+        return _json({"detail": exc.detail}, exc.status_code)
+    except AuthNotConfiguredError:
+        return _json({"detail": "Work email validation is temporarily unavailable."}, 503)
+    except (ValueError, TypeError):
+        return _json({"detail": "Invalid JSON"}, 400)
+    return _json({"ok": True})
+
+
+async def auth_google_signup_complete(request: Request) -> JSONResponse:
+    if not _use_supabase_auth() or not supabase_auth.signup_enabled():
+        return _json({"detail": "Self-serve signup is not enabled"}, 503)
+    token = _bearer_token(request)
+    if not token:
+        return _json({"detail": "Missing bearer token"}, 401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict) or not _accepted_terms(body):
+        return _json({"detail": "Accept the Terms of Service and Privacy Policy to continue."}, 400)
+    name = " ".join(str(body.get("workspace_name") or "").split())
+    if not name or len(name) > 80:
+        return _json({"detail": "Enter a workspace name of 1 to 80 characters."}, 400)
+    try:
+        user_id, email = await run_in_threadpool(supabase_auth.verified_google_user, token)
+        await run_in_threadpool(partial(legal_acceptance.record_acceptance_for_signup,
+            email=email, user_id=user_id, source="signup", workspace_name=name,
+            terms_version=str(body.get("terms_version") or "") or None,
+            privacy_version=str(body.get("privacy_version") or "") or None))
+        def finish():
+            if not supabase_auth.get_auth_store().membership_for_user(user_id):
+                supabase_auth._service_role_client().table("cadivor_signup_attribution").upsert({
+                    "user_id": user_id, "source": "Google",
+                    "utm": sanitize_marketing_attribution(body.get("marketing_attribution")),
+                }, on_conflict="user_id", ignore_duplicates=True).execute()
+            supabase_auth.ensure_owner_membership(user_id=user_id, email=email,
+                workspace_name=name, allow_create=True)
+            return supabase_auth.complete_login_session(token)
+        session = await run_in_threadpool(finish)
+    except legal_acceptance.LegalAcceptanceError as exc:
+        return _legal_acceptance_error(exc)
+    except AuthError as exc:
+        return _json({"detail": exc.detail}, exc.status_code)
+    except AuthNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    except Exception:  # noqa: BLE001
+        logging.exception("google_signup_completion_failed")
+        return _json({"detail": "Workspace signup could not be completed. Please retry."}, 503)
+    return _json(session)
+
+
 async def auth_signup(request: Request) -> JSONResponse:
     if not _use_supabase_auth() or not supabase_auth.signup_enabled():
         return _json({"detail": "Self-serve signup is not enabled"}, 503)
@@ -537,14 +598,17 @@ async def auth_signup(request: Request) -> JSONResponse:
         )
     # Validate payload + CAPTCHA before inserting consent.
     try:
-        email_n, workspace_n, captcha_token = supabase_auth.validate_signup_fields(
-            str(body.get("email") or ""),
-            str(body.get("password") or ""),
-            str(body.get("workspace_name") or ""),
-            captcha_token=str(body.get("captcha_token") or "") or None,
+        email_n, workspace_n, captcha_token = await run_in_threadpool(
+            partial(supabase_auth.validate_signup_fields,
+                str(body.get("email") or ""),
+                str(body.get("password") or ""),
+                str(body.get("workspace_name") or ""),
+                captcha_token=str(body.get("captcha_token") or "") or None),
         )
     except AuthError as exc:
         return _json({"detail": exc.detail}, exc.status_code)
+    except AuthNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
     try:
         acceptance = legal_acceptance.record_acceptance_for_signup(
             email=email_n,
@@ -1299,6 +1363,8 @@ async def _analyze_bom_form(
             503,
         )
 
+    await run_in_threadpool(partial(admin_intelligence.record, ctx, "bom_uploaded",
+        metadata={"analysis_id": str(report["id"])}))
     payment_reconciled = True
     if reserved_order_id:
         try:
@@ -1679,6 +1745,7 @@ def reports_csv_get(request: Request) -> Response:
         return _json({"detail": "Report not found"}, 404)
     export_report = annotate_with_decisions(report, get_store(), ctx["workspace_id"], analysis_id)
     payload, media_type, _ = build_report_export(export_report, "csv")
+    admin_intelligence.record(ctx, "report_exported", metadata={"format": "csv", "analysis_id": analysis_id})
     return Response(
         payload,
         media_type=media_type,
@@ -1743,6 +1810,7 @@ def reports_export(request: Request) -> Response:
     except ValueError as exc:
         return _json({"detail": str(exc)}, 400)
     filename = f"{safe_download_stem(report)}.{extension}"
+    admin_intelligence.record(ctx, "report_exported", metadata={"format": file_format, "analysis_id": analysis_id})
     return Response(
         payload,
         media_type=media_type,
@@ -1855,6 +1923,8 @@ async def reports_build_post(request: Request) -> Response:
     except ValueError as exc:
         return _json({"detail": str(exc)}, 400)
     filename = guided_report_filename(report, options, extension)
+    await run_in_threadpool(admin_intelligence.record, ctx, "report_exported",
+        metadata={"format": extension, "analysis_id": source_id})
     return Response(
         payload,
         media_type=media_type,
@@ -2124,6 +2194,8 @@ async def bom_parts_compare_post(request: Request) -> JSONResponse:
         signed_candidates.append(item)
     result["candidates"] = signed_candidates
     result["excluded_candidates"] = [*excluded, *(result.get("excluded_candidates") or [])]
+    await run_in_threadpool(admin_intelligence.record, ctx, "alternates_compared",
+        metadata={"analysis_id": analysis_id})
     return _json(result)
 
 
@@ -2191,6 +2263,9 @@ async def compare_parts_post(request: Request) -> JSONResponse:
             user_id=str(ctx.get("user_id") or "") or None,
         )
     status = 200 if result.get("ok") else 400
+    if status == 200:
+        await run_in_threadpool(admin_intelligence.record, ctx, "alternates_compared",
+            metadata={"analysis_id": str(body.get("analysis_id") or "")})
     return _json(result, status)
 
 
@@ -2312,6 +2387,8 @@ async def decision_records_export_get(request: Request) -> Response:
         return _json({"detail": str(exc)}, 503)
     except ValueError as exc:
         return _json({"detail": str(exc)}, 400)
+    await run_in_threadpool(admin_intelligence.record, ctx, "report_exported",
+        metadata={"format": "csv", "template": template})
     return Response(
         payload,
         media_type="text/csv; charset=utf-8",
@@ -3513,6 +3590,8 @@ async def cost_optimization_export(request: Request) -> Response:
         return _json({"detail": str(exc)}, 400)
     except PersistenceNotConfiguredError as exc:
         return _json({"detail": str(exc)}, 503)
+    await run_in_threadpool(admin_intelligence.record, ctx, "report_exported",
+        metadata={"format": export_format, "tool": "cost_optimization"})
     return Response(
         file_payload,
         media_type=media_type,
@@ -4416,6 +4495,8 @@ async def supply_risk_export(request: Request) -> Response:
         return _json({"detail": str(exc)}, 400)
     except PersistenceNotConfiguredError as exc:
         return _json({"detail": str(exc)}, 503)
+    await run_in_threadpool(admin_intelligence.record, ctx, "report_exported",
+        metadata={"format": export_format, "tool": "supply_risk"})
     return Response(
         file_payload,
         media_type=media_type,
@@ -4627,6 +4708,7 @@ async def supplier_lookup_post(request: Request) -> JSONResponse:
     except Exception:  # noqa: BLE001
         return _json({"detail": "Invalid JSON"}, 400)
     result = supplier_lookup.lookup_exact_part(str(body.get("mpn") or ""))
+    await run_in_threadpool(admin_intelligence.record, ctx, "supplier_lookup")
     return _json(result)
 
 
@@ -5033,6 +5115,8 @@ async def billing_checkout_post(request: Request) -> JSONResponse:
         )
     except subscription_billing_service.SubscriptionBillingError as exc:
         return _json({"ok": False, "detail": str(exc)}, 503)
+    if status == 200 and result.get("ok", True):
+        await run_in_threadpool(admin_intelligence.record, ctx, "checkout_started")
     return _json(result, status)
 
 
@@ -6110,6 +6194,12 @@ async def public_bom_stress_lead(request: Request) -> JSONResponse:
     email = str(body.get("email") or "").strip()
     if not report_id or not email:
         return _json({"detail": "Report id and email are required."}, 400)
+    try:
+        email = await run_in_threadpool(supabase_auth.require_work_email, email)
+    except AuthError as exc:
+        return _json({"detail": exc.detail}, exc.status_code)
+    except AuthNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
     source = str(body.get("source") or "").strip()
     if not source:
         source = lead_source_from_query(request.query_params)
@@ -6699,6 +6789,104 @@ async def admin_user_profile_get(request: Request) -> JSONResponse:
     return _json({"ok": True, "user": profile})
 
 
+async def _super_admin_access(request: Request, action: str, target: str | None = None):
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return None, denied or _json({"detail": "Unauthorized"}, 401)
+    if ctx.get("platform_role") != "admin" or not _use_supabase_auth():
+        return None, _json({"detail": "Super-admin access is required."}, 403)
+    try:
+        await run_in_threadpool(admin_intelligence.authorize, _bearer_token(request), action, target)
+    except AuthError as exc:
+        return None, _json({"detail": exc.detail}, exc.status_code)
+    return ctx, None
+
+
+async def admin_user_history_get(request: Request) -> JSONResponse:
+    try:
+        target = str(uuid.UUID(str(request.path_params["target_user_id"])))
+    except (ValueError, TypeError):
+        return _json({"detail": "Account not found."}, 404)
+    _, denied = await _super_admin_access(request, "profile_history", target)
+    if denied:
+        return denied
+    try:
+        result = await run_in_threadpool(admin_intelligence.history, target)
+    except KeyError:
+        return _json({"detail": "Account not found."}, 404)
+    except Exception:  # noqa: BLE001
+        logging.exception("admin_user_history_failed")
+        return _json({"detail": "User history is temporarily unavailable."}, 503)
+    return _json({"ok": True, "history": result})
+
+
+async def admin_user_report_get(request: Request) -> JSONResponse:
+    try:
+        target = str(uuid.UUID(str(request.path_params["target_user_id"])))
+    except (ValueError, TypeError):
+        return _json({"detail": "Account not found."}, 404)
+    _, denied = await _super_admin_access(request, "report_inspection", target)
+    if denied:
+        return denied
+    try:
+        result = await run_in_threadpool(admin_intelligence.inspect_report, target,
+            str(request.query_params.get("kind") or ""), str(request.path_params["report_id"]))
+    except Exception:  # noqa: BLE001
+        logging.exception("admin_report_inspection_failed")
+        return _json({"detail": "Report inspection is temporarily unavailable."}, 503)
+    if result is None:
+        return _json({"detail": "Report was not found or has expired."}, 404)
+    from apps.api.json_safe import json_safe
+    return _json({"ok": True, "report": json_safe(result)})
+
+
+async def admin_users_export_get(request: Request) -> Response:
+    _, denied = await _super_admin_access(request, "lead_export")
+    if denied:
+        return denied
+    try:
+        users = await run_in_threadpool(supabase_auth.admin_list_accounts, _bearer_token(request))
+        search = str(request.query_params.get("search") or "").strip().lower()
+        status = str(request.query_params.get("status") or "").strip().lower()
+        users = [u for u in users if
+            (not status or str(u.get("account_status") or "").lower() == status) and
+            (not search or any(search in str(u.get(k) or "").lower() for k in
+              ("email", "full_name", "role_title", "company_name", "role", "plan", "account_status")))]
+        rows = await run_in_threadpool(admin_intelligence.lead_rows, users)
+        import csv
+        import io
+        columns = ["Email", "Company Domain", "Role", "Plan Tier", "Account Status",
+            "Signup Date", "Last Active", "Acquisition Source / UTM", "Total BOMs Analyzed",
+            "Free Audits Run", "Total Parts Checked", "Reports Exported", "Checkout Started (Yes/No)"]
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(output, fieldnames=columns)
+        writer.writeheader()
+        for row in rows:
+            # Prevent spreadsheet formula execution from user-controlled fields.
+            safe = {k: admin_intelligence.csv_cell(v) for k, v in row.items()}
+            writer.writerow(safe)
+    except Exception:  # noqa: BLE001
+        logging.exception("admin_users_export_failed")
+        return _json({"detail": "User export is temporarily unavailable."}, 503)
+    return Response(output.getvalue(), media_type="text/csv", headers={
+        "Content-Disposition": 'attachment; filename="cadivor-users.csv"',
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+async def product_activity_post(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Invalid activity event.")
+        await run_in_threadpool(admin_intelligence.client_event, ctx, body)
+    except (ValueError, TypeError) as exc:
+        return _json({"detail": str(exc)}, 400)
+    return _json({"ok": True})
+
+
 async def admin_user_billing_get(request: Request) -> JSONResponse:
     ctx, denied = await _auth_context_async(request)
     if denied or not ctx:
@@ -7005,6 +7193,12 @@ async def public_bom_stress_complete_post(request: Request) -> JSONResponse:
     ctx, denied = await _auth_context_async(request)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        await run_in_threadpool(supabase_auth.require_work_email, str(ctx["email"]))
+    except AuthError as exc:
+        return _json({"detail": exc.detail}, exc.status_code)
+    except AuthNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
     token = _bearer_token(request)
     body: dict[str, Any] = {}
     try:
@@ -7073,6 +7267,8 @@ async def public_bom_stress_verified_export_get(request: Request) -> Response:
     except Exception:  # noqa: BLE001
         logging.exception("public_bom_stress_export_failed")
         return _json({"detail": "Export unavailable."}, 503)
+    await run_in_threadpool(admin_intelligence.record, ctx, "report_exported",
+        metadata={"format": fmt, "tool": "free_audit"})
     return Response(
         content=body,
         media_type=media_type,
@@ -8215,6 +8411,8 @@ app = Starlette(
         Route("/health", health, methods=["GET"]),
         Route("/auth/config", auth_signup_config, methods=["GET"]),
         Route("/auth/signup", auth_signup, methods=["POST"]),
+        Route("/auth/work-email/validate", auth_work_email_validate, methods=["POST"]),
+        Route("/auth/google/complete", auth_google_signup_complete, methods=["POST"]),
         Route("/auth/login", auth_login, methods=["POST"]),
         Route("/auth/login/complete", auth_login_complete, methods=["POST"]),
         Route("/auth/logout", auth_logout, methods=["POST"]),
@@ -8383,7 +8581,11 @@ app = Starlette(
         Route("/admin/platform-settings/planned-maintenance", admin_platform_planned_maintenance_put, methods=["PUT"]),
         Route("/admin/account-entitlements", account_entitlements_admin_get, methods=["GET"]),
         Route("/admin/account-entitlements", account_entitlements_admin_put, methods=["PUT"]),
+        Route("/telemetry/events", product_activity_post, methods=["POST"]),
+        Route("/admin/users/export.csv", admin_users_export_get, methods=["GET"]),
         Route("/admin/users", admin_users_get, methods=["GET"]),
+        Route("/admin/users/{target_user_id}/history", admin_user_history_get, methods=["GET"]),
+        Route("/admin/users/{target_user_id}/reports/{report_id}", admin_user_report_get, methods=["GET"]),
         Route("/admin/users/{target_user_id}", admin_user_profile_get, methods=["GET"]),
         Route("/admin/users/{target_user_id}/billing", admin_user_billing_get, methods=["GET"]),
         Route("/admin/users/{target_user_id}/billing", admin_user_billing_post, methods=["POST"]),

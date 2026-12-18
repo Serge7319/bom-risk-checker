@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
-import { fetchAuthConfig, signup } from "@/lib/api";
+import { fetchAuthConfig, signup, validateWorkEmail } from "@/lib/api";
+import { GoogleSignupButton } from "@/components/GoogleSignupButton";
 import { TermsAcceptance } from "@/components/TermsAcceptance";
 import { BrandLink } from "@/components/BrandLink";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@/lib/legalTerms";
@@ -49,6 +50,7 @@ export default function SignupPage() {
     setBusy(true);
     trackMarketingEvent("signup_started", { intent: "trial" }, "/signup");
     try {
+      await validateWorkEmail(email);
       const result = await signup(email, password, workspaceName, undefined, true, {
         terms_version: TERMS_VERSION,
         privacy_version: PRIVACY_VERSION,
@@ -167,6 +169,8 @@ export default function SignupPage() {
             >
               {busy ? "Sending verification…" : "Create workspace"}
             </button>
+            <GoogleSignupButton workspaceName={workspaceName} acceptedTerms={acceptedTerms}
+              disabled={busy} onError={setError} />
           </>
         )}
         <p className="cv-auth-switch">

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
+import { ProductActivityTracker } from "@/components/ProductActivityTracker";
 import { AnalyticsConsent } from "@/components/AnalyticsConsent";
 
 export const metadata: Metadata = {
@@ -29,6 +30,7 @@ export default function RootLayout({
       </head>
       <body>
         <AnalyticsTracker />
+        <ProductActivityTracker />
         <AnalyticsConsent />
         {children}
       </body>

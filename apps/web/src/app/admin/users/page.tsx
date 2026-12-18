@@ -10,11 +10,13 @@ import {
   fetchAdminManualPlanBilling,
   fetchAdminAccountProfile,
   fetchAdminAccounts,
+  exportAdminUsers,
   type AdminAccount,
   type AdminManualPlanInvoice,
   updateAdminAccountStatus,
 } from "@/lib/api";
 import { PAGE_META } from "@/lib/routes";
+import { AdminActivityTabs } from "@/components/AdminActivityTabs";
 
 type Dialog = { kind: "status" | "delete"; account: AdminAccount } | null;
 
@@ -39,6 +41,8 @@ export default function AdminUsersPage() {
   const session = useRequireSession();
   const [accounts, setAccounts] = useState<AdminAccount[]>([]);
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [exporting, setExporting] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState<AdminAccount | null>(null);
   const [manualInvoices, setManualInvoices] = useState<AdminManualPlanInvoice[]>([]);
   const [manualLoading, setManualLoading] = useState(false);
@@ -119,8 +123,7 @@ export default function AdminUsersPage() {
 
   const filteredAccounts = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return accounts;
-    return accounts.filter((account) => [
+    return accounts.filter((account) => (!statusFilter || account.account_status === statusFilter) && (!query || [
       account.email,
       account.full_name,
       account.role_title,
@@ -128,8 +131,8 @@ export default function AdminUsersPage() {
       account.role,
       account.plan,
       account.account_status,
-    ].some((value) => String(value || "").toLowerCase().includes(query)));
-  }, [accounts, search]);
+    ].some((value) => String(value || "").toLowerCase().includes(query))));
+  }, [accounts, search, statusFilter]);
 
   function openDialog(kind: "status" | "delete", account: AdminAccount) {
     setSelectedProfile(null);
@@ -351,7 +354,7 @@ export default function AdminUsersPage() {
         <p className="cv-card-subtitle">
           Suspended accounts are blocked from Cadivor sign-in and authenticated API access. Deletion removes private BOMs and reports, transfers shared workspace ownership when needed, cancels subscriptions, and retains anonymized billing and audit history.
         </p>
-        <div className="cv-form-grid" style={{ gridTemplateColumns: "minmax(240px, 1fr) auto", marginTop: 14 }}>
+        <div className="cv-form-grid" style={{ gridTemplateColumns: "minmax(180px, 1fr) auto auto auto", marginTop: 14 }}>
           <div className="cv-field">
             <label htmlFor="admin-account-search">Search accounts</label>
             <input
@@ -361,6 +364,22 @@ export default function AdminUsersPage() {
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Email, name, role, or plan"
             />
+          </div>
+          <div className="cv-field">
+            <label htmlFor="admin-status-filter">Status</label>
+            <select id="admin-status-filter" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+              <option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option>
+            </select>
+          </div>
+          <div style={{ alignSelf: "end" }}>
+            <button type="button" className="cv-button" disabled={loading || exporting || !session?.access_token}
+              onClick={() => {
+                if (!session?.access_token) return;
+                setExporting(true); setError("");
+                void exportAdminUsers(session.access_token, search, statusFilter)
+                  .catch(cause => setError(cause instanceof Error ? cause.message : "Export failed."))
+                  .finally(() => setExporting(false));
+              }}>{exporting ? "Exporting…" : "Export Users CSV"}</button>
           </div>
           <div style={{ alignSelf: "end" }}>
             <button
@@ -473,20 +492,21 @@ export default function AdminUsersPage() {
               setProfileError("");
             }
           }}
-          style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(12, 26, 45, .54)", display: "grid", placeItems: "center", padding: 16 }}
+          style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(12, 26, 45, .54)", display: "flex", justifyContent: "flex-end" }}
         >
           <section
             className="cv-card pad"
             role="dialog"
             aria-modal="true"
             aria-labelledby="admin-user-profile-title"
-            style={{ width: "min(760px, 100%)", maxHeight: "90vh", overflowY: "auto", boxShadow: "0 24px 70px rgba(0,0,0,.24)" }}
+            style={{ width: "min(960px, 100%)", height: "100dvh", overflowY: "auto", borderRadius: 0, boxShadow: "0 24px 70px rgba(0,0,0,.24)" }}
           >
-            <h2 id="admin-user-profile-title" className="cv-card-title">User profile</h2>
+            <h2 id="admin-user-profile-title" className="cv-card-title">User Activity &amp; History</h2>
             <p className="cv-card-subtitle" style={{ marginTop: 8 }}>
               <strong style={{ color: "#17365d", fontSize: 18 }}>{selectedProfile.full_name || "Name not provided"}</strong>
               <br />{selectedProfile.email}
             </p>
+            <AdminActivityTabs token={session?.access_token || ""} userId={selectedProfile.id}>
             {profileLoading ? <p role="status" style={{ marginTop: 18 }}>Loading profile details…</p> : null}
             {profileError ? (
               <div className="cv-error" role="alert" style={{ marginTop: 14 }}>
@@ -654,6 +674,7 @@ export default function AdminUsersPage() {
                 Record cash or check only after the full payment is in hand. Use a short reference if helpful; do not enter a full check or bank account number.
               </p>
             </section>
+            </AdminActivityTabs>
             <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 20 }}>
               <button className="cv-button" type="button" disabled={profileLoading} onClick={() => { setSelectedProfile(null); setProfileError(""); }}>Close</button>
             </div>

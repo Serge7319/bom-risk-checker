@@ -669,3 +669,18 @@ BEGIN
   END IF;
 END
 $$;
+
+-- Authenticated product activity. No request bodies, query strings or credentials.
+CREATE TABLE IF NOT EXISTS migration_user_product_events (
+  id BIGSERIAL PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT,
+  event_type TEXT NOT NULL,
+  page TEXT,
+  session_id TEXT,
+  duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS migration_user_product_events_user_idx
+  ON migration_user_product_events(user_id, created_at DESC, id DESC);
