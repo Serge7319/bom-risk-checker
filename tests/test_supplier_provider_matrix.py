@@ -22,6 +22,7 @@ import requests
 
 from integrations import digikey_client, mouser_client, newark_client
 from integrations import supplier_aggregator as aggregator
+from integrations.supplier_request_manager import clear_local_cache
 from integrations.provider_health import (
     PROVIDER_AVAILABLE,
     PROVIDER_ERROR,
@@ -167,7 +168,14 @@ def _aggregated(source: str, lookup, manufacturer: str = "") -> dict:
 # --------------------------------------------------------------------------- #
 # DigiKey
 # --------------------------------------------------------------------------- #
-class DigiKeyMatrixTests(unittest.TestCase):
+class IsolatedProviderTestCase(unittest.TestCase):
+    def setUp(self):
+        # Mocked provider failures must not leave a cooldown for other tests.
+        clear_local_cache()
+        self.addCleanup(clear_local_cache)
+
+
+class DigiKeyMatrixTests(IsolatedProviderTestCase):
     def _lookup(self, post_mock: Mock, manufacturer: str = "") -> dict:
         with _patch_digikey(post_mock):
             return digikey_client.search_digikey_by_part_number(MPN, manufacturer=manufacturer)
@@ -275,7 +283,7 @@ class DigiKeyMatrixTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 # Mouser
 # --------------------------------------------------------------------------- #
-class MouserMatrixTests(unittest.TestCase):
+class MouserMatrixTests(IsolatedProviderTestCase):
     def _lookup(self, post_mock: Mock) -> dict:
         with _patch_mouser(post_mock):
             return mouser_client.search_mouser_by_part_number(MPN)
@@ -374,7 +382,7 @@ class MouserMatrixTests(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 # Newark
 # --------------------------------------------------------------------------- #
-class NewarkMatrixTests(unittest.TestCase):
+class NewarkMatrixTests(IsolatedProviderTestCase):
     def _lookup(self, get_mock: Mock) -> dict:
         with _patch_newark(get_mock):
             return newark_client.search_newark_by_part_number(MPN)
