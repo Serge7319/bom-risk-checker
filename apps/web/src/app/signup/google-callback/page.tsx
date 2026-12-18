@@ -16,8 +16,14 @@ export default function GoogleSignupCallback() {
     void (async () => {
       const params = new URLSearchParams(window.location.search);
       if (!params.get("code")) {
+        const fragment = new URLSearchParams(window.location.hash.slice(1));
+        const description = (params.get("error_description") || fragment.get("error_description") || "").toLowerCase();
+        const workEmailRejected = description.includes("valid work email")
+          || description.includes("database error saving new user");
         sessionStorage.removeItem("cadivor_google_signup");
-        setError("Google signup was not completed. Please use a valid work email address and try again.");
+        setError(workEmailRejected
+          ? "Please enter a valid work email address to unlock full audit details or create a workspace."
+          : "Google signup was not completed. Please use a valid work email address and try again.");
         return;
       }
       const client = getSupabaseBrowserClient();
