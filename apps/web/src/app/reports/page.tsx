@@ -317,7 +317,7 @@ function Directory() {
           </div>}
         </>}
       </section>
-      <ReportsPublicAudit session={session} />
+      <div className="rd-public-audit"><ReportsPublicAudit session={session} /></div>
       {toast && <div className="rd-toast" role="status">{toast}</div>}
     </div>
   </Shell>;

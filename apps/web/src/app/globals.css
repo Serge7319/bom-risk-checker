@@ -9613,10 +9613,7 @@ button.cv-command-link { padding:0; background:none; border:0; font:inherit; fon
 .rd-kpi-emerald strong { color: #059669; }
 
 /* Decision types */
-.cv-decision-card { border-left: 4px solid #cbd5e1; }
-.cv-decision-card.is-approved { border-left-color: #10b981; }
-.cv-decision-card.is-override { border-left-color: #f59e0b; }
-.cv-decision-card.is-hold { border-left-color: #f43f5e; }
+.cv-decision-card { border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; }
 .cv-decision-pill {
   display: inline-flex;
   align-items: center;
@@ -9678,3 +9675,10 @@ button.cv-command-link { padding:0; background:none; border:0; font:inherit; fon
 .cv-vendor-switched-label span { font-weight: 500; }
 
 .cv-decision-card.is-approved .cv-decision-target { color: #047857; font-weight: 650; }
+
+.rd-public-audit:not(:empty) { margin-top: 28px; }
+.cv-command-section .cv-command-heading {
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+}
