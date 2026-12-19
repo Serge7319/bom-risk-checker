@@ -4099,8 +4099,10 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             started = time.perf_counter()
             # Provider-level single-flight caching also applies to normal
             # lookups. Avoid retry storms during a whole-BOM refresh.
+            from contextlib import nullcontext
             from integrations.supplier_request_manager import supplier_time_budget
-            with supplier_time_budget(30):
+            from integrations.supplier_aggregator import supplier_primary_query_only
+            with supplier_time_budget(30), (supplier_primary_query_only() if on_part else nullcontext()):
                 exact = _part_data_for_row(lookup_row, force_refresh=False, supplier_retry_limit=0)
             exact_ms = round((time.perf_counter() - started) * 1000)
             snapshot_at = datetime.now(timezone.utc).isoformat()
@@ -4245,7 +4247,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
         if analysis:
             alternates, candidate_diagnostics = hydrate_candidates(
                 alternates, _part_data_for_row, int(row.get("required_units") or 0),
-                original_mpn=mpn, original_data=exact
+                original_mpn=mpn, original_data=exact, discovery_only=bool(on_part)
             )
         else:
             candidate_diagnostics = []
