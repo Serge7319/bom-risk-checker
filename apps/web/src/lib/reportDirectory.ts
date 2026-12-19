@@ -38,3 +38,13 @@ export function formatDirectoryCost(run: DirectoryRun) {
 export function isExportableReport(run: Pick<DirectoryRun, "exportable">) {
   return run.exportable === true;
 }
+
+/** One current exportable run per BOM, matching the summary's BOM count. */
+export function currentExportableRunIds(runs: DirectoryRun[]): Set<string> {
+  const latest = new Map<string, DirectoryRun>();
+  for (const run of runs) {
+    const previous = latest.get(run.bom_id);
+    if (!previous || Date.parse(run.created_at) > Date.parse(previous.created_at)) latest.set(run.bom_id, run);
+  }
+  return new Set([...latest.values()].filter(isExportableReport).map(run => run.id));
+}

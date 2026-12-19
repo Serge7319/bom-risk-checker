@@ -33,3 +33,15 @@ test("export-ready filtering includes unscored exportable runs and excludes empt
   const runs = [run({ exportable: true, health_score: null }), run({ exportable: true }), run({ exportable: false })];
   assert.equal(runs.filter(isExportableReport).length, 2);
 });
+
+test("ready summary and filter use the same latest exportable run per BOM", async () => {
+  const { currentExportableRunIds } = await import("../src/lib/reportDirectory.ts");
+  const runs = [
+    run({ id: "new", exportable: true, created_at: "2026-02-01" }),
+    run({ id: "old", exportable: true, created_at: "2026-01-01" }),
+    run({ id: "other", bom_id: "other", exportable: false }),
+  ];
+  const ids = currentExportableRunIds(runs);
+  assert.deepEqual([...ids], ["new"]);
+  assert.equal(runs.filter(r => ids.has(r.id)).length, ids.size);
+});
