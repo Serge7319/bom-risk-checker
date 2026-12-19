@@ -54,19 +54,14 @@ class MonitoringAlertDeepLinkTests(unittest.TestCase):
         self.assertIn(": nextHref", LOGIN)
 
     def test_monitoring_page_identifies_the_email_part_and_falls_back_when_missing(self):
-        self.assertIn('searchParams.get("alert_id")', MONITORING)
-        self.assertIn('searchParams.get("part_number")', MONITORING)
+        self.assertIn('search.get("alert_id")', MONITORING)
+        self.assertIn('search.get("part_number")', MONITORING)
+        self.assertIn('search.get("analysis_id")', MONITORING)
         self.assertIn('id="linked-monitoring-alert"', MONITORING)
-        self.assertIn("monitoringPartCardId(requestedPartNumber)", MONITORING)
-        self.assertIn("currentPartAlertTarget", MONITORING)
-        self.assertIn("isRequestedPart", MONITORING)
-        self.assertIn("monitoringAlertRowId(alertId)", MONITORING)
-        self.assertIn("No email alert or part was included in this link", MONITORING)
-        self.assertIn("This part is not in the linked saved BOM.", MONITORING)
-        self.assertIn("Loading the linked BOM and checking the current alert state.", MONITORING)
-        self.assertIn("Could not load the linked BOM for this monitoring review.", MONITORING)
-        self.assertIn("It may have been resolved or updated.", MONITORING)
-        self.assertIn("scrollIntoView({ block: \"center\"", MONITORING)
+        self.assertIn('The alert could not be matched to a current record.', MONITORING)
+        self.assertIn('fetchReport(selectedChange.analysis_id, token)', MONITORING)
+        self.assertIn('This part was not found in the saved analysis.', MONITORING)
+        self.assertIn('setSelectedChange({', MONITORING)
 
 
 if __name__ == "__main__":

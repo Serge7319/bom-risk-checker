@@ -440,6 +440,37 @@ class MonitoringLiveSchedulerTests(unittest.TestCase):
         lookup.assert_called_once_with("RC0603FR-0710KL", manufacturer="YAGEO", supplier_retry_limit=0)
         self.assertFalse(result["supplier_data_verified"])
 
+    def test_command_center_watch_is_scoped_and_stops_scheduled_checks(self):
+        aid = self._analysis()
+        self.assertEqual(self.client.get("/tools/monitoring/command-center").status_code, 401)
+        initial = self.client.get("/tools/monitoring/command-center", headers=self.headers)
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertTrue(initial.json()["watchlist"][0]["watched"])
+        path = f"/tools/monitoring/watch/{aid}"
+        result = self.client.put(path, headers=self.headers, json={"watched": False})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertFalse(self.client.get("/tools/monitoring/command-center", headers=self.headers).json()["watchlist"][0]["watched"])
+        self.assertEqual(self.client.put("/tools/monitoring/watch/unknown", headers=self.headers,
+                                         json={"watched": False}).status_code, 404)
+        monitoring_store.update_user_preferences(self.workspace_id, self.user_id, SMOKE_EMAIL, {"supplier_checks": True})
+        self.assertEqual(monitoring_scheduler.run_scheduled_cycle(dry_run=True)["analysis_count"], 0)
+        self.client.put(path, headers=self.headers, json={"watched": True})
+        self.assertEqual(monitoring_scheduler.run_scheduled_cycle(dry_run=True)["analysis_count"], 1)
+
+    def test_signal_changes_require_matching_verified_observations(self):
+        previous = {"identity_verified": True, "evidence_source": "live-authorized-supplier",
+                    "supplier": "DigiKey", "stock": 100, "unit_price": 2, "currency": "USD",
+                    "lifecycle_status": "Active"}
+        current = {"analysis_id": "a", "part_number": "ABC", "supplier": "DigiKey",
+                   "stock": 90, "unit_price": 2.1, "currency": "USD",
+                   "lifecycle_status": "NRND", "retrieved_at": "2026-12-18T00:00:00Z"}
+        fields = ["stock", "unit_price", "lifecycle_status"]
+        changes = monitoring_scheduler.observed_signal_changes(previous, current, fields)
+        self.assertEqual(len(changes), 3)
+        self.assertEqual(monitoring_scheduler.observed_signal_changes({}, current, fields), [])
+        self.assertEqual(monitoring_scheduler.observed_signal_changes(previous, {**current, "supplier": "Mouser"}, fields), [])
+        self.assertEqual(monitoring_scheduler.observed_signal_changes(previous, current, []), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2064,6 +2064,81 @@ async def report_preset_delete(request: Request) -> JSONResponse:
     return _json({"ok": True, "deleted": preset_id})
 
 
+async def monitoring_command_center_get(request: Request) -> JSONResponse:
+    return await run_in_threadpool(_monitoring_command_center_get, request)
+
+
+def _monitoring_command_center_get(request: Request) -> JSONResponse:
+    ctx, denied = _auth_context(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    wid = ctx["workspace_id"]
+    try:
+        rows = list_reports(workspace_id=wid)
+        rows = customer_visible_analyses(rows, production=is_production_runtime())
+        excluded = monitoring_store.unwatched_analysis_ids(wid)
+        watchlist = [{
+            "analysis_id": str(row.get("id") or row.get("analysis_id") or ""),
+            "project_name": row.get("project_name") or row.get("project_label") or "Project",
+            "bom_id": str(row.get("bom_id") or row.get("id") or row.get("analysis_id")),
+            "bom_name": row.get("bom_name") or row.get("filename") or "BOM",
+            "revision": row.get("revision"), "total_parts": row.get("total_parts") or 0,
+            "watched": str(row.get("id") or row.get("analysis_id") or "") not in excluded,
+        } for row in rows if row.get("id") or row.get("analysis_id")]
+        visible = {row["analysis_id"] for row in watchlist if row["watched"]}
+        changes = [event for event in monitoring_store.workspace_signal_changes(wid)
+                   if event.get("analysis_id") in visible]
+        active_alerts = {}
+        linked_alert = None
+        requested_alert = str(request.query_params.get("alert_id") or "").strip()
+        requested_analysis = str(request.query_params.get("analysis_id") or "").strip()
+        requested_part = str(request.query_params.get("part_number") or "").strip().casefold()
+        for alert in monitoring_store.list_alerts(wid):
+            if (requested_alert and str(alert.get("id") or "") == requested_alert
+                    and str(alert.get("analysis_id") or "") in visible
+                    and (not requested_analysis or str(alert.get("analysis_id")) == requested_analysis)
+                    and (not requested_part or str(alert.get("part_number") or "").casefold() == requested_part)):
+                linked_alert = {key: alert.get(key) for key in
+                                ("id", "analysis_id", "part_number", "alert_type", "alert_message", "supplier", "created_at")}
+                if alert.get("active") is False or str(alert.get("status") or "active").lower() == "inactive":
+                    linked_alert["id"] = None
+            if alert.get("id") and alert.get("active") is not False and str(alert.get("status") or "active").lower() != "inactive":
+                key = (str(alert.get("analysis_id") or ""), str(alert.get("part_number") or "").casefold(),
+                       str(alert.get("alert_type") or ""))
+                active_alerts[key] = str(alert["id"])
+        alert_types = {"Stock Change": "Stock Drop", "Price Change": "Price Increase", "Lifecycle Change": "Lifecycle Change"}
+        for event in changes:
+            key = (str(event.get("analysis_id") or ""), str(event.get("part_number") or "").casefold(),
+                   alert_types.get(str(event.get("alert_type")), ""))
+            event["alert_id"] = active_alerts.get(key)
+        return _json({
+            "ok": True, "watchlist": watchlist, "changes": changes, "linked_alert": linked_alert,
+            "preferences": monitoring_store.get_user_preferences(wid, ctx["user_id"], ctx["email"]),
+            "scheduler": monitoring_scheduler.scheduler_readiness(),
+            "slack": monitoring_store.get_workspace_slack_integration(wid),
+            "email_delivery": monitoring_store.monitoring_email_readiness(),
+        })
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+
+
+async def monitoring_watch_put(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict) or not isinstance(body.get("watched"), bool):
+        return _json({"detail": "watched must be true or false."}, 400)
+    aid = request.path_params["analysis_id"]
+    if not await run_in_threadpool(_get_visible_report, aid, workspace_id=ctx["workspace_id"]):
+        return _json({"detail": "Report not found"}, 404)
+    await run_in_threadpool(monitoring_store.set_analysis_watched, ctx["workspace_id"], aid, body["watched"])
+    return _json({"ok": True, "watched": body["watched"]})
+
+
 @offload_sync_handler
 def monitoring_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
@@ -8713,6 +8788,8 @@ app = Starlette(
         Route("/workspace/home", workspace_home, methods=["GET"]),
         Route("/workspace/priority-queue", workspace_priority_queue, methods=["GET"]),
         Route("/tools/monitoring", monitoring_get, methods=["GET"]),
+        Route("/tools/monitoring/command-center", monitoring_command_center_get, methods=["GET"]),
+        Route("/tools/monitoring/watch/{analysis_id}", monitoring_watch_put, methods=["PUT"]),
         Route("/tools/compare-parts", compare_parts_post, methods=["POST"]),
         Route("/bom/parts/compare", bom_parts_compare_post, methods=["POST"]),
         Route("/api/bom/parts/compare", bom_parts_compare_post, methods=["POST"]),

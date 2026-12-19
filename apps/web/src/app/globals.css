@@ -9548,3 +9548,52 @@ button {
   .rd-actions { justify-content: flex-end; } .rd-child { align-items: flex-start; flex-direction: column; }
 }
 .cv-shell:has(.rd-page) .cv-nav a.active { background: #eff6ff; box-shadow: none; }
+
+/* Shared workspace metric cards */
+.cv-metric-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; width:100%; }
+.cv-metric-icon { width:36px; height:36px; border-radius:8px; display:inline-grid; place-items:center; flex:0 0 36px; }
+.cv-metric-icon svg { width:20px; height:20px; }
+.cv-metric-icon.blue { background:#eff6ff; color:#2563eb; }
+.cv-metric-icon.indigo { background:#eef2ff; color:#4f46e5; }
+.cv-metric-icon.emerald, .cv-metric-icon.green { background:#ecfdf5; color:#059669; }
+.cv-metric-icon.amber { background:#fffbeb; color:#b45309; }
+.rd-kpi-action { position:relative; text-align:left; cursor:pointer; padding-right:64px; transition:border-color .15s, box-shadow .15s; }
+.rd-kpi-action .cv-metric-icon { position:absolute; right:16px; top:16px; }
+.rd-kpi-action:hover { border-color:#93c5fd; box-shadow:0 2px 5px #1e40af16; }
+.rd-kpi-action.is-selected, .rd-kpi-action:focus-visible { border-color:#3b82f6; outline:2px solid #bfdbfe; outline-offset:1px; }
+.cv-command-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-bottom:18px; }
+.cv-command-metric { background:white; border:1px solid #dfe7f0; border-radius:12px; padding:20px; display:grid; align-content:start; gap:8px; }
+.cv-command-metric .cv-metric-heading > span:first-child { color:#53677e; font-size:13px; font-weight:700; }
+.cv-command-metric > strong { font-size:clamp(20px,2vw,28px); color:#20364f; letter-spacing:-.035em; }
+.cv-command-metric p, .cv-command-section > p { margin:0; color:#64748b; font-size:13px; }
+.cv-command-metric button { justify-self:start; }
+.cv-command-section { margin-bottom:16px; }
+.cv-command-section h2 { margin:0 0 5px; font-size:19px; color:#20364f; }
+.cv-command-section .cv-table-wrap { margin-top:14px; }
+.cv-command-actions, .cv-decision-directory-actions, .cv-plan-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.cv-command-link { color:#2563eb; font-weight:700; }
+.cv-decision-directory { display:grid; gap:12px; margin-top:16px; }
+.cv-decision-directory-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }
+.cv-decision-directory h2 { margin:4px 0; font-size:19px; }
+.cv-decision-directory-actions svg { width:16px; height:16px; }
+.cv-procurement-page .cv-cost-kpis .cv-cost-kpi { padding:20px; gap:8px; }
+.cv-vendor-pills { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
+.cv-vendor-pills > span { padding:3px 8px; background:#eff6ff; border:1px solid #dbeafe; color:#2453a0; border-radius:999px; font-size:11px; font-weight:700; white-space:nowrap; }
+.cv-procurement-vendor-split { display:grid; gap:5px; }
+.cv-buying-strategy-grid .cv-plan-card { align-items:stretch; gap:10px; padding:18px; }
+.cv-plan-title { justify-content:space-between; }
+.cv-buying-strategy-grid .cv-plan-card.is-loaded { border-color:#3b82f6; background:#eff6ff66; }
+.cv-plan-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 8px; padding:12px 0; border-top:1px solid #e2e8f0; border-bottom:1px solid #e2e8f0; }
+.cv-plan-metrics > div { display:grid; align-content:start; gap:4px; min-width:0; }
+.cv-plan-metrics > div > span { font-size:11px; color:#64748b; font-weight:650; }
+.cv-plan-metrics strong { font-size:16px; color:#263c58; overflow-wrap:anywhere; }
+.cv-buying-strategy-grid .cv-plan-card button { align-self:flex-start; }
+@media(max-width:850px) { .cv-command-metrics { grid-template-columns:1fr; } }
+.cv-command-change-row { cursor:pointer; }
+.cv-command-change-row:hover { background:#f8fafc; }
+button.cv-command-link { padding:0; background:none; border:0; font:inherit; font-weight:700; cursor:pointer; }
+.cv-command-drawer { width:min(850px, 96vw); }
+
+.cv-nav a.active { background:#eff6ff; color:#2563eb; }
+.cv-bento-overlay:has(.cv-command-drawer) { justify-content:flex-end; align-items:stretch; padding:0; }
+.cv-bento-drawer.cv-command-drawer { width:min(850px, 96vw); height:100%; max-height:100%; border-radius:14px 0 0 14px; }

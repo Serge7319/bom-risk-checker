@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Shell } from "@/components/Shell";
-import { Icon } from "@/components/Icons";
+import { Icon, type IconName } from "@/components/Icons";
 import { ReportsPublicAudit } from "@/components/ReportsPublicAudit";
 import { LoadingCard } from "@/components/GapBanner";
 import { useRequireSession } from "@/lib/session";
@@ -157,7 +157,7 @@ function Directory() {
   }, [menu]);
   const projects = useMemo(() => groupDirectory(runs), [runs]);
   const filteredRuns = useMemo(() => runs.filter(r => (projectFilter === "all" || r.project_id === projectFilter)
-    && (status === "all" || riskStatus(r) === status)), [runs, projectFilter, status]);
+    && (status === "all" || (status === "Ready" ? r.health_score != null && (r.total_parts || 0) > 0 : riskStatus(r) === status))), [runs, projectFilter, status]);
   const visibleProjects = useMemo(() => {
     const ids = new Set(filteredRuns.map(r => r.project_id));
     const result = projects.filter(p => ids.has(p.id) && p.runs.some(r => matchesDirectory(r, query)));
@@ -223,7 +223,7 @@ function Directory() {
   if (!session) return <WorkspacePageSkeleton title="Reports" />;
   const latestBoms = new Set(runs.map(r => r.bom_id)).size;
   const revisionCount = new Set(runs.map(r => `${r.bom_id}:${r.revision || r.id}`)).size;
-  const ready = [...new Map([...runs].reverse().map(r => [r.bom_id, r])).values()].filter(r => (r.total_parts || 0) > 0).length;
+  const ready = [...new Map([...runs].reverse().map(r => [r.bom_id, r])).values()].filter(r => r.health_score != null && (r.total_parts || 0) > 0).length;
   return <Shell session={session}>
     <div className="rd-page">
       <header className="rd-header">
@@ -237,8 +237,21 @@ function Directory() {
         </div>
       </header>
       <section className="rd-kpis" aria-label="Directory summary">
-        {[["Active Projects", projects.length, "Projects"], ["Saved Revisions", revisionCount, "Revisions"], ["Ready for Export", ready, "Reports"]].map(([label, n, unit]) =>
-          <div className="rd-kpi" key={String(label)}><span>{label}</span><strong>{n} <small>{unit}</small></strong></div>)}
+        {([
+          { label: "Active Projects", count: projects.length, unit: "Projects", icon: "layers", tone: "blue", view: "projects" },
+          { label: "Saved Revisions", count: revisionCount, unit: "Revisions", icon: "branch", tone: "indigo", view: "runs" },
+          { label: "Ready for Export", count: ready, unit: "Reports", icon: "download", tone: "emerald", view: "ready" },
+        ] as const).map(({ label, count, unit, icon, tone, view }) => {
+          const selected = view === "ready" ? status === "Ready" : status === "all" && mode === view;
+          return <button type="button" className={`rd-kpi rd-kpi-action${selected ? " is-selected" : ""}`} key={label}
+            aria-pressed={selected} onClick={() => {
+              setQuery(""); setProjectFilter("all"); setStatus(view === "ready" ? "Ready" : "all");
+              setMode(view === "projects" ? "projects" : "runs");
+            }}>
+            <span>{label}</span><span className={`cv-metric-icon ${tone}`}><Icon name={icon as IconName} /></span>
+            <strong>{count} <small>{unit}</small></strong>
+          </button>;
+        })}
       </section>
       <section className="rd-directory">
         <div className="rd-toolbar">
@@ -247,7 +260,7 @@ function Directory() {
             <option value="all">All Projects</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <select aria-label="Filter status" value={status} onChange={e => setStatus(e.target.value)}>
-            <option value="all">Status: All</option>{["High risk", "Medium risk", "Needs verification", "Healthy"].map(s => <option key={s}>{s}</option>)}
+            <option value="all">Status: All</option><option value="Ready">Ready</option>{["High risk", "Medium risk", "Needs verification", "Healthy"].map(s => <option key={s}>{s}</option>)}
           </select>
           <select aria-label="Sort reports" value={sort} onChange={e => setSort(e.target.value)}>
             <option value="modified">Sort: Last modified</option><option value="name">Sort: Name</option><option value="risk">Sort: Highest risk</option>

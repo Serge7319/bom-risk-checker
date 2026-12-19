@@ -155,6 +155,7 @@ def reset_monitoring_store_for_tests() -> None:
                 conn.execute("DELETE FROM migration_monitoring_alerts")
                 conn.execute("DELETE FROM migration_notification_preferences")
                 conn.execute("DELETE FROM migration_monitoring_member_preferences")
+                conn.execute("DELETE FROM migration_monitoring_unwatched")
                 conn.execute("DELETE FROM migration_monitoring_snapshots")
                 conn.execute("DELETE FROM migration_monitoring_email_deliveries")
                 conn.execute("DELETE FROM migration_monitoring_slack_deliveries")
@@ -389,6 +390,10 @@ def delete_analysis_scopes(workspace_id: str, analysis_ids: list[str]) -> None:
                     (wid, alert_ids),
                 )
             conn.execute(
+                "DELETE FROM migration_monitoring_unwatched WHERE workspace_id = %s AND analysis_id = ANY(%s)",
+                (wid, aids),
+            )
+            conn.execute(
                 "DELETE FROM migration_monitoring_snapshots WHERE workspace_id = %s AND analysis_id = ANY(%s)",
                 (wid, aids),
             )
@@ -411,6 +416,7 @@ def delete_analysis_scopes(workspace_id: str, analysis_ids: list[str]) -> None:
             row for row in bucket.get("alerts", [])
             if str(row.get("analysis_id") or "") not in aid_set
         ]
+        bucket["unwatched"] = [aid for aid in bucket.get("unwatched", []) if aid not in aid_set]
         snapshots = bucket.setdefault("snapshots", {})
         for aid in aids:
             snapshots.pop(aid, None)
@@ -1796,3 +1802,61 @@ def deliver_alert_email(
                 "payload": payload,
             }
     return {"ok": False, "delivered": False, "reason": "no_sink_configured", "payload": payload}
+
+
+def unwatched_analysis_ids(workspace_id: str) -> set[str]:
+    if _use_postgres():
+        with _pg_connect() as conn:
+            rows = conn.execute(
+                "SELECT analysis_id FROM migration_monitoring_unwatched WHERE workspace_id = %s",
+                (workspace_id,),
+            ).fetchall()
+        return {str(row["analysis_id"]) for row in rows}
+    with _lock:
+        return set(_ws(_load_state(), workspace_id).get("unwatched", []))
+
+
+def set_analysis_watched(workspace_id: str, analysis_id: str, watched: bool) -> None:
+    if not workspace_id or not analysis_id:
+        raise ValueError("Workspace and analysis are required")
+    if _use_postgres():
+        with _pg_connect() as conn:
+            if watched:
+                conn.execute("DELETE FROM migration_monitoring_unwatched WHERE workspace_id = %s AND analysis_id = %s",
+                             (workspace_id, analysis_id))
+            else:
+                conn.execute("INSERT INTO migration_monitoring_unwatched (workspace_id, analysis_id) VALUES (%s, %s) "
+                             "ON CONFLICT (workspace_id, analysis_id) DO UPDATE SET updated_at = NOW()",
+                             (workspace_id, analysis_id))
+            conn.commit()
+        return
+    with _lock:
+        state = _load_state()
+        bucket = _ws(state, workspace_id)
+        ids = set(bucket.get("unwatched", []))
+        if watched:
+            ids.discard(analysis_id)
+        else:
+            ids.add(analysis_id)
+        bucket["unwatched"] = sorted(ids)
+        _save_state(state)
+
+
+def workspace_signal_changes(workspace_id: str) -> list[dict[str, Any]]:
+    """Read observed change events retained with the latest supplier snapshots."""
+    if _use_postgres():
+        with _pg_connect() as conn:
+            rows = conn.execute(
+                "SELECT payload FROM migration_monitoring_snapshots WHERE workspace_id = %s",
+                (workspace_id,),
+            ).fetchall()
+        snapshots = [json.loads(row["payload"]) if isinstance(row["payload"], str) else row["payload"] for row in rows]
+    else:
+        with _lock:
+            bucket = _ws(_load_state(), workspace_id)
+            snapshots = [snap for parts in bucket.get("snapshots", {}).values() for snap in parts.values()]
+    events = []
+    for snapshot in snapshots:
+        if isinstance(snapshot, dict):
+            events.extend(event for event in snapshot.get("signal_changes", []) if isinstance(event, dict))
+    return sorted(events, key=lambda event: str(event.get("detected_at") or ""), reverse=True)

@@ -1,712 +1,186 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { AnalysisStageNavigation } from "@/components/AnalysisStageNavigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { Shell } from "@/components/Shell";
-import { useReleaseTiming } from "@/lib/releaseTiming";
+import { PageHeader } from "@/components/PageHeader";
+import { Icon, type IconName } from "@/components/Icons";
+import { ComponentQualificationWorkflow } from "@/components/ComponentQualificationWorkflow";
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
-import { EmptyState } from "@/components/EmptyState";
-import { EvidenceNotice, LoadingCard } from "@/components/GapBanner";
 import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
-import { KpiCard } from "@/components/KpiCard";
-import { StatusPill } from "@/components/StatusPill";
-import { PageHeader, PrimaryLink } from "@/components/PageHeader";
-import {
-  fetchMonitoring,
-  fetchMonitoringSlack,
-  notifyMonitoringAlert,
-  refreshLiveMonitoring,
-  refreshMonitoring,
-} from "@/lib/api";
-import { cachedQuery } from "@/lib/queryCache";
-import { markReviewProgress, readReviewProgress } from "@/lib/bomDraft";
-import { cleanUserText, evidenceSourceLabel } from "@/lib/display";
-import { PAGE_META } from "@/lib/routes";
-import { readLastAnalysis, useRequireSession } from "@/lib/session";
+import { useRequireSession } from "@/lib/session";
+import { fetchMonitoringCommandCenter, fetchReport, refreshLiveMonitoring, setMonitoringWatch, notifyMonitoringAlert,
+  type MonitoringCommandCenter, type MonitoringWatch, type MonitoringChange } from "@/lib/api";
+import { useReleaseTiming } from "@/lib/releaseTiming";
 
-function monitoringAlertRowId(alertId: string): string {
-  return `monitoring-alert-${encodeURIComponent(alertId)}`;
+function Metric({ label, value, detail, icon, tone, children }: {
+  label: string; value: string; detail: string; icon: IconName; tone: string; children?: React.ReactNode;
+}) {
+  return <article className="cv-command-metric">
+    <div className="cv-metric-heading"><span>{label}</span><span className={`cv-metric-icon ${tone}`}><Icon name={icon} /></span></div>
+    <strong>{value}</strong><p>{detail}</p>{children}
+  </article>;
 }
 
-function monitoringPartCardId(partNumber: string): string {
-  return `monitoring-part-${encodeURIComponent(partNumber)}`;
-}
-
-function MonitoringPageInner() {
+function MonitoringWorkspace() {
   const session = useRequireSession();
-  const searchParams = useSearchParams();
-  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const token = session?.access_token;
+  const search = useSearchParams();
+  const linkedAnalysis = search.get("analysis_id") || "";
+  const linkedPart = search.get("part_number") || "";
+  const linkedAlertId = search.get("alert_id") || "";
+  const [data, setData] = useState<MonitoringCommandCenter | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(true);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
-  const [activeAnalysisId, setActiveAnalysisId] = useState<string>("");
-  const [refreshing, setRefreshing] = useState<string>("");
-  const [liveProgress, setLiveProgress] = useState<{ processed: number; total: number; rows?: Array<{ part_number: string; status: string; supplier?: string; stock?: number }> } | null>(null);
-  const [notifying, setNotifying] = useState<string>("");
-  const [slackIntegration, setSlackIntegration] = useState<{
-    enabled: boolean; configured: boolean; encryption_ready: boolean; can_manage: boolean;
-  } | null>(null);
-  const [refreshNote, setRefreshNote] = useState("");
-  const [monitoringActionNote, setMonitoringActionNote] = useState("");
-  const [liveRefreshOutcome, setLiveRefreshOutcome] = useState<{
-    result?: Record<string, unknown>;
-    error?: string;
-    partNumber?: string;
-  } | null>(null);
-  const [reloadTick, setReloadTick] = useState(0);
-
-  const requestedAnalysisId = useMemo(() => {
-    const fromQuery = (searchParams.get("analysis_id") || "").trim();
-    if (fromQuery) return fromQuery;
-    return "";
-  }, [searchParams]);
-  const requestedPartNumber = useMemo(
-    () => (searchParams.get("part_number") || "").trim(),
-    [searchParams],
-  );
-  const requestedAlertId = useMemo(
-    () => (searchParams.get("alert_id") || "").trim(),
-    [searchParams],
-  );
-
+  const [notice, setNotice] = useState("");
+  const [settings, setSettings] = useState(false);
+  const [working, setWorking] = useState("");
+  const [progress, setProgress] = useState("");
+  const [notifying, setNotifying] = useState("");
+  const [selectedChange, setSelectedChange] = useState<MonitoringChange | null>(null);
+  const [resolution, setResolution] = useState<{ part?: Record<string, unknown>; bomId?: string; error?: string } | null>(null);
   useEffect(() => {
-    if (!session) return;
+    setSelectedChange(null);
+    setResolution(null);
+  }, [token]);
+  useEffect(() => {
+    if (!selectedChange || !token) return;
     let active = true;
-    const last = readLastAnalysis(session);
-    const analysisId = requestedAnalysisId || last?.analysis_id || "";
-    setActiveAnalysisId(analysisId);
-    const path = "/tools/monitoring" + (analysisId ? "?analysis_id=" + encodeURIComponent(analysisId) : "");
-    const cached = cachedQuery<Record<string, unknown>>(session.access_token, path);
-    setBusy(!cached);
-    setError("");
-    setData(cached || null);
-    fetchMonitoring(session.access_token, analysisId || undefined)
-      .then((payload) => {
-        if (!active) return;
-        setData(payload);
-        const visibleAnalysisId = String(payload.analysis_id || "").trim();
-        setActiveAnalysisId(visibleAnalysisId);
-        if (visibleAnalysisId) {
-          markReviewProgress(
-            visibleAnalysisId,
-            { monitorOpenedAt: new Date().toISOString() },
-            session,
-          );
-        }
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : "Failed");
-        // Failed loads must not advance Monitor progress.
-        if (analysisId) {
-          const existing = readReviewProgress(analysisId, session);
-          if (existing.monitorOpenedAt) {
-            // leave existing progress from a prior successful visit
-          }
-        }
-      })
-      .finally(() => {
-        if (active) setBusy(false);
-      });
-    fetchMonitoringSlack(session.access_token)
-      .then((result) => {
-        if (!active) return;
-        setSlackIntegration(result.integration);
-      })
-      .catch(() => {
-        if (active) setSlackIntegration(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [session, requestedAnalysisId, reloadTick]);
+    setResolution(null);
+    fetchReport(selectedChange.analysis_id, token).then(report => {
+      if (!active) return;
+      const part = report.parts?.find(row => String(row.MPN || row.mpn || row["Manufacturer Part Number"] || "").trim().toLowerCase()
+        === selectedChange.part_number.trim().toLowerCase());
+      setResolution(part ? { part, bomId: String(report.bom_id || "") } : { error: "This part was not found in the saved analysis." });
+    }).catch(() => { if (active) setResolution({ error: "The saved component could not be loaded." }); });
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setSelectedChange(null); };
+    document.addEventListener("keydown", close);
+    return () => { active = false; document.removeEventListener("keydown", close); };
+  }, [selectedChange, token]);
+  const reload = useCallback(async () => {
+    if (!token) return;
+    try { const next = await fetchMonitoringCommandCenter(token, {
+      analysisId: linkedAnalysis, partNumber: linkedPart, alertId: linkedAlertId,
+    }); setData(next); setError(""); }
+    catch (err) { setError(err instanceof Error ? err.message : "Monitoring could not load."); }
+  }, [token, linkedAnalysis, linkedPart, linkedAlertId]);
+  useEffect(() => { setData(null); void reload(); }, [reload]);
+  useReleaseTiming("/monitoring", Boolean(data) && !error);
 
-  useEffect(() => {
-    if ((!requestedAlertId && !requestedPartNumber) || !data || busy) return;
-    const alertTarget = requestedAlertId
-      ? document.getElementById(monitoringAlertRowId(requestedAlertId))
-      : null;
-    const currentPartAlert = requestedPartNumber
-      ? ((Array.isArray(data.alerts) ? data.alerts : []) as Array<Record<string, unknown>>).find(
-          (alert) => String(alert.part_number || "").trim().toLocaleLowerCase()
-            === requestedPartNumber.toLocaleLowerCase(),
-        )
-      : undefined;
-    const currentPartAlertId = String(currentPartAlert?.id || "").trim();
-    const currentPartAlertTarget = currentPartAlertId
-      ? document.getElementById(monitoringAlertRowId(currentPartAlertId))
-      : null;
-    const partTarget = requestedPartNumber
-      ? document.getElementById(monitoringPartCardId(requestedPartNumber))
-      : null;
-    const target = alertTarget
-      || currentPartAlertTarget
-      || partTarget
-      || document.getElementById("linked-monitoring-alert")
-      || document.getElementById("monitoring-alerts");
-    target?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [requestedAlertId, requestedPartNumber, data, busy]);
-
-  useReleaseTiming("/monitoring", Boolean(data) && !busy && !error);
+  async function toggle(row: MonitoringWatch) {
+    if (!token || working) return;
+    setWorking(row.analysis_id); setNotice(""); setError("");
+    try {
+      await setMonitoringWatch(token, row.analysis_id, !row.watched);
+      await reload();
+      setNotice(row.watched ? "BOM removed from scheduled monitoring." : "BOM added to monitoring.");
+    } catch (err) { setError(err instanceof Error ? err.message : "Watch setting could not be saved."); }
+    finally { setWorking(""); }
+  }
+  async function notify(change: MonitoringChange) {
+    if (!token || !change.alert_id || notifying) return;
+    setNotifying(change.alert_id); setError(""); setNotice("");
+    try {
+      const result = await notifyMonitoringAlert(token, change.alert_id);
+      setNotice(`Notification request: ${String(result.status || result.detail || "requested")}`);
+    } catch (err) { setError(err instanceof Error ? err.message : "Notification could not be sent."); }
+    finally { setNotifying(""); }
+  }
+  async function refresh(row: MonitoringWatch) {
+    if (!token || working) return;
+    setWorking(row.analysis_id); setNotice(""); setError(""); setProgress("Starting supplier checks…");
+    try {
+      await refreshLiveMonitoring(token, { analysis_id: row.analysis_id }, p =>
+        setProgress(`Checking ${p.processed} of ${p.total} parts · ${p.percent}%`));
+      await reload(); setNotice("Supplier refresh completed. Email was not sent — use Notify for delivery.");
+    } catch (err) { setError(err instanceof Error ? err.message : "Supplier refresh failed."); }
+    finally { setWorking(""); setProgress(""); }
+  }
   if (!session) return <WorkspacePageSkeleton title="Monitoring" />;
-  const metrics = (data?.metrics || {}) as Record<string, number>;
-  const alerts = (Array.isArray(data?.alerts) ? data.alerts.filter((row: unknown) => row && typeof row === "object") : []) as Array<Record<string, unknown>>;
-  const requestedAlert = requestedAlertId || requestedPartNumber
-    ? alerts.find((alert) => requestedAlertId && String(alert.id || "").trim() === requestedAlertId)
-      || alerts.find(
-        (alert) => requestedPartNumber
-          && String(alert.part_number || "").trim().toLocaleLowerCase()
-            === requestedPartNumber.toLocaleLowerCase(),
-      )
-    : undefined;
-  const freshness = (data?.freshness || {}) as Record<string, unknown>;
-  const partStatus = (Array.isArray(data?.part_status) ? data.part_status.filter((row: unknown) => row && typeof row === "object") : []) as Array<Record<string, unknown>>;
-  const liveEvidence = (Array.isArray(data?.live_evidence) ? data.live_evidence.filter((row: unknown) => row && typeof row === "object") : []) as Array<Record<string, unknown>>;
-  const requestedPartStatus = requestedPartNumber
-    ? partStatus.find(
-        (row) => String(row.part_number || "").trim().toLocaleLowerCase()
-          === requestedPartNumber.toLocaleLowerCase(),
-      )
-    : undefined;
-  const requestedPartIsInAnalysis = !requestedPartNumber || Boolean(requestedPartStatus);
-  const preferences = (data?.preferences || {}) as Record<string, unknown>;
-  const liveRefresh = (data?.live_refresh || {}) as Record<string, unknown>;
-  const scheduler = (data?.scheduler || {}) as Record<string, unknown>;
-  const schedulerReady = scheduler.status === "ready";
-  const failedParts = partStatus.filter((row) => row.provider_failure === true);
-  const lastRefreshAt = typeof freshness.last_refresh_at === "string" ? freshness.last_refresh_at : "";
-  const visibleLiveEvidence = requestedPartNumber
-    ? liveEvidence.filter(
-        (row) => String(row.part_number || "").trim().toLocaleLowerCase()
-          === requestedPartNumber.toLocaleLowerCase(),
-      )
-    : liveEvidence;
-  const linkedAlertState = !data || busy
-    ? error ? "Analysis unavailable" : "Loading analysis"
-    : requestedAlert
-      ? "Current active alert"
-      : requestedAlertId
-        ? requestedPartIsInAnalysis
-          ? "No longer active"
-          : "Part not in this BOM"
-        : "Linked component";
-  const linkedAlertMessage = !data || busy
-    ? error
-      ? `Could not load the linked BOM for this monitoring review. ${cleanUserText(error)}`
-      : "Loading the linked BOM and checking the current alert state."
-    : requestedAlert
-      ? `${cleanUserText(requestedAlert.alert_type) || "Monitoring update"}: ${cleanUserText(requestedAlert.alert_message) || "This component has a current monitoring alert."}`
-      : requestedAlertId
-        ? requestedPartIsInAnalysis
-          ? "This part is in the linked BOM, but the alert is no longer in the active list. It may have been resolved or updated."
-          : requestedAnalysisId
-            ? "This part is not in the linked saved BOM. The BOM may have changed since the alert was sent."
-            : "This part is not in your last remembered BOM. The link did not include the original BOM analysis."
-        : requestedPartIsInAnalysis
-          ? "This part is in the selected BOM. Review its current monitoring status below."
-          : requestedAnalysisId
-            ? "This part is not in the selected BOM."
-            : "This part is not in your last remembered BOM. The link does not identify its original analysis.";
-  const failedRefreshParts = (Array.isArray(liveRefreshOutcome?.result?.failed_parts)
-    ? liveRefreshOutcome?.result?.failed_parts
-    : []) as Array<Record<string, unknown>>;
-  const staleReasons: Record<string, string> = {
-    never_refreshed: "Monitoring has never been refreshed for this analysis.",
-    refresh_older_than_threshold: `The last refresh is older than ${String(freshness.stale_after_hours ?? 24)} hours.`,
-    analysis_newer_than_refresh: "The analysis was saved after the last refresh.",
-  };
-
-  async function runRefresh(partNumber?: string) {
-    if (!session || !activeAnalysisId || refreshing) return;
-    setRefreshing(partNumber || "__analysis__");
-    setRefreshNote("");
-    setMonitoringActionNote("");
-    setLiveRefreshOutcome(null);
-    setError("");
-    try {
-      const result = await refreshMonitoring(session.access_token, {
-        analysisId: activeAnalysisId,
-        partNumber,
-      });
-      setMonitoringActionNote(
-        `Recalculated ${String(result.scope_label || "selected scope")}. Saved ${String(result.alert_count ?? 0)} alert(s) using saved evidence; suppliers were not queried and Procurement offers were not changed.`,
-      );
-      setReloadTick((n) => n + 1);
-    } catch (err) {
-      setMonitoringActionNote(
-        `Could not recalculate saved alerts. ${err instanceof Error ? err.message : "Refresh failed"}`,
-      );
-    } finally {
-      setRefreshing("");
-    }
-  }
-
-  async function runLiveRefresh(partNumber?: string) {
-    if (!session || !activeAnalysisId || refreshing) return;
-    if (partNumber && !partStatus.some(
-      (row) => String(row.part_number || "").trim().toLocaleLowerCase()
-        === partNumber.trim().toLocaleLowerCase(),
-    )) {
-      setLiveRefreshOutcome({
-        error: `Part ${partNumber} is not in this saved analysis. Open the matching analysis and try again.`,
-        partNumber,
-      });
-      return;
-    }
-    setRefreshing(partNumber || "__live_analysis__");
-    setRefreshNote("");
-    setMonitoringActionNote("");
-    setLiveRefreshOutcome(null);
-    setLiveProgress(null);
-    setError("");
-    try {
-      const result = await refreshLiveMonitoring(session.access_token, {
-        analysis_id: activeAnalysisId,
-        part_number: partNumber,
-      }, progress => setLiveProgress({ processed: progress.processed, total: progress.total, rows: Object.values(progress.rows || {}) }));
-      setLiveRefreshOutcome({ result, partNumber });
-      setReloadTick((n) => n + 1);
-    } catch (err) {
-      setLiveRefreshOutcome({
-        error: err instanceof Error ? err.message : "Live supplier refresh failed",
-        partNumber,
-      });
-    } finally {
-      setRefreshing("");
-      setLiveProgress(null);
-    }
-  }
-
-  async function runNotify(alertId: string) {
-    if (!session || !alertId || notifying) return;
-    setNotifying(alertId);
-    setRefreshNote("");
-    setError("");
-    try {
-      const result = await notifyMonitoringAlert(session.access_token, alertId);
-      setRefreshNote(
-        `Manual notification request: ${cleanUserText(result.status || result.detail || "requested")}. Refresh never sends email.`,
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Notify failed");
-    } finally {
-      setNotifying("");
-    }
-  }
-
-  return (
-    <Shell session={session}>
-      <PageHeader
-        meta={PAGE_META.monitoring}
-        actions={
-          <>
-            <button className="cv-button" type="button" onClick={() => setSettingsOpen(true)}>Monitoring settings</button>
-            <PrimaryLink href="/reports">View saved reports</PrimaryLink>
-          </>
-        }
-      />
-      {requestedPartNumber ? (
-        <section
-          id="linked-monitoring-alert"
-          className="cv-card pad"
-          aria-label="Monitoring email alert context"
-          style={{
-            marginBottom: 14,
-            border: "2px solid #2869e8",
-            boxShadow: "0 0 0 4px rgba(40, 105, 232, 0.10)",
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
-            <div>
-              <p className="cv-eyebrow" style={{ margin: "0 0 6px", color: "#1f5fd8" }}>MONITORING EMAIL · COMPONENT IN FOCUS</p>
-              <h3 className="cv-card-title" style={{ margin: 0 }}>Reviewing {cleanUserText(requestedPartNumber)}</h3>
-              <p className="cv-card-subtitle" style={{ marginTop: 6 }}>{linkedAlertMessage}</p>
-            </div>
-            <span
-              className={requestedAlert ? "cv-badge amber" : "cv-badge"}
-              style={{ flexShrink: 0 }}
-            >
-              {linkedAlertState}
-            </span>
-          </div>
-        </section>
-      ) : null}
-      <AnalysisStageNavigation analysisId={activeAnalysisId} current="monitor" />
-      {activeAnalysisId ? (
-        <p className="cv-evidence-context" role="note">
-          Monitoring signals for this saved analysis
-          {requestedAnalysisId ? " (selected from report)" : " (last remembered analysis)"}.
-          {!requestedAnalysisId && !requestedPartNumber && !requestedAlertId
-            ? " No email alert or part was included in this link, so no specific component can be highlighted."
-            : ""}
-        </p>
-      ) : null}
-      {<EvidenceNotice gap={data?.gap} />}
-      {busy ? <LoadingCard label="Loading monitoring signals from saved analyses…" /> : null}
-      {refreshNote ? <div className="cv-evidence-context" role="status">{refreshNote}</div> : null}
-      {error ? <div className="cv-error" role="alert">Monitoring could not load. {error}</div> : null}
-      {!busy && data ? (
-        <>
-          <div className="cv-kpis">
-            <KpiCard icon="monitor" tone="blue" label="Tracked components" value={metrics.monitored_parts ?? 0} status={Number(metrics.monitored_parts ?? 0) > 0 ? { label: "In selected analysis", tone: "blue" } : { label: "No parts tracked", tone: "gray" }} detail="Parts available to monitor" />
-            <KpiCard icon="bell" tone={Number(metrics.active_alerts ?? 0) > 0 ? "amber" : "green"} label="Alerts to review" value={metrics.active_alerts ?? 0} status={Number(metrics.active_alerts ?? 0) > 0 ? { label: "Needs attention", tone: "amber" } : { label: "No active alerts", tone: "green" }} detail="Signals derived from saved evidence" />
-            <KpiCard icon="clock" tone={Number(metrics.lifecycle_changes ?? 0) > 0 ? "amber" : "green"} label="Lifecycle flags" value={metrics.lifecycle_changes ?? 0} status={Number(metrics.lifecycle_changes ?? 0) > 0 ? { label: "Changes detected", tone: "amber" } : { label: "No changes", tone: "green" }} detail="NRND or lifecycle change signals" />
-          </div>
-          <section className="cv-card pad" id="supplier-refresh" aria-label="Monitoring freshness">
-            <h3 className="cv-card-title">Data freshness</h3>
-            <p className="cv-card-subtitle">
-              {lastRefreshAt
-                ? `Last refresh: ${new Date(lastRefreshAt).toLocaleString()}.`
-                : "Never refreshed."}{" "}
-              Opening this page does not update data. The actions below affect Monitoring only; these buttons do not send email.
-            </p>
-            {freshness.stale === true ? (
-              <div className="cv-error" role="status">
-                Stale data. {staleReasons[String(freshness.stale_reason)] || "Refresh to update saved alerts."}
-              </div>
-            ) : null}
-            {failedParts.length ? (
-              <div className="cv-error" role="alert" style={{ marginTop: 8 }}>
-                Supplier data could not be verified for {failedParts.length} part(s):{" "}
-                {failedParts
-                  .map((row) => `${String(row.part_number)}${Array.isArray(row.failed_sources) && row.failed_sources.length ? ` (${(row.failed_sources as string[]).join(", ")})` : ""}`)
-                  .join(", ")}
-                . A provider failure is not the same as &ldquo;no supplier data found&rdquo;.
-              </div>
-            ) : null}
-            <div
-              className="cv-evidence-context"
-              role="note"
-              style={{ marginTop: 10, display: "grid", gap: 7 }}
-            >
-              <div>
-                <strong>Refresh supplier data:</strong>{" "}
-                {requestedPartNumber
-                  ? <>checks configured distributors for <strong>{requestedPartNumber}</strong></>
-                  : "checks configured distributors for exact MPNs in this analysis"}{" "}
-                and saves verified results to Monitoring; it may update alerts.
-              </div>
-              <div>
-                <strong>Recalculate saved alerts:</strong>{" "}
-                uses the saved analysis and latest verified Monitoring snapshots to update alerts; no supplier lookup runs.
-              </div>
-              <div>
-                <strong>Procurement offers:</strong>{" "}
-                unchanged by either Monitoring action. To create a new Procurement snapshot, analyze this saved BOM again; Cadivor preloads its component list so you do not need to upload the file again.
-              </div>
-            </div>
-            {requestedPartNumber && !requestedPartIsInAnalysis ? (
-              <div className="cv-error" role="alert" style={{ marginTop: 8 }}>
-                The linked part <strong>{requestedPartNumber}</strong> is not in this saved analysis. No supplier lookup will run; open the matching BOM analysis and try again.
-              </div>
-            ) : null}
-            <div style={{ marginTop: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="cv-button primary"
-                disabled={!activeAnalysisId || Boolean(refreshing) || !requestedPartIsInAnalysis}
-                onClick={() => void runLiveRefresh(requestedPartNumber || undefined)}
-              >
-                {refreshing === (requestedPartNumber || "__live_analysis__")
-                  ? "Checking suppliers…"
-                  : requestedPartNumber
-                    ? "Refresh supplier data for " + requestedPartNumber
-                    : "Refresh supplier data"}
-              </button>
-              <button
-                type="button"
-                className="cv-button"
-                disabled={!activeAnalysisId || Boolean(refreshing)}
-                onClick={() => void runRefresh()}
-              >
-                {refreshing === "__analysis__" ? "Recalculating…" : "Recalculate saved alerts"}
-              </button>
-              {!activeAnalysisId ? <span className="cv-card-subtitle"> Select an analysis to refresh it.</span> : null}
-            </div>
-            {refreshing === "__live_analysis__" || (refreshing && refreshing === requestedPartNumber) ? (
-              <div role="status" style={{ marginTop: 12 }}>
-                {liveProgress?.total
-                  ? <><span>{liveProgress.processed} of {liveProgress.total} parts checked · {Math.round(100 * liveProgress.processed / liveProgress.total)}%</span>
-                    <progress aria-label="Supplier refresh progress" value={liveProgress.processed} max={liveProgress.total} style={{ display: "block", width: "100%", marginTop: 6 }} />
-                    {!!liveProgress.rows?.length && <ul aria-label="Recently checked parts">
-                      {liveProgress.rows.slice(-6).map(row => <li key={row.part_number}>
-                        {row.part_number} · {row.status === "updated" ? `${row.supplier || "Supplier"} · stock ${row.stock ?? "unreported"}` : "Verification unavailable"}
-                      </li>)}
-                    </ul>}</>
-                  : <span>Preparing supplier refresh…</span>}
-              </div>
-            ) : null}
-            {monitoringActionNote ? <div className="cv-evidence-context" role="status" style={{ marginTop: 10 }}>{monitoringActionNote}</div> : null}
-            {liveRefreshOutcome ? (
-              <div
-                className={liveRefreshOutcome.error ? "cv-error" : "cv-evidence-context"}
-                role={liveRefreshOutcome.error ? "alert" : "status"}
-                style={{ marginTop: 10, display: "grid", gap: 8 }}
-              >
-                <strong>{liveRefreshOutcome.error ? "Supplier refresh did not complete" : "Supplier refresh finished"}</strong>
-                {liveRefreshOutcome.error ? (
-                  <p style={{ margin: 0 }}>{cleanUserText(liveRefreshOutcome.error)}</p>
-                ) : (
-                  <>
-                    <p style={{ margin: 0 }}>
-                      Checked {String(liveRefreshOutcome.result?.supplier_calls ?? 0)} part check(s).
-                      {" "}Saved verified Monitoring evidence for {String(liveRefreshOutcome.result?.updated_parts ?? 0)} part(s)
-                      {" "}and detected {String(liveRefreshOutcome.result?.alert_count ?? 0)} change alert(s).
-                      {" "}Email was not sent — use Notify for delivery.
-                    </p>
-                    {failedRefreshParts.length ? (
-                      <ul style={{ margin: 0, paddingLeft: 20 }}>
-                        {failedRefreshParts.map((row, index) => {
-                          const status = String(row.status || "");
-                          const reason: Record<string, string> = {
-                            supplier_unavailable: "Configured supplier lookup failed.",
-                            exact_supplier_match_unavailable: "No exact part-number match was returned.",
-                            manufacturer_identity_mismatch: "The returned listing did not verify the requested manufacturer.",
-                            no_usable_measurements: "An exact match was found, but no usable stock, price, lead-time, or lifecycle value was returned.",
-                            processing_failed: "The supplier result could not be saved. Retry this part.",
-                          };
-                          return (
-                            <li key={index}>
-                              {cleanUserText(String(row.part_number || "Part"))}:{" "}
-                              {reason[status] || cleanUserText(status.replaceAll("_", " "))}.
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : null}
-                  </>
-                )}
-                <p style={{ margin: 0 }}>
-                  {liveRefreshOutcome.error
-                    ? "The supplier refresh did not complete. It did not change the saved Procurement offers."
-                    : "This refresh updated Monitoring evidence and alerts. It did not replace the saved Procurement offers."}
-                  {" "}To create new offers, analyze this saved BOM again. Cadivor preloads the saved component list and project details; after analysis, open the new report in Procurement.
-                </p>
-                {activeAnalysisId ? (
-                  <div>
-                    <PrimaryLink href={`/bom-analyzer?source_analysis_id=${encodeURIComponent(activeAnalysisId)}`}>
-                      Analyze this saved BOM again
-                    </PrimaryLink>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-            <div style={{ marginTop: 12 }}>
-              <h4 style={{ margin: "0 0 4px" }}>Latest verified supplier evidence</h4>
-              <p className="cv-small-note" style={{ margin: 0 }}>
-                Exact-MPN-matched values saved for Monitoring. Field dates distinguish values returned now from older saved observations.
-              </p>
-              {visibleLiveEvidence.length ? (
-                visibleLiveEvidence.map((row, index) => {
-                  const fieldTimes = (row.field_retrieved_at || {}) as Record<string, unknown>;
-                  const observed = new Set(
-                    Array.isArray(row.observed_fields) ? row.observed_fields.map(String) : [],
-                  );
-                  const fields = [
-                    { key: "stock", label: "Stock", value: row.stock },
-                    {
-                      key: "unit_price",
-                      label: "Unit price",
-                      value: row.unit_price == null
-                        ? row.unit_price
-                        : `${row.currency ? String(row.currency) + " " : ""}${String(row.unit_price)}`,
-                    },
-                    {
-                      key: "lead_time_weeks",
-                      label: "Lead time",
-                      value: row.lead_time_weeks == null ? row.lead_time_weeks : `${String(row.lead_time_weeks)} weeks`,
-                    },
-                    { key: "lifecycle_status", label: "Lifecycle", value: row.lifecycle_status },
-                    { key: "risk_level", label: "Risk", value: row.risk_level },
-                  ];
-                  const productUrl = String(row.product_url || "");
-                  const isRequestedPart = Boolean(
-                    requestedPartNumber
-                    && String(row.part_number || "").trim().toLocaleLowerCase()
-                      === requestedPartNumber.toLocaleLowerCase(),
-                  );
-                  return (
-                    <div
-                      className="cv-card"
-                      key={`${String(row.part_number)}-${index}`}
-                      id={isRequestedPart ? monitoringPartCardId(requestedPartNumber) : undefined}
-                      style={{
-                        padding: 12,
-                        marginTop: 10,
-                        ...(isRequestedPart ? {
-                          border: "2px solid #2869e8",
-                          boxShadow: "0 0 0 4px rgba(40, 105, 232, 0.10)",
-                          backgroundColor: "#f5f8ff",
-                        } : {}),
-                      }}
-                    >
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                        <strong>{cleanUserText(String(row.supplier || "Configured distributor"))} · {cleanUserText(String(row.part_number || ""))}</strong>
-                        <span className="cv-badge green">Exact MPN matched</span>
-                      </div>
-                      <p className="cv-small-note" style={{ margin: "4px 0 0" }}>
-                        Supplier listing matched MPN {cleanUserText(String(row.manufacturer_part_number || row.part_number || ""))}.
-                        {row.manufacturer ? ` Supplier-reported manufacturer: ${cleanUserText(String(row.manufacturer))}.` : ""}
-                      </p>
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8, marginTop: 10 }}>
-                        {fields.map((field) => {
-                          const observedAt = fieldTimes[field.key];
-                          const freshnessLabel = field.key === "risk_level"
-                            ? observed.has(field.key)
-                              ? "Recomputed after this refresh"
-                              : observedAt
-                                ? `Last recomputed ${new Date(String(observedAt)).toLocaleString()}`
-                                : "Not assessed in this refresh"
-                            : observed.has(field.key)
-                              ? "Returned in this refresh"
-                              : observedAt
-                                ? `Last returned ${new Date(String(observedAt)).toLocaleString()}`
-                                : "Not returned in this refresh";
-                          return (
-                            <div key={field.key} style={{ border: "1px solid var(--cv-border, #d7e1ed)", borderRadius: 8, padding: 8 }}>
-                              <small>{field.label}</small>
-                              <div><strong>{field.value == null || String(field.value).trim() === "" ? "Not reported" : cleanUserText(String(field.value))}</strong></div>
-                              <small className="cv-small-note">{freshnessLabel}</small>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <p className="cv-small-note" style={{ margin: "8px 0 0" }}>
-                        Supplier check completed {row.retrieved_at ? new Date(String(row.retrieved_at)).toLocaleString() : "at an unknown time"}.
-                        {productUrl.startsWith("https://") ? <>{" "}<a href={productUrl} target="_blank" rel="noreferrer">Open supplier listing</a></> : null}
-                      </p>
-                    </div>
-                  );
-                })
-              ) : (
-                <p className="cv-small-note" style={{ margin: "8px 0 0" }}>
-                  {requestedPartNumber
-                    ? `No verified live supplier snapshot is saved for ${requestedPartNumber} in this analysis yet.`
-                    : "No verified live supplier snapshots are saved for this analysis yet."}
-                </p>
-              )}
-            </div>
-            {liveRefresh.status !== "ready" ? (
-              <p className="cv-small-note" style={{ marginTop: 8 }}>
-                Live supplier refresh is {cleanUserText(String(liveRefresh.status || "not connected").replaceAll("_", " "))}. {cleanUserText(liveRefresh.detail) || "Provider credentials and the live refresh gate are required."}
-              </p>
-            ) : null}
-          </section>
-          <section className="cv-card pad cv-monitoring-settings-summary" aria-label="Monitoring settings summary">
-            <div><span className="cv-eyebrow">Workspace preferences</span><h3 className="cv-card-title">Scheduled checks and delivery</h3><p className="cv-card-subtitle">Configure supplier checks, email alerts, weekly digests, and Slack delivery in one place.</p></div>
-            <div className="cv-monitoring-summary-badges">
-              <span className={`cv-badge ${schedulerReady ? "green" : "gray"}`}>{schedulerReady ? "Scheduler ready" : "Scheduler not ready"}</span>
-              <span className={`cv-badge ${preferences.supplier_checks ? "blue" : "gray"}`}>Supplier checks {preferences.supplier_checks ? "on" : "off"}</span>
-              <span className={`cv-badge ${preferences.email_alerts ? "blue" : "gray"}`}>Email alerts {preferences.email_alerts ? "on" : "off"}</span>
-              <span className={`cv-badge ${slackIntegration?.configured ? "green" : "gray"}`}>Slack {slackIntegration?.configured ? "connected" : "not connected"}</span>
-            </div>
-            <button className="cv-button primary" type="button" onClick={() => setSettingsOpen(true)}>Open monitoring settings</button>
-          </section>
-          <section className="cv-card pad" id="monitoring-alerts" aria-label="Alerts and changes">
-            <h3 className="cv-card-title">Alerts and changes</h3>
-            <p className="cv-card-subtitle">
-              Active signals for this selection only. Inactive/reconciled alerts are hidden.
-              “Alert not saved” means an alert record has not been persisted; it does not report whether a supplier refresh ran. Check the Data freshness result above for the live-check outcome.
-              Email alerts require your opt-in and the delivery service to be enabled.
-            </p>
-            {alerts.length ? (
-              <div className="cv-table-wrap" style={{ marginTop: 12 }}>
-                <table className="cv-table">
-                  <thead>
-                    <tr>
-                      <th>Severity</th>
-                      <th>Part</th>
-                      <th>Type</th>
-                      <th>Message</th>
-                      <th>Evidence</th>
-                      <th>Saved</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {alerts.map((a, i) => {
-                      const alertId = String(a.id || "").trim();
-                      const isRequestedPart = Boolean(
-                        requestedPartNumber
-                        && String(a.part_number || "").trim().toLocaleLowerCase()
-                          === requestedPartNumber.toLocaleLowerCase(),
-                      );
-                      const isRequestedAlert = Boolean(
-                        (requestedAlertId && alertId === requestedAlertId) || isRequestedPart,
-                      );
-                      return (
-                        <tr
-                          key={alertId || i}
-                          id={alertId ? monitoringAlertRowId(alertId) : undefined}
-                          aria-current={isRequestedAlert ? "location" : undefined}
-                          style={isRequestedAlert ? {
-                            backgroundColor: "#eaf1ff",
-                            outline: "2px solid #2869e8",
-                            outlineOffset: "-2px",
-                          } : undefined}
-                        >
-                          <td><StatusPill kind="risk" value={a.severity || "Unknown"} /></td>
-                          <td><strong>{String(a.part_number || "")}</strong></td>
-                          <td>{String(a.alert_type || "")}</td>
-                          <td>{cleanUserText(a.alert_message)}</td>
-                          <td>{evidenceSourceLabel(a.evidence_source)}</td>
-                          <td>{a.persisted === false ? <span className="cv-badge amber" title="This alert has not been saved as an alert record. Recalculate saved alerts saves derived alerts without contacting suppliers.">Alert not saved</span> : <span className="cv-badge green">Saved</span>}</td>
-                          <td style={{ whiteSpace: "nowrap" }}>
-                            <button
-                              type="button"
-                              className="cv-button small"
-                              disabled={!activeAnalysisId || Boolean(refreshing)}
-                              onClick={() => void runLiveRefresh(String(a.part_number || ""))}
-                            >
-                              {refreshing === String(a.part_number || "") ? "Checking…" : "Refresh supplier"}
-                            </button>{" "}
-                            <button
-                              type="button"
-                              className="cv-button small"
-                              disabled={!a.id || Boolean(notifying)}
-                              title="Explicit email action — not run by Refresh"
-                              onClick={() => void runNotify(String(a.id || ""))}
-                            >
-                              {a.id && notifying === String(a.id)
-                                ? "Notifying…"
-                                : "Notify"}
-                            </button>
-                          </td>
-                      </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <EmptyState
-                icon="monitor"
-                title={Number(metrics.monitored_parts || 0) > 0 ? "No alerts need review" : "No components are being tracked yet"}
-                body={Number(metrics.monitored_parts || 0) > 0 ? "The selected analysis has no derived lifecycle or risk alerts." : "Analyze a BOM to create a component list that can be reviewed here."}
-                action={Number(metrics.monitored_parts || 0) > 0 ? undefined : <PrimaryLink href="/bom-analyzer">Open BOM Analyzer</PrimaryLink>}
-              />
-            )}
-          </section>
-        </>
-      ) : null}
-      <MonitoringSettingsDialog
-        open={settingsOpen}
-        session={session}
-        analysisId={activeAnalysisId || undefined}
-        onClose={closeSettings}
-        onSaved={() => setReloadTick((n) => n + 1)}
-      />
-    </Shell>
-  );
+  const watched = data?.watchlist.filter(row => row.watched) || [];
+  const bomCount = new Set(watched.map(row => row.bom_id)).size;
+  const parts = watched.reduce((sum, row) => sum + Number(row.total_parts || 0), 0);
+  const changes = data?.changes || [];
+  const scheduleActive = Boolean(data?.preferences.supplier_checks && data?.scheduler.status === "ready");
+  const delivery = [data?.preferences.email_alerts && data?.email_delivery.status === "ready" ? "Email" : "",
+    data?.slack.enabled ? "Slack" : ""].filter(Boolean).join(" / ");
+  const reportHref = (id: string, mpn?: string) => `/reports/${encodeURIComponent(id)}${mpn ? `?resolve_mpn=${encodeURIComponent(mpn)}` : ""}`;
+  return <Shell session={session}>
+    <PageHeader meta={{ title: "Watchlist & Alert Command Center", eyebrow: "Monitoring", icon: "monitor",
+      description: "Track supplier changes across watched BOMs and manage continuous checks." }}
+      actions={<button type="button" className="cv-button" onClick={() => setSettings(true)}><Icon name="settings" /> Configure Schedule</button>} />
+    {error && <p className="cv-error" role="alert">{error}</p>}
+    {notice && <p className="cv-success-note" role="status">{notice}</p>}
+    {working && <p className="cv-evidence-context" role="status">{progress || "Saving watchlist…"}</p>}
+    {!data && !error && <p role="status">Loading watchlist and alerts…</p>}
+    {data && <>
+      {(linkedAnalysis || linkedPart || linkedAlertId) && <section id="linked-monitoring-alert" className="cv-card pad cv-command-section">
+        <h2>Linked monitoring alert {linkedPart && `· ${linkedPart}`}</h2>
+        {data.linked_alert ? <p>{data.linked_alert.alert_message || "This alert may have been resolved or updated."}</p>
+          : <p>The alert could not be matched to a current record. It may have been resolved or updated.</p>}
+        {linkedAnalysis && linkedPart && <button type="button" className="cv-button" onClick={() => setSelectedChange({
+          analysis_id: linkedAnalysis, part_number: linkedPart, alert_type: data.linked_alert?.alert_type || "Linked alert",
+          message: data.linked_alert?.alert_message || "Review the component in its saved BOM.",
+          supplier: data.linked_alert?.supplier, detected_at: data.linked_alert?.created_at || "",
+          alert_id: data.linked_alert?.id,
+        })}>Review component</button>}
+        {linkedAnalysis && <Link className="cv-command-link" href={reportHref(linkedAnalysis, linkedPart)}>Open saved report</Link>}
+      </section>}
+      <div className="cv-command-metrics">
+        <Metric label="Watched BOMs & Parts" value={`${parts} parts`} detail={`Across ${bomCount} watched BOM${bomCount === 1 ? "" : "s"}`} icon="layers" tone="blue" />
+        <Metric label="Active Alerts / Changes" value={`${changes.length} signals`} detail="Recorded lifecycle, stock and price changes" icon="bell" tone="amber" />
+        <Metric label="Schedule & Delivery" value={scheduleActive ? `${data.scheduler.cadence_hours || 6}-hour checks active` : "Checks inactive"}
+          detail={delivery ? `${delivery} delivery enabled` : "Email / Slack delivery not enabled"} icon="clock" tone="green">
+          <button className="cv-button small" type="button" onClick={() => setSettings(true)}>Configure Schedule</button>
+        </Metric>
+      </div>
+      <section className="cv-card pad cv-command-section">
+        <h2>Recent Signal Changes</h2><p>Diffs &amp; alerts from verified supplier refreshes. Select a part to review its evidence.</p>
+        {changes.length ? <div className="cv-table-wrap"><table className="cv-table"><thead><tr><th>Part</th><th>Change</th><th>Supplier</th><th>Detected</th></tr></thead>
+          <tbody>{changes.map((change, index) => <tr className="cv-command-change-row" onClick={() => setSelectedChange(change)} key={`${change.analysis_id}-${change.part_number}-${change.detected_at}-${index}`}>
+            <td><button type="button" className="cv-command-link" onClick={() => setSelectedChange(change)}>{change.part_number} →</button></td>
+            <td><strong>{change.alert_type}</strong><br />{change.message}</td><td>{change.supplier || "—"}</td>
+            <td>{change.detected_at ? new Date(change.detected_at).toLocaleString() : "—"}</td>
+          </tr>)}</tbody></table></div> : <p className="cv-evidence-context">No recorded changes yet. A first refresh establishes the baseline.</p>}
+      </section>
+      <section className="cv-card pad cv-command-section">
+        <h2>Monitored Watchlist</h2><p>Saved BOM analyses are watched by default. Unwatching stops scheduled checks for that analysis.</p>
+        {data.watchlist.length ? <div className="cv-table-wrap"><table className="cv-table"><thead><tr><th>BOM / Project</th><th>Parts</th><th>Watch status</th><th>Actions</th></tr></thead>
+          <tbody>{data.watchlist.map(row => <tr key={row.analysis_id}>
+            <td><Link className="cv-command-link" href={reportHref(row.analysis_id)}>{row.bom_name}</Link><br /><small>{row.project_name}{row.revision ? ` · ${row.revision}` : ""}</small></td>
+            <td>{row.total_parts}</td><td><span className={`cv-cost-pill ${row.watched ? "green" : "gray"}`}>{row.watched ? "Watching" : "Unwatched"}</span></td>
+            <td><div className="cv-command-actions">
+              {row.watched && <button type="button" className="cv-button small" disabled={!!working} onClick={() => void refresh(row)}>Refresh Now</button>}
+              <button type="button" className="cv-button small" disabled={!!working} aria-pressed={row.watched} onClick={() => void toggle(row)}>{row.watched ? "Unwatch" : "Watch"}</button>
+            </div></td>
+          </tr>)}</tbody></table></div> : <p className="cv-evidence-context">No saved BOM analyses yet. <Link href="/bom-analyzer">Open BOM Analyzer</Link></p>}
+      </section>
+    </>}
+    {selectedChange && <div className="cv-bento-overlay cv-bento-risk-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedChange(null); }}>
+      <aside className="cv-bento-drawer cv-command-drawer" role="dialog" aria-modal="true" aria-label={`Component resolution for ${selectedChange.part_number}`}>
+        <header className="cv-bento-drawer-head"><div><span className="cv-bento-eyebrow">COMPONENT RISK &amp; RESOLUTION</span>
+          <h2>{selectedChange.part_number}</h2><p>{selectedChange.message}</p></div>
+          <button type="button" autoFocus className="cv-bento-close" aria-label="Close component resolution" onClick={() => setSelectedChange(null)}>×</button></header>
+        <div className="cv-bento-drawer-body">
+          {!resolution && <p role="status">Loading component evidence…</p>}
+          {resolution?.error && <p className="cv-error" role="alert">{resolution.error}</p>}
+          {resolution?.part && <ComponentQualificationWorkflow part={resolution.part} analysisId={selectedChange.analysis_id}
+            bomId={resolution.bomId} accessToken={session.access_token} reviewer={session.email}
+            onDecisionRecorded={() => { setNotice("Engineering decision recorded."); setSelectedChange(null); }}
+            onClose={() => setSelectedChange(null)} />}
+          <button type="button" className="cv-button" title="Explicit email action — not run by Refresh"
+            disabled={!selectedChange.alert_id || Boolean(notifying)} onClick={() => void notify(selectedChange)}>
+            {selectedChange.alert_id && notifying === selectedChange.alert_id ? "Notifying…" : "Notify"}
+          </button>
+          <p><Link className="cv-command-link" href={reportHref(selectedChange.analysis_id, selectedChange.part_number)}>Open in saved report →</Link></p>
+        </div>
+      </aside>
+    </div>}
+    <MonitoringSettingsDialog open={settings} session={session} analysisId={linkedAnalysis || undefined}
+      onClose={() => setSettings(false)} onSaved={() => void reload()} />
+  </Shell>;
 }
-
 
 export default function MonitoringPage() {
-  return (
-    <Suspense fallback={null}>
-      <MonitoringPageInner />
-    </Suspense>
-  );
+  return <Suspense fallback={<WorkspacePageSkeleton title="Monitoring" />}><MonitoringWorkspace /></Suspense>;
 }

@@ -688,3 +688,11 @@ CREATE TABLE IF NOT EXISTS migration_user_product_events (
 );
 CREATE INDEX IF NOT EXISTS migration_user_product_events_user_idx
   ON migration_user_product_events(user_id, created_at DESC, id DESC);
+
+-- Saved analyses are watched by default. Explicit exclusions stop scheduled checks.
+CREATE TABLE IF NOT EXISTS migration_monitoring_unwatched (
+  workspace_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (workspace_id, analysis_id)
+);

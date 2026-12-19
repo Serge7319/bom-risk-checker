@@ -4,6 +4,8 @@ export type IconName =
   | "home"
   | "upload"
   | "decisions"
+  | "branch"
+  | "cartCheck"
   | "monitor"
   | "search"
   | "report"
@@ -43,6 +45,14 @@ const glyph: Record<IconName, ReactNode> = {
       <path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" />
     </>
   ),
+  branch: <>
+    <circle cx="6" cy="5" r="2.5" /><circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="5" r="2.5" />
+    <path d="M6 7.5v9M18 7.5c0 5-12 3-12 8" />
+  </>,
+  cartCheck: <>
+    <path d="M2 4h3l2.5 11h11l2-8H6" /><circle cx="9" cy="20" r="1.5" /><circle cx="18" cy="20" r="1.5" />
+    <path d="m10 10 2 2 4-4" />
+  </>,
   decisions: (
     <>
       <path d="M7 3h10l4 4v14H7z" />
