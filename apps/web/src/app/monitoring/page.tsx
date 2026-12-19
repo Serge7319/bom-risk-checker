@@ -29,6 +29,7 @@ function MonitoringWorkspace() {
   const search = useSearchParams();
   const linkedAnalysis = search.get("analysis_id") || "";
   const linkedPart = search.get("part_number") || "";
+  const linkedAlertId = search.get("alert_id") || "";
   const [data, setData] = useState<MonitoringCommandCenter | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -58,9 +59,11 @@ function MonitoringWorkspace() {
   }, [selectedChange, token]);
   const reload = useCallback(async () => {
     if (!token) return;
-    try { const next = await fetchMonitoringCommandCenter(token); setData(next); setError(""); }
+    try { const next = await fetchMonitoringCommandCenter(token, {
+      analysisId: linkedAnalysis, partNumber: linkedPart, alertId: linkedAlertId,
+    }); setData(next); setError(""); }
     catch (err) { setError(err instanceof Error ? err.message : "Monitoring could not load."); }
-  }, [token]);
+  }, [token, linkedAnalysis, linkedPart, linkedAlertId]);
   useEffect(() => { setData(null); void reload(); }, [reload]);
   useReleaseTiming("/monitoring", Boolean(data) && !error);
 
@@ -111,7 +114,18 @@ function MonitoringWorkspace() {
     {working && <p className="cv-evidence-context" role="status">{progress || "Saving watchlist…"}</p>}
     {!data && !error && <p role="status">Loading watchlist and alerts…</p>}
     {data && <>
-      {linkedAnalysis && <p className="cv-evidence-context">Linked monitoring context {linkedPart && `· ${linkedPart}`}. <Link href={reportHref(linkedAnalysis, linkedPart)}>Open component review</Link></p>}
+      {(linkedAnalysis || linkedPart || linkedAlertId) && <section id="linked-monitoring-alert" className="cv-card pad cv-command-section">
+        <h2>Linked monitoring alert {linkedPart && `· ${linkedPart}`}</h2>
+        {data.linked_alert ? <p>{data.linked_alert.alert_message || "This alert may have been resolved or updated."}</p>
+          : <p>The alert could not be matched to a current record. It may have been resolved or updated.</p>}
+        {linkedAnalysis && linkedPart && <button type="button" className="cv-button" onClick={() => setSelectedChange({
+          analysis_id: linkedAnalysis, part_number: linkedPart, alert_type: data.linked_alert?.alert_type || "Linked alert",
+          message: data.linked_alert?.alert_message || "Review the component in its saved BOM.",
+          supplier: data.linked_alert?.supplier, detected_at: data.linked_alert?.created_at || "",
+          alert_id: data.linked_alert?.id,
+        })}>Review component</button>}
+        {linkedAnalysis && <Link className="cv-command-link" href={reportHref(linkedAnalysis, linkedPart)}>Open saved report</Link>}
+      </section>}
       <div className="cv-command-metrics">
         <Metric label="Watched BOMs & Parts" value={`${parts} parts`} detail={`Across ${bomCount} watched BOM${bomCount === 1 ? "" : "s"}`} icon="layers" tone="blue" />
         <Metric label="Active Alerts / Changes" value={`${changes.length} signals`} detail="Recorded lifecycle, stock and price changes" icon="bell" tone="amber" />

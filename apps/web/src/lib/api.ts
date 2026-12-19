@@ -2619,11 +2619,17 @@ export type MonitoringCommandCenter = {
   watchlist: MonitoringWatch[]; changes: MonitoringChange[];
   preferences: { supplier_checks?: boolean; email_alerts?: boolean; weekly_digest?: boolean };
   scheduler: { status?: string; cadence_hours?: number };
+  linked_alert?: { id?: string | null; analysis_id: string; part_number: string; alert_type: string; alert_message: string; supplier?: string; created_at: string } | null;
   slack: { enabled: boolean; configured: boolean };
   email_delivery: { status?: string };
 };
-export async function fetchMonitoringCommandCenter(token: string) {
-  return apiJson<MonitoringCommandCenter>("/tools/monitoring/command-center", { token });
+export async function fetchMonitoringCommandCenter(token: string, context?: { analysisId: string; partNumber: string; alertId: string }) {
+  const params = new URLSearchParams();
+  if (context?.analysisId) params.set("analysis_id", context.analysisId);
+  if (context?.partNumber) params.set("part_number", context.partNumber);
+  if (context?.alertId) params.set("alert_id", context.alertId);
+  const query = params.size ? `?${params.toString()}` : "";
+  return apiJson<MonitoringCommandCenter>(`/tools/monitoring/command-center${query}`, { token });
 }
 export async function setMonitoringWatch(token: string, analysisId: string, watched: boolean) {
   return apiJson<{ ok: boolean; watched: boolean }>(`/tools/monitoring/watch/${encodeURIComponent(analysisId)}`,

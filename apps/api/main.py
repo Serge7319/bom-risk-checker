@@ -2089,7 +2089,19 @@ def _monitoring_command_center_get(request: Request) -> JSONResponse:
         changes = [event for event in monitoring_store.workspace_signal_changes(wid)
                    if event.get("analysis_id") in visible]
         active_alerts = {}
+        linked_alert = None
+        requested_alert = str(request.query_params.get("alert_id") or "").strip()
+        requested_analysis = str(request.query_params.get("analysis_id") or "").strip()
+        requested_part = str(request.query_params.get("part_number") or "").strip().casefold()
         for alert in monitoring_store.list_alerts(wid):
+            if (requested_alert and str(alert.get("id") or "") == requested_alert
+                    and str(alert.get("analysis_id") or "") in visible
+                    and (not requested_analysis or str(alert.get("analysis_id")) == requested_analysis)
+                    and (not requested_part or str(alert.get("part_number") or "").casefold() == requested_part)):
+                linked_alert = {key: alert.get(key) for key in
+                                ("id", "analysis_id", "part_number", "alert_type", "alert_message", "supplier", "created_at")}
+                if alert.get("active") is False or str(alert.get("status") or "active").lower() == "inactive":
+                    linked_alert["id"] = None
             if alert.get("id") and alert.get("active") is not False and str(alert.get("status") or "active").lower() != "inactive":
                 key = (str(alert.get("analysis_id") or ""), str(alert.get("part_number") or "").casefold(),
                        str(alert.get("alert_type") or ""))
@@ -2100,7 +2112,7 @@ def _monitoring_command_center_get(request: Request) -> JSONResponse:
                    alert_types.get(str(event.get("alert_type")), ""))
             event["alert_id"] = active_alerts.get(key)
         return _json({
-            "ok": True, "watchlist": watchlist, "changes": changes,
+            "ok": True, "watchlist": watchlist, "changes": changes, "linked_alert": linked_alert,
             "preferences": monitoring_store.get_user_preferences(wid, ctx["user_id"], ctx["email"]),
             "scheduler": monitoring_scheduler.scheduler_readiness(),
             "slack": monitoring_store.get_workspace_slack_integration(wid),
