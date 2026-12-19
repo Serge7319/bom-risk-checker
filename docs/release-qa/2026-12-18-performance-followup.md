@@ -91,3 +91,13 @@ https://developer.digikey.com/tutorials-and-resources/shared-concepts .
 Short coordination queries reuse bounded Postgres connections, and discovery
 uses a bounded 24-worker pool. Re-run the full production benchmark after
 deployment. The release gate remains closed until the remaining checks pass.
+
+## Production follow-up on #868
+
+The SPY-1 ADFC rev A full 50-part refresh returned 41 verified stock
+readings. The displayed exact and mitigation stages took 38.3 s and 6.5 s,
+respectively. Their 44.8 s sum excludes queue and persistence overhead, so
+this sample cannot establish an end-to-end pass. The next deployment adds
+server elapsed time from enqueue through completion to the result. Repeat
+the benchmark and record the server total, provider diagnostics and cache
+state. The skipped existing account cannot verify new-account email delivery.

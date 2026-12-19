@@ -2558,7 +2558,7 @@ export type SupplyRefreshJob = {
   processed: number;
   total: number;
   parts: Array<Record<string, unknown>>;
-  timings: { stage1_exact_ms?: number; stage2_mitigation_ms?: number };
+  timings: { stage1_exact_ms?: number; stage2_mitigation_ms?: number; elapsed_ms?: number };
   message: string;
   error: string;
   deferred: number;
