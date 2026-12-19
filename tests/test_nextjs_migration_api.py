@@ -675,3 +675,38 @@ def test_ci_includes_two_bom_smoke_parity_and_snapshot_trust(capsys):
     for name in required:
         assert name in combined, f"missing {name} in CI nested suite output"
         assert f"{name} PASSED" in combined or f"::{name} PASSED" in combined, combined
+
+
+def test_multi_alternate_revision_persists_approved_backup():
+    from apps.api.workspace_store import get_store
+
+    client = TestClient(app)
+    login = client.post("/auth/login", json={"email": SMOKE_EMAIL, "password": SMOKE_PASSWORD})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    original = client.post("/boms/analyze", headers=headers,
+        files={"file": ("board.csv", b"MPN,Manufacturer,Quantity\nERJ-3GEYJ103V,Panasonic,1\n", "text/csv")},
+        data={"project_name": "AVL test", "bom_name": "Board", "revision": "D"})
+    assert original.status_code == 200, original.text
+    source = original.json()["analysis_id"]
+    decision = get_store().create_decision_record({
+        "analysis_id": source, "part_a": "ERJ-3GEYJ103V", "part_b": "RK73B1JTTD103J",
+        "decision": "approve_alternate", "reviewer": "Test Engineer",
+        "decision_candidate_scope": "all_selected",
+        "decision_candidate_mpns": ["RK73B1JTTD103J", "RMCF0603JT10K0"],
+        "validation_checks": ["manufacturer_datasheet_reviewed", "package_pinout_verified",
+                              "electrical_limits_verified"],
+        "comparison_snapshot": {"candidate_snapshots": [
+            {"part_b": "RK73B1JTTD103J", "manufacturer_b": "KOA"},
+            {"part_b": "RMCF0603JT10K0", "manufacturer_b": "Stackpole"}]},
+    }, workspace_id="ws-sandbox-a")
+    revised = client.post("/boms/analyze", headers=headers,
+        files={"file": ("board-E.csv", b"MPN,Manufacturer,Quantity\nRK73B1JTTD103J,KOA,1\n", "text/csv")},
+        data={"project_name": "AVL test", "bom_name": "Board", "revision": "E",
+              "source_analysis_id": source, "used_decision_ids": f'["{decision["id"]}"]'})
+    assert revised.status_code == 200, revised.text
+    report = client.get(f"/reports/{revised.json()['analysis_id']}", headers=headers)
+    assert report.status_code == 200, report.text
+    assert report.json()["approved_alternates"] == [{
+        "primary_mpn": "RK73B1JTTD103J", "alternate_mpn": "RMCF0603JT10K0",
+        "manufacturer": "Stackpole", "source_analysis_id": source,
+        "source_decision_id": decision["id"], "status": "approved"}]

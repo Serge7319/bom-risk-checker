@@ -82,3 +82,44 @@ def test_file_store_rename_preserves_other_revisions_and_workspaces(tmp_path):
     rows = directory(store=store, workspace_id="one", production=False)
     assert len(rows) == 2 and all(row["total_cost"] == 2.5 and row["exportable"] for row in rows)
     assert directory(store=store, workspace_id="two", production=False) == []
+
+
+def test_project_hierarchy_bulk_load_matches_individual_summaries():
+    dsn = os.getenv("CADIVOR_TEST_DIRECTORY_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("Disposable PostgreSQL URL not supplied")
+    import psycopg
+    from psycopg.rows import dict_row
+    from contextlib import nullcontext
+    from apps.api.postgres_store import PostgresWorkspaceStore
+
+    wid = "bulk-" + uuid.uuid4().hex
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        try:
+            conn.execute(Path("apps/api/schema/sandbox_workspace.sql").read_text())
+            for suffix in ("one", "other"):
+                workspace = wid + suffix
+                conn.execute("INSERT INTO migration_projects(id,workspace_id,name) VALUES (%s,%s,'Project')",
+                             (workspace, workspace))
+                for n in range(3):
+                    bom = workspace + "b" + str(n)
+                    conn.execute("INSERT INTO migration_boms(id,project_id,workspace_id,name) VALUES (%s,%s,%s,%s)",
+                                 (bom, workspace, workspace, "BOM " + str(n)))
+                    if n < 2:
+                        conn.execute("INSERT INTO migration_revisions(id,bom_id,workspace_id,revision) VALUES (%s,%s,%s,'A')",
+                                     (bom+"r", bom, workspace))
+                        conn.execute("""INSERT INTO migration_analyses(id,workspace_id,project_id,bom_id,revision_id,
+                            revision,health_score,high_risk_count) VALUES (%s,%s,%s,%s,%s,'A',80,2)""",
+                                     (bom+"a", workspace, workspace, bom, bom+"r"))
+                        conn.execute("UPDATE migration_boms SET latest_analysis_id=%s WHERE id=%s", (bom+"a", bom))
+            store = PostgresWorkspaceStore.__new__(PostgresWorkspaceStore)
+            store._connect = lambda: nullcontext(conn)
+            workspace = wid + "one"
+            actual = store.list_projects(workspace_id=workspace)
+            assert len(actual) == 1 and actual[0]["bom_count"] == 3
+            raw = conn.execute("SELECT * FROM migration_boms WHERE workspace_id=%s ORDER BY updated_at DESC",
+                               (workspace,)).fetchall()
+            assert actual[0]["boms"] == [store._bom_summary(conn, row) for row in raw]
+            assert all(b["workspace_id"] == workspace for b in actual[0]["boms"])
+        finally:
+            conn.rollback()

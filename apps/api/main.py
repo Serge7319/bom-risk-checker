@@ -1705,14 +1705,19 @@ def workspace_home(request: Request) -> JSONResponse:
     try:
         workspace_id = ctx["workspace_id"]
         store = get_store()
-        payload = store.home_dashboard(
-            workspace_id=workspace_id,
-            production=is_production_runtime(),
-        )
-        report_rows, saved_parts = list_reports_with_parts(workspace_id=workspace_id)
-        reports = customer_visible_analyses(
-            report_rows, production=is_production_runtime()
-        )
+        production = is_production_runtime()
+        if getattr(store, "backend", "") == "postgres":
+            # Reuse the evidence-recalculated summaries and parts. The home
+            # handler builds current priority items below, so skip the unused
+            # hierarchy priority pass in the store.
+            report_rows, saved_parts = list_reports_with_parts(workspace_id=workspace_id)
+            reports = customer_visible_analyses(report_rows, production=production)
+            payload = store.home_dashboard(workspace_id=workspace_id, production=production,
+                                           reports=reports, include_priority=False)
+        else:
+            payload = store.home_dashboard(workspace_id=workspace_id, production=production)
+            report_rows, saved_parts = list_reports_with_parts(workspace_id=workspace_id)
+            reports = customer_visible_analyses(report_rows, production=production)
         payload = dict(payload)
         payload["projects"] = _refresh_project_report_summaries(
             list(payload.get("projects") or []), reports
