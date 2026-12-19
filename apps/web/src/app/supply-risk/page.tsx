@@ -527,17 +527,16 @@ function SupplyRiskInner() {
         sourceRow: quote as unknown as Row,
       });
     }
-    let stock = numeric(row["Scenario Stock"]);
-    const liveStock = live?.stock_verified === true ? numeric(live.stock_total) : null;
     const originalStock = numeric(row["Original Stock"]);
+    let stock = originalStock ?? numeric(row["Scenario Stock"]);
+    const liveStock = live?.stock_verified === true ? numeric(live.stock_total) : null;
     if (liveStock !== null) stock = liveStock;
     // Capacity must use the same horizon and outage assumptions as the offers.
     if (offers.length) stock = sourceOffers.reduce((total, offer) => total + Math.max(0, Number(offer.stock || 0)), 0);
-    if (!offers.length && stressTest !== "baseline" && lostSupplier) {
-      if (stressTest === "primary-outage" && primarySupplier && originalStock !== null) {
-        const primaryOffer = offers.find((offer) => sourceKey(offer.supplier || offer.distributor) === primarySupplier);
-        if (primaryOffer) stock = Math.max(0, originalStock - Number(primaryOffer.stock));
-      }
+    if (!offers.length && (stressTest === "primary-outage" || (stressTest === "single-source-failure" && originalSourceCount === 1))) {
+      // Without a source-level split, an outage cannot safely be subtracted
+      // from an aggregate. A known single-source loss removes all stock.
+      stock = originalSourceCount === 1 ? 0 : null;
     }
     const leadWeeks = numeric(live?.lead_time_weeks ?? row["Lead Time Weeks"]);
     const lifecycle = String(live?.lifecycle_status || row.Lifecycle || row["Lifecycle Status"] || procurement?.lifecycle || "Unknown");
@@ -827,6 +826,9 @@ function SupplyRiskInner() {
   const supplierLossForCurrent = stressTest === "baseline" ? 0 : 1;
   const simulatedInputsMatch = Number((data?.parameters as Row | undefined)?.build_quantity) === buildQty
     && Number((data?.parameters as Row | undefined)?.supplier_loss) === supplierLossForCurrent;
+  // Quantities and stress losses are evaluated from the current BOM evidence
+  // above. Keep local selections responsive while the saved scenario catches up.
+  const canSimulateLocally = Boolean(data && selectedAnalysisId && dataAnalysisId === selectedAnalysisId && !busy);
   useEffect(() => {
     if (!session || !data || !selectedAnalysisId || busy || simulatedInputsMatch) return;
     let active = true;
@@ -1146,7 +1148,7 @@ function SupplyRiskInner() {
           </div>
           <div className="cv-field">
             <label htmlFor="supply-horizon">Lead-Time Horizon</label>
-            <select id="supply-horizon" value={leadHorizon} onChange={(event) => { setLeadHorizon(event.target.value as LeadHorizon); setSelectedMitigations({}); setAutoSelectionMessage(""); }}>
+            <select id="supply-horizon" value={leadHorizon} onChangeCapture={() => measureSimulationChange("/supply-risk", "lead-time-horizon")} onChange={(event) => { setLeadHorizon(event.target.value as LeadHorizon); setSelectedMitigations({}); setAutoSelectionMessage(""); }}>
               <option value="immediate">Immediate / In-Stock Only</option>
               <option value="8-weeks">Within 8 Weeks</option>
               <option value="16-weeks">Within 16 Weeks</option>
@@ -1154,7 +1156,7 @@ function SupplyRiskInner() {
           </div>
           <div className="cv-field">
             <label htmlFor="supply-stress">Scenario Stress Test</label>
-            <select id="supply-stress" value={stressTest} onChange={(event) => { setStressTest(event.target.value as StressTest); setSelectedMitigations({}); setAutoSelectionMessage(""); }}>
+            <select id="supply-stress" value={stressTest} onChangeCapture={() => measureSimulationChange("/supply-risk", "stress-test")} onChange={(event) => { setStressTest(event.target.value as StressTest); setSelectedMitigations({}); setAutoSelectionMessage(""); }}>
               <option value="baseline">Baseline Authorized Stock</option>
               <option value="primary-outage">Primary Distributor Outage</option>
               <option value="single-source-failure">Single-Source Failure</option>
@@ -1184,7 +1186,7 @@ function SupplyRiskInner() {
 
         {!busy && data ? (
           <>
-            {!simulatedInputsMatch ? <div className="cv-cost-inline-note" role="status">Updating the supply snapshot for the changed inputs. Checkbox changes below remain local to this scenario.</div> : null}
+            {!simulatedInputsMatch ? <div className="cv-cost-inline-note" role="status">The scenario is recalculated locally from saved evidence while the server snapshot updates.</div> : null}
             <section className="cv-cost-kpis cv-supply-kpis">
               <article className="cv-card cv-cost-kpi">
                 <div className="cv-cost-kpi-label">Builds Supported</div>
@@ -1251,7 +1253,7 @@ function SupplyRiskInner() {
                   <table className="cv-cost-table cv-supply-table">
                     <thead><tr><th>Select</th><th>Original Part</th><th>Risk Trigger</th><th>Required vs. In Stock</th><th>Recommended Mitigation</th><th>Lead-Time Impact</th><th>Cost Delta</th><th>Guardrails</th><th>Inspect</th></tr></thead>
                     <tbody>{visibleRows.map(part => <SupplyTableRow key={part.key} part={part}
-                      buildQty={buildQty} simulatedInputsMatch={simulatedInputsMatch} selectedAnalysisId={selectedAnalysisId}
+                      buildQty={buildQty} simulatedInputsMatch={canSimulateLocally} selectedAnalysisId={selectedAnalysisId}
                       gapReason={mitigationGapReason(liveEvidenceByKey[part.key])}
                       updateSelectedMitigation={updateSelectedMitigation} openSupplyDrawer={openSupplyDrawer} />)}</tbody>
                   </table>
@@ -1311,7 +1313,7 @@ function SupplyRiskInner() {
                   {drawerPart.mitigations.length ? <div className="cv-cost-table-wrap"><table className="cv-cost-table cv-supply-option-table"><thead><tr><th>Option</th><th>Available</th><th>Lead time</th><th>Price</th><th>Evidence</th><th></th></tr></thead><tbody>{drawerPart.mitigations.map((option) => {
                     const selected = selectedMitigations[drawerPart.key] === option.id;
                     const evidenceLabel = option.manual ? "User-entered; verify source" : option.kind === "live-alternate" ? `${option.dropInVerified ? "Verified drop-in" : "Provisional fit · review required"} · ${option.rohsStatus || "RoHS evidence"}` : option.kind === "approved-alternate" ? "Approved EDR snapshot" : "Current authorized exact-MPN stock";
-                    return <tr key={option.id}><td><strong>{option.label}</strong><small>{option.kind === "approved-alternate" ? `Approved EDR alternate · ${option.mpn}` : option.kind === "live-alternate" ? `${option.dropInVerified ? "Verified drop-in" : "Provisional · Verify Specs"} · ${option.mpn}` : option.kind === "manual-stock" ? `On-hand / broker entry · ${option.supplier}` : `Exact MPN source · ${option.supplier}`}</small></td><td>{option.stock.toLocaleString()}</td><td>{option.leadWeeks === null ? "Not recorded" : formatLeadWeeks(option.leadWeeks)}</td><td>{formatMoney(option.unitPrice, option.currency)}</td><td><span className={`cv-cost-pill ${option.manual || (option.kind === "live-alternate" && !option.dropInVerified) ? "amber" : "green"}`}>{evidenceLabel}</span><small>{option.retrievedAt ? dateLabel(option.retrievedAt) : "Saved comparison evidence"}</small></td><td><button type="button" className={`cv-button small ${selected ? "secondary" : "primary"}`} aria-pressed={selected} disabled={!simulatedInputsMatch} onClick={() => updateSelectedMitigation(drawerPart, selected ? null : option.id)}>{selected ? "Selected" : "Select mitigation"}</button></td></tr>;
+                    return <tr key={option.id}><td><strong>{option.label}</strong><small>{option.kind === "approved-alternate" ? `Approved EDR alternate · ${option.mpn}` : option.kind === "live-alternate" ? `${option.dropInVerified ? "Verified drop-in" : "Provisional · Verify Specs"} · ${option.mpn}` : option.kind === "manual-stock" ? `On-hand / broker entry · ${option.supplier}` : `Exact MPN source · ${option.supplier}`}</small></td><td>{option.stock.toLocaleString()}</td><td>{option.leadWeeks === null ? "Not recorded" : formatLeadWeeks(option.leadWeeks)}</td><td>{formatMoney(option.unitPrice, option.currency)}</td><td><span className={`cv-cost-pill ${option.manual || (option.kind === "live-alternate" && !option.dropInVerified) ? "amber" : "green"}`}>{evidenceLabel}</span><small>{option.retrievedAt ? dateLabel(option.retrievedAt) : "Saved comparison evidence"}</small></td><td><button type="button" className={`cv-button small ${selected ? "secondary" : "primary"}`} aria-pressed={selected} disabled={!canSimulateLocally} onClick={() => updateSelectedMitigation(drawerPart, selected ? null : option.id)}>{selected ? "Selected" : "Select mitigation"}</button></td></tr>;
                   })}</tbody></table></div> : <div className="cv-cost-drawer-empty">No eligible stock or alternate is recorded for this scenario. Open Procurement Advisor to refresh or add sourcing evidence.</div>}
                   <div className="cv-cost-workbench-actions" style={{ justifyContent: "flex-start", marginTop: 12 }}><a className="cv-button small secondary" href={`/procurement?analysis_id=${encodeURIComponent(selectedAnalysisId)}&part_number=${encodeURIComponent(drawerPart.mpn)}`}>Open Procurement Advisor</a><button type="button" className="cv-button small secondary" onClick={() => setDrawerPartKey(null)}>Done</button></div>
                 </section>
