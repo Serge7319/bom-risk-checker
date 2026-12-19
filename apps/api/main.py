@@ -2080,6 +2080,7 @@ def _monitoring_command_center_get(request: Request) -> JSONResponse:
         watchlist = [{
             "analysis_id": str(row.get("id") or row.get("analysis_id") or ""),
             "project_name": row.get("project_name") or row.get("project_label") or "Project",
+            "bom_id": str(row.get("bom_id") or row.get("id") or row.get("analysis_id")),
             "bom_name": row.get("bom_name") or row.get("filename") or "BOM",
             "revision": row.get("revision"), "total_parts": row.get("total_parts") or 0,
             "watched": str(row.get("id") or row.get("analysis_id") or "") not in excluded,

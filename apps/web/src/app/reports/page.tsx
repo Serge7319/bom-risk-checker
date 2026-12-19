@@ -239,7 +239,7 @@ function Directory() {
       <section className="rd-kpis" aria-label="Directory summary">
         {([
           { label: "Active Projects", count: projects.length, unit: "Projects", icon: "layers", tone: "blue", view: "projects" },
-          { label: "Saved Revisions", count: revisionCount, unit: "Revisions", icon: "decisions", tone: "indigo", view: "runs" },
+          { label: "Saved Revisions", count: revisionCount, unit: "Revisions", icon: "branch", tone: "indigo", view: "runs" },
           { label: "Ready for Export", count: ready, unit: "Reports", icon: "download", tone: "emerald", view: "ready" },
         ] as const).map(({ label, count, unit, icon, tone, view }) => {
           const selected = view === "ready" ? status === "Ready" : status === "all" && mode === view;

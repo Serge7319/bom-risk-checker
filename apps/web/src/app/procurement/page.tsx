@@ -1508,7 +1508,7 @@ function ProcurementPageInner() {
 
           <section className="cv-cost-kpis" aria-label="Purchasing coverage and sourcing health">
             <article className="cv-cost-kpi">
-              <div className="cv-metric-heading"><span className="cv-cost-kpi-label">Ready-to-Order Coverage</span><span className="cv-metric-icon emerald"><Icon name="procure" /></span></div>
+              <div className="cv-metric-heading"><span className="cv-cost-kpi-label">Ready-to-Order Coverage</span><span className="cv-metric-icon emerald"><Icon name="cartCheck" /></span></div>
               <strong className="cv-cost-kpi-value">{readyLines.length} of {procurementLines.length} lines ready</strong>
               <div className="cv-cost-kpi-detail">
                 <span>{readyCurrencies.length > 1 ? "Estimated PO total: multiple currencies" : "Estimated PO total: " + formatProcurementMoney(readyPoTotal, readyCurrencies[0] || "USD")}</span>

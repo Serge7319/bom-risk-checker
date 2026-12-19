@@ -81,6 +81,7 @@ function MonitoringWorkspace() {
   }
   if (!session) return <WorkspacePageSkeleton title="Monitoring" />;
   const watched = data?.watchlist.filter(row => row.watched) || [];
+  const bomCount = new Set(watched.map(row => row.bom_id)).size;
   const parts = watched.reduce((sum, row) => sum + Number(row.total_parts || 0), 0);
   const changes = data?.changes || [];
   const scheduleActive = Boolean(data?.preferences.supplier_checks && data?.scheduler.status === "ready");
@@ -98,7 +99,7 @@ function MonitoringWorkspace() {
     {data && <>
       {linkedAnalysis && <p className="cv-evidence-context">Linked monitoring context {linkedPart && `· ${linkedPart}`}. <Link href={reportHref(linkedAnalysis, linkedPart)}>Open component review</Link></p>}
       <div className="cv-command-metrics">
-        <Metric label="Watched BOMs & Parts" value={`${parts} parts`} detail={`Across ${watched.length} watched BOM${watched.length === 1 ? "" : "s"}`} icon="layers" tone="blue" />
+        <Metric label="Watched BOMs & Parts" value={`${parts} parts`} detail={`Across ${bomCount} watched BOM${bomCount === 1 ? "" : "s"}`} icon="layers" tone="blue" />
         <Metric label="Active Alerts / Changes" value={`${changes.length} signals`} detail="Recorded lifecycle, stock and price changes" icon="bell" tone="amber" />
         <Metric label="Schedule & Delivery" value={scheduleActive ? `${data.scheduler.cadence_hours || 6}-hour checks active` : "Checks inactive"}
           detail={delivery ? `${delivery} delivery enabled` : "Email / Slack delivery not enabled"} icon="clock" tone="green">
