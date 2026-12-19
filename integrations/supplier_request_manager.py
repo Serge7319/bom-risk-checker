@@ -14,6 +14,7 @@ import math
 import os
 import threading
 import time
+from queue import Empty, LifoQueue
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from collections.abc import Mapping
@@ -26,6 +27,8 @@ _SCHEMA_LOCK = threading.Lock()
 _SCHEMA_READY: set[str] = set()
 _LAST_PRUNE: dict[str, float] = {}
 _DEADLINE: ContextVar[float | None] = ContextVar("supplier_deadline", default=None)
+_POOL_LOCK = threading.Lock()
+_QUERY_POOLS: dict[tuple[int, str], tuple[LifoQueue, threading.BoundedSemaphore]] = {}
 
 
 @contextmanager
@@ -86,16 +89,16 @@ def retry_after_seconds(headers, default: float = 2.0) -> float:
 
 def provider_interval(provider: str) -> float:
     name = "".join(c for c in provider.upper() if c.isalnum())
-    raw = os.getenv(f"CADIVOR_{name}_REQUESTS_PER_SECOND", "1" if name == "DIGIKEY" else "2")
+    raw = os.getenv(f"CADIVOR_{name}_REQUESTS_PER_SECOND", "1.8" if name == "DIGIKEY" else "2")
     try:
         rate = float(raw)
         if not 0 < rate <= 100:
             raise ValueError()
     except ValueError:
         raise ValueError(f"Invalid rate configuration for {name}") from None
-    # Even an older, higher deployment setting must not burst past the
-    # conservative DigiKey ceiling. Lower configured limits still apply.
-    return 1.0 / min(rate, 1.0) if name == "DIGIKEY" else 1.0 / rate
+    # DigiKey Product Information publishes 120 requests/minute. Leave
+    # headroom below that quota; response headers can still defer requests.
+    return 1.0 / min(rate, 1.8) if name == "DIGIKEY" else 1.0 / rate
 
 
 class LocalState:
@@ -175,6 +178,41 @@ class PostgresState:
         import psycopg
         return psycopg.connect(self.dsn, autocommit=True, connect_timeout=5)
 
+    @contextmanager
+    def query_connection(self):
+        """Reuse bounded autocommit connections for short coordination queries.
+
+        Advisory-lock flights retain their own connections while HTTP is in
+        progress, so nested pacing queries cannot exhaust this pool.
+        """
+        key = (os.getpid(), self.dsn)
+        with _POOL_LOCK:
+            pool, slots = _QUERY_POOLS.setdefault(key, (LifoQueue(), threading.BoundedSemaphore(8)))
+        remaining = supplier_seconds_remaining()
+        if not slots.acquire(timeout=min(5, remaining) if remaining is not None else 5):
+            raise TimeoutError("Supplier database connection pool is busy")
+        conn = None
+        try:
+            try:
+                conn = pool.get_nowait()
+            except Empty:
+                pass
+            if conn is None or conn.closed or conn.broken:
+                conn = self.connect()
+            yield conn
+        except BaseException:
+            if conn is not None:
+                conn.close()
+            raise
+        else:
+            if conn is not None:
+                if conn.closed or conn.broken:
+                    conn.close()
+                else:
+                    pool.put_nowait(conn)
+        finally:
+            slots.release()
+
     def ensure(self):
         with _SCHEMA_LOCK:
             if self.dsn in _SCHEMA_READY:
@@ -191,12 +229,12 @@ class PostgresState:
             _SCHEMA_READY.add(self.dsn)
 
     def get(self, key):
-        with self.connect() as conn:
+        with self.query_connection() as conn:
             row = conn.execute("SELECT payload FROM cadivor_supplier_cache WHERE cache_key=%s AND expires_at > clock_timestamp()", (key,)).fetchone()
             return row[0] if row else None
 
     def put(self, key, value, ttl):
-        with self.connect() as conn:
+        with self.query_connection() as conn:
             conn.execute("""INSERT INTO cadivor_supplier_cache VALUES (%s,%s::jsonb,clock_timestamp() + %s * interval '1 second')
                 ON CONFLICT (cache_key) DO UPDATE SET payload=EXCLUDED.payload, expires_at=EXCLUDED.expires_at""",
                 (key, json.dumps(value), ttl))
@@ -223,7 +261,7 @@ class PostgresState:
                 conn.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
 
     def reserve(self, provider, interval):
-        with self.connect() as conn:
+        with self.query_connection() as conn:
             row = conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at) VALUES (%s, clock_timestamp() + %s * interval '1 second')
                 ON CONFLICT (provider) DO UPDATE SET next_at=EXCLUDED.next_at
                 WHERE cadivor_supplier_pacing.next_at <= clock_timestamp() RETURNING next_at""", (provider, interval)).fetchone()
@@ -233,18 +271,18 @@ class PostgresState:
             return float(row[0]) if row else 0.01
 
     def cooldown(self, provider):
-        with self.connect() as conn:
+        with self.query_connection() as conn:
             row = conn.execute("""SELECT greatest(0, extract(epoch FROM (next_at - clock_timestamp())))
                 FROM cadivor_supplier_pacing WHERE provider=%s""", (provider,)).fetchone()
             return float(row[0]) if row else 0
 
     def defer(self, provider, seconds):
-        with self.connect() as conn:
+        with self.query_connection() as conn:
             conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at) VALUES (%s, clock_timestamp() + %s * interval '1 second')
                 ON CONFLICT (provider) DO UPDATE SET next_at=greatest(cadivor_supplier_pacing.next_at, EXCLUDED.next_at)""", (provider, seconds))
 
     def failure_count(self, provider, failed):
-        with self.connect() as conn:
+        with self.query_connection() as conn:
             if not failed:
                 conn.execute("UPDATE cadivor_supplier_pacing SET failures=0 WHERE provider=%s AND failures<>0", (provider,))
                 return 0

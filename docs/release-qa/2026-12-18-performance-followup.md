@@ -45,3 +45,49 @@ that prior approval would violate the revision and approval guardrails.
 The new revision persistence path is covered by automated tests. A controlled
 current-revision approval and unused revision label are needed for a live
 creation test.
+
+## Production follow-up on #867
+
+The signed-in production checks below are individual browser samples. Document
+response time measures receipt of the HTML, while readiness includes client
+rendering and data hydration. Browser cache state was not forcibly cleared.
+
+| Page | Document response | Readiness | Warm sidebar switch |
+| --- | ---: | ---: | ---: |
+| Home | 785 ms | 4,475 ms | 74–113 ms |
+| Reports | 609 ms | 1,695 ms | 76 ms |
+| Portfolio Intelligence | 231 ms | 1,414 ms | 256 ms |
+| Monitoring | 243 ms | 1,463 ms | 294 ms |
+| Procurement Advisor | — | — | 70 ms |
+| Cost Optimization | — | — | 116 ms |
+
+Monitoring rendered tracked components without a visible error. Home and
+Reports still missed the 1.5 s full-readiness target in this sample. Home and
+Reports also missed the 500 ms document goal. First visits to uncached tool
+routes took longer than warm switches. Simulation paint samples were 22–66 ms
+for cost selection, build quantity and mitigation selection.
+
+### Remaining release blockers and reproduction
+
+- Open Supply Risk Scenario, select SPY-1 — ADFC (rev A), and click Refresh
+  Live Quotes & Stock. The full 50-distinct-part refresh returned 41 verified
+  stock readings, with 50.1 s exact and 15.3 s mitigation stages. The combined
+  65.4 s exceeds the 45 s gate. Check progress and provider diagnostics on
+  subsequent runs. An earlier automatic refresh covered only 35 unresolved
+  lines and is not a valid full-basket benchmark.
+- Create a new revision from a current, multi-alternate approved decision,
+  choose a primary and inspect the saved approved_alternates and both sourcing
+  views. The specified ERJ decision belongs to a prior revision and Rev E
+  already exists. Do not overwrite it to run the test.
+- Use a new Google consumer account to verify the blocked signup message and
+  submit a free audit to a controlled work inbox to verify actual delivery.
+  Database checks confirmed the configured work-email guard and domain
+  validation, but do not establish end-to-end OAuth or email delivery.
+
+The pacing follow-up uses 1.8 requests/s as the DigiKey ceiling, below the
+published standard Product Information quota of 120/minute. Lower configured
+limits and provider cooldown headers remain effective. See
+https://developer.digikey.com/tutorials-and-resources/shared-concepts .
+Short coordination queries reuse bounded Postgres connections, and discovery
+uses a bounded 24-worker pool. Re-run the full production benchmark after
+deployment. The release gate remains closed until the remaining checks pass.
