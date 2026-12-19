@@ -654,7 +654,8 @@ function SupplyRiskInner() {
         setRefreshedEdr({ analysisId: selectedAnalysisId, evidence });
       }
       const verified = job.parts.filter(item => item.stock_verified).length;
-      setRefreshMessage(`${verified} of ${uniqueParts.length} parts returned verified exact-MPN stock readings. Exact stage: ${((job.timings.stage1_exact_ms || 0) / 1000).toFixed(1)}s · Mitigation stage: ${((job.timings.stage2_mitigation_ms || 0) / 1000).toFixed(1)}s. ${job.deferred} searches deferred. Review individual parts for details.`);
+      const elapsed = typeof job.timings.elapsed_ms === "number" ? ` Server total: ${(job.timings.elapsed_ms / 1000).toFixed(1)}s.` : "";
+      setRefreshMessage(`${verified} of ${uniqueParts.length} parts returned verified exact-MPN stock readings. Exact stage: ${((job.timings.stage1_exact_ms || 0) / 1000).toFixed(1)}s · Mitigation stage: ${((job.timings.stage2_mitigation_ms || 0) / 1000).toFixed(1)}s.${elapsed} ${job.deferred} searches deferred. Review individual parts for details.`);
     } catch (err) {
       if (current()) {
         setRefreshError(err instanceof Error ? err.message : "Supplier refresh failed.");
