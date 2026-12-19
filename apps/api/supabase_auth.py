@@ -19,6 +19,7 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from typing import Any
@@ -37,6 +38,8 @@ TRIAL_DAYS = 14
 _ENTITLEMENT_CACHE_TTL_SECONDS = 20
 _ENTITLEMENT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _ENTITLEMENT_CACHE_LOCK = threading.RLock()
+_ENTITLEMENT_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="auth-entitlements")
+_ENTITLEMENT_INFLIGHT: dict[str, Future] = {}
 _MFA_FACTOR_CACHE_TTL_SECONDS = 5
 _MFA_FACTOR_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MFA_FACTOR_CACHE_LOCK = threading.RLock()
@@ -665,6 +668,28 @@ def _token_fingerprint(access_token: str) -> str:
     return hashlib.sha256(access_token.encode("utf-8")).hexdigest()
 
 
+def _start_entitlements(access_token: str) -> Future:
+    """Share one billing read across concurrent requests for a verified token."""
+    key = _token_fingerprint(access_token)
+    with _ENTITLEMENT_CACHE_LOCK:
+        cached = _ENTITLEMENT_CACHE.get(key)
+        if cached and time.monotonic() - cached[0] < _ENTITLEMENT_CACHE_TTL_SECONDS:
+            ready = Future()
+            ready.set_result(dict(cached[1]))
+            return ready
+        existing = _ENTITLEMENT_INFLIGHT.get(key)
+        if existing is not None:
+            return existing
+        future = _ENTITLEMENT_EXECUTOR.submit(account_entitlements, access_token)
+        _ENTITLEMENT_INFLIGHT[key] = future
+        def finished(done):
+            with _ENTITLEMENT_CACHE_LOCK:
+                if _ENTITLEMENT_INFLIGHT.get(key) is done:
+                    _ENTITLEMENT_INFLIGHT.pop(key, None)
+        future.add_done_callback(finished)
+        return future
+
+
 def _clear_entitlement_cache(access_token: str) -> None:
     with _ENTITLEMENT_CACHE_LOCK:
         _ENTITLEMENT_CACHE.pop(_token_fingerprint(access_token), None)
@@ -1272,6 +1297,9 @@ def resolve_bearer(access_token: str) -> AuthContext:
     if not user_email_verified(user):
         raise AuthError("Verify your email address before using Cadivor", 403)
     _require_mfa_step_up(access_token, user_id)
+    # Billing and account-state reads are independent once Auth and MFA have
+    # verified the token. Membership provisioning still follows the active check.
+    entitlements_future = _start_entitlements(access_token)
     runtime_access = require_active_account(access_token)
     membership = ensure_owner_membership(
         user_id=user_id,
@@ -1280,12 +1308,11 @@ def resolve_bearer(access_token: str) -> AuthContext:
         allow_create=signup_enabled() and not _is_google_user(user),
     )
     # Trial / billing provisioning runs only on password sign-in, not here.
-    entitlements = account_entitlements(access_token)
-    refreshed = get_auth_store().membership_for_user(user_id) or {}
+    entitlements = entitlements_future.result()
     trial_started = entitlements.get("trial_started_at")
     trial_ends = entitlements.get("trial_ends_at")
     if entitlements.get("plan") == "Trial":
-        membership_trial = _trial_fields(refreshed or membership)
+        membership_trial = membership
         trial_started = trial_started or membership_trial.get("trial_started_at")
         trial_ends = trial_ends or membership_trial.get("trial_ends_at")
     return AuthContext(

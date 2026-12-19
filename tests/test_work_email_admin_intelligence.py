@@ -74,3 +74,28 @@ class AdminIntelligenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_verified_token_entitlements_share_inflight_read(monkeypatch):
+    import threading
+    from apps.api import supabase_auth
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def read(token):
+        calls.append(token)
+        started.set()
+        assert release.wait(3)
+        return {"plan": "Trial"}
+
+    monkeypatch.setattr(supabase_auth, "account_entitlements", read)
+    first = supabase_auth._start_entitlements("isolated-test-token")
+    try:
+        assert started.wait(3)
+        second = supabase_auth._start_entitlements("isolated-test-token")
+        assert first is second
+    finally:
+        release.set()
+    assert first.result(timeout=3)["plan"] == "Trial"
+    assert calls == ["isolated-test-token"]
