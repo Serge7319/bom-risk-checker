@@ -116,3 +116,24 @@ complete, retaining the four-second discovery budget and shared provider
 pacing. Stage timings can overlap. Recheck the server total on the full
 50-part BOM and a 10-part BOM after deployment. Provider limits and failures
 can still affect completion. Keep onboarding gated until verified.
+
+## Production follow-up on #871
+
+The full SPY-1 ADFC rev A 50-part refresh completed in 30.2 s server elapsed
+with 41 verified exact-MPN readings and no deferred searches. The 10-line
+Drone_02 rev C manual refresh completed in 12.6 s with 8 verified readings
+and no deferred searches. These are individual samples on an already exercised
+workspace with warm supplier caches. They do not establish uncached throughput
+or complete supplier coverage. Earlier runs exceeded the 45 s gate.
+
+Cost Optimization quantity changes still took about 4.6 s to complete in one
+browser automation sample. The follow-up projects supported saved-price
+baselines locally, checking that the recorded baseline is reproducible.
+Complex or user-entered quotes remain on the server calculation. Detailed
+opportunities and exports wait for authoritative repricing. Supply mitigation
+selections can use the current local evidence while the server snapshot
+updates. Saving and exporting still require a matching server snapshot.
+
+Google OAuth rejection, fresh inbox delivery, and a new controlled AVL revision
+remain unverified. The existing requested inbox was skipped. The release gate
+remains closed pending these checks and representative cold-cache benchmarks.
