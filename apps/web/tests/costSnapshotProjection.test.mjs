@@ -24,3 +24,7 @@ test("does not project unverified or mixed-currency quotes", () => {
   assert.equal(projectSavedCost([{ ...row, "Price Evidence": "User-entered price" }], 100, 50, 100, "USD"), null);
   assert.equal(projectSavedCost([row], 100, 50, 100, "EUR"), null);
 });
+test("projects the priced subset while unpriced lines await repricing", () => {
+  const unpriced = { ...row, "Part Number": "OTHER", "Unit Price": null, Currency: "" };
+  assert.equal(projectSavedCost([row, unpriced], 100, 50, 100, "USD"), 160);
+});
