@@ -4079,16 +4079,16 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             "gap": "Live supplier refresh is unavailable in this environment. Add warehouse or broker stock as a clearly labeled planning input.",
         })
 
-    def refresh_one(row: dict[str, Any]) -> dict[str, Any]:
+    def refresh_one(row: dict[str, Any], phase: str = stage, saved_override=None) -> dict[str, Any]:
         from src.normalizer import normalize_part_number
         from apps.api.json_safe import json_safe
 
         mpn = row["mpn"]
         manufacturer = row["manufacturer"]
         lookup_row = {key: value for key, value in row.items() if key != "source_row"}
-        saved = (report.get("supply_risk_live_evidence") or {}).get(snapshot_key(mpn, manufacturer)) or {}
+        saved = saved_override or (report.get("supply_risk_live_evidence") or {}).get(snapshot_key(mpn, manufacturer)) or {}
         exact_ms = 0
-        if stage == "mitigations":
+        if phase == "mitigations":
             if not fresh_snapshot(saved):
                 return {**saved, "mpn": mpn, "manufacturer": manufacturer,
                         "discovery_status": "exact_snapshot_missing_or_stale", "alternates": [],
@@ -4200,7 +4200,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             lookup_row, part_data=exact, search_alternatives=True, force_refresh=True,
             reuse_original_data=True, discovery_budget_seconds=SUPPLIER_BUDGET_SECONDS,
             single_fallback=True,
-        ) if needs_alternates and stage != "exact" else {}
+        ) if needs_alternates and phase != "exact" else {}
         raw_alternates = analysis.get("Alternate Candidates") or analysis.get("alternate_candidates") or []
         alternates: list[dict[str, Any]] = []
         if isinstance(raw_alternates, list):
@@ -4276,18 +4276,18 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             "stock_total": stock_total,
             "needs_alternates": needs_alternates,
             "readiness": readiness,
-            "refresh_stage": stage,
+            "refresh_stage": phase,
             "exact_snapshot_at": snapshot_at,
             "_discovery_context": json_safe(exact),
             "stage1_exact_ms": exact_ms,
             "stage2_mitigation_ms": discovery_ms,
             # Keep discovery results across an exact-stock refresh. Their own
             # timestamps still govern whether they can be used as evidence.
-            "discovery_status": (saved.get("discovery_status") if stage == "exact" else analysis.get("discovery_status"))
-                or ("not_requested" if stage == "exact" else "not_needed"),
-            "discovery_attempted_at": (saved.get("discovery_attempted_at") if stage == "exact"
+            "discovery_status": (saved.get("discovery_status") if phase == "exact" else analysis.get("discovery_status"))
+                or ("not_requested" if phase == "exact" else "not_needed"),
+            "discovery_attempted_at": (saved.get("discovery_attempted_at") if phase == "exact"
                 else datetime.now(timezone.utc).isoformat() if needs_alternates else saved.get("discovery_attempted_at")),
-            "candidate_diagnostics": saved.get("candidate_diagnostics", []) if stage == "exact" else candidate_diagnostics,
+            "candidate_diagnostics": saved.get("candidate_diagnostics", []) if phase == "exact" else candidate_diagnostics,
             # A verified reading from one exact supplier is usable stock
             # evidence. `stock_data_complete` separately reports whether all
             # returned exact listings included a stock quantity.
@@ -4310,7 +4310,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             "compliance_evidence": exact.get("compliance_evidence") if isinstance(exact.get("compliance_evidence"), dict) else {},
             "offers": offers,
             "supplier_diagnostics": diagnostics,
-            "alternates": saved.get("alternates", []) if stage == "exact" else alternates,
+            "alternates": saved.get("alternates", []) if phase == "exact" else alternates,
             "provider_health": {
                 "summary_message": str(provider_health.get("summary_message") or ""),
                 "configured_count": provider_health.get("configured_count"),
@@ -4364,9 +4364,65 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
                     on_part(json_safe(public_evidence(results[index])))
         return [item for item in results if item is not None]
 
+    pipeline_timing: dict[str, int] = {}
+
+    def refresh_pipeline() -> list[dict[str, Any]]:
+        """Overlap bounded discovery with exact lookups for completed blockers."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from apps.api.supply_refresh import public_evidence
+        from apps.api.json_safe import json_safe
+
+        started = time.perf_counter()
+        discovery_started = None
+        results: list[dict[str, Any] | None] = [None] * len(requested)
+
+        def publish(item):
+            if on_part:
+                on_part(json_safe(public_evidence(item)))
+
+        with ThreadPoolExecutor(max_workers=min(16, len(requested))) as exact_pool, \
+             ThreadPoolExecutor(max_workers=8) as discovery_pool:
+            exact = {exact_pool.submit(refresh_one, row, "exact"): i for i, row in enumerate(requested)}
+            discoveries = {}
+            for future in as_completed(exact):
+                i = exact[future]
+                row = requested[i]
+                try:
+                    item = future.result()
+                except Exception:
+                    logging.exception("supply_refresh_exact_failed")
+                    item = {"mpn": row["mpn"], "manufacturer": row["manufacturer"],
+                            "stock_verified": False, "needs_alternates": False,
+                            "discovery_status": "refresh_failed", "offers": [],
+                            "supplier_diagnostics": [{"supplier": "Refresh", "reason": "refresh_failed"}]}
+                results[i] = item
+                publish(item)
+                if item.get("needs_alternates"):
+                    if discovery_started is None:
+                        discovery_started = time.perf_counter()
+                    discoveries[discovery_pool.submit(refresh_one, row, "mitigations", item)] = i
+            exact_finished = time.perf_counter()
+            for future in as_completed(discoveries):
+                i = discoveries[future]
+                try:
+                    item = {**future.result(), "pipeline_discovery_completed": True}
+                except Exception:
+                    logging.exception("supply_refresh_discovery_failed")
+                    continue  # The durable job can retry this blocker in stage 2.
+                results[i] = item
+                publish(item)
+        finished = time.perf_counter()
+        pipeline_timing.update(
+            stage1_exact_ms=round((exact_finished - started) * 1000),
+            stage2_mitigation_ms=round((finished - discovery_started) * 1000) if discovery_started else 0,
+        )
+        return [item for item in results if item is not None]
+
+    pipeline = (stage == "exact" and body.get("pipeline_discovery") is True
+                and on_part is not None and 0 < len(requested) <= DISCOVERY_LIMIT)
     batch_started = time.perf_counter()
     try:
-        refreshed = await run_in_threadpool(refresh_batch)
+        refreshed = await run_in_threadpool(refresh_pipeline if pipeline else refresh_batch)
     except Exception as exc:  # noqa: BLE001
         logging.exception("supply_risk_live_refresh_failed")
         return _json({"detail": str(exc)[:240] or "Live supplier refresh failed."}, 502)
@@ -4403,7 +4459,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
         "refreshed_count": sum(1 for item in refreshed if item.get("stock_verified")),
         "persisted_count": len(persisted_evidence),
         "parts": [public_evidence(item) for item in refreshed],
-        "timings": {
+        "timings": pipeline_timing if pipeline else {
             "stage1_exact_ms": batch_ms if stage == "exact" else max((item.get("stage1_exact_ms", 0) for item in refreshed), default=0),
             "stage2_mitigation_ms": batch_ms if stage == "mitigations" else max((item.get("stage2_mitigation_ms", 0) for item in refreshed), default=0),
         },

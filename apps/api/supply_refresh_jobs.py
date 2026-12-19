@@ -242,7 +242,8 @@ def run_job(queue, job, owner, execute, finalize=None):
         if stage == "exact":
             work = parts
         else:
-            candidates = [p for p in parts if (results.get(identity(p)) or {}).get("needs_alternates")]
+            candidates = [p for p in parts if (results.get(identity(p)) or {}).get("needs_alternates")
+                          and not (results.get(identity(p)) or {}).get("pipeline_discovery_completed")]
             # Most constrained lines first; no catalog search for healthy stock.
             def priority(p):
                 result = results.get(identity(p)) or {}
@@ -286,7 +287,11 @@ def run_job(queue, job, owner, execute, finalize=None):
                 if len(completed_keys) == 1 or now - last_checkpoint >= 0.5:
                     checkpoint()
                     last_checkpoint = now
-            response = asyncio.run(execute({"analysis_id": body["analysis_id"], "stage": stage, "parts": batch}, ctx, on_part))
+            pipeline = stage == "exact" and len(batch) > 10
+            payload_body = {"analysis_id": body["analysis_id"], "stage": stage, "parts": batch}
+            if pipeline:
+                payload_body["pipeline_discovery"] = True
+            response = asyncio.run(execute(payload_body, ctx, on_part))
             payload = json.loads(response.body)
             if response.status_code >= 400:
                 raise RuntimeError(str(payload.get("detail") or "Supplier refresh failed"))
@@ -295,7 +300,11 @@ def run_job(queue, job, owner, execute, finalize=None):
             for item in payload.get("parts") or []:
                 results[identity(item)] = {**results.get(identity(item), {}), **item}
             timing_key = "stage1_exact_ms" if stage == "exact" else "stage2_mitigation_ms"
-            timings[timing_key] += round((time.monotonic() - started) * 1000)
+            if pipeline and isinstance(payload.get("timings"), dict):
+                for key in ("stage1_exact_ms", "stage2_mitigation_ms"):
+                    timings[key] += int(payload["timings"].get(key) or 0)
+            else:
+                timings[timing_key] += round((time.monotonic() - started) * 1000)
             done = min(offset + len(batch), len(work))
             data.update(processed=done, offset=done, message=f"{stage}: {done} / {len(work)} parts")
             checkpoint()

@@ -294,6 +294,8 @@ function SupplyRiskInner() {
   const [manualStockDraft, setManualStockDraft] = useState({ quantity: "", unitCost: "", leadWeeks: "0", sourceNote: "" });
   const autoRefreshAttempted = useRef(new Set<string>());
   const refreshRun = useRef(0);
+  const scenarioRun = useRef(0);
+  const [dataAnalysisId, setDataAnalysisId] = useState("");
 
   useEffect(() => {
     refreshRun.current += 1;
@@ -303,6 +305,7 @@ function SupplyRiskInner() {
   }, [selectedAnalysisId]);
 
   const loadScenario = useCallback(async (analysisId: string, quantity: number, stress: StressTest) => {
+    const run = ++scenarioRun.current;
     if (!session || !analysisId) {
       setData(null);
       setProcurementData(null);
@@ -329,8 +332,10 @@ function SupplyRiskInner() {
       listSupplyRiskScenarios(session.access_token, analysisId),
       listProcurementQuotes(session.access_token, analysisId),
     ]);
+    if (run !== scenarioRun.current) return;
     if (scenarioResult.status === "fulfilled") {
       setData(scenarioResult.value);
+      setDataAnalysisId(analysisId);
       const savedLiveEvidence = scenarioResult.value.live_evidence;
       setLiveEvidenceByKey(savedLiveEvidence && typeof savedLiveEvidence === "object"
         ? savedLiveEvidence as Record<string, Row>
@@ -655,7 +660,7 @@ function SupplyRiskInner() {
       }
       const verified = job.parts.filter(item => item.stock_verified).length;
       const elapsed = typeof job.timings.elapsed_ms === "number" ? ` Server total: ${(job.timings.elapsed_ms / 1000).toFixed(1)}s.` : "";
-      setRefreshMessage(`${verified} of ${uniqueParts.length} parts returned verified exact-MPN stock readings. Exact stage: ${((job.timings.stage1_exact_ms || 0) / 1000).toFixed(1)}s · Mitigation stage: ${((job.timings.stage2_mitigation_ms || 0) / 1000).toFixed(1)}s.${elapsed} ${job.deferred} searches deferred. Review individual parts for details.`);
+      setRefreshMessage(`${verified} of ${uniqueParts.length} parts returned verified exact-MPN stock readings. Exact stage: ${((job.timings.stage1_exact_ms || 0) / 1000).toFixed(1)}s · Mitigation stage: ${((job.timings.stage2_mitigation_ms || 0) / 1000).toFixed(1)}s (stages may overlap).${elapsed} ${job.deferred} searches deferred. Review individual parts for details.`);
     } catch (err) {
       if (current()) {
         setRefreshError(err instanceof Error ? err.message : "Supplier refresh failed.");
@@ -667,11 +672,11 @@ function SupplyRiskInner() {
   }, [session, selectedAnalysisId, parts, buildQty, leadHorizon, decisionRecords, revision]);
 
   useEffect(() => {
-    if (!data || busy || !selectedAnalysisId || !parts.length || autoRefreshAttempted.current.has(selectedAnalysisId)) return;
+    if (!data || busy || !selectedAnalysisId || dataAnalysisId !== selectedAnalysisId || !parts.length || autoRefreshAttempted.current.has(selectedAnalysisId)) return;
     autoRefreshAttempted.current.add(selectedAnalysisId);
     const unresolved = parts.filter((part) => part.refreshRequired);
     if (unresolved.length) void refreshLiveEvidence(unresolved);
-  }, [data, busy, selectedAnalysisId, parts, refreshLiveEvidence]);
+  }, [data, busy, selectedAnalysisId, dataAnalysisId, parts, refreshLiveEvidence]);
 
   const partByKey = useMemo(() => new Map(parts.map((part) => [part.key, part])), [parts]);
   const selectedParts = useMemo(() => parts.flatMap((part) => {
@@ -1109,6 +1114,11 @@ function SupplyRiskInner() {
             <label htmlFor="supply-analysis">BOM Analysis</label>
             <select id="supply-analysis" value={selectedAnalysisId} disabled={busy && reports.length === 0} onChange={(event) => {
               const nextId = event.target.value;
+              ++scenarioRun.current;
+              ++refreshRun.current;
+              setRefreshing(false);
+              setBusy(true);
+              setDataAnalysisId("");
               setSelectedAnalysisId(nextId);
               setData(null);
               setProcurementData(null);
