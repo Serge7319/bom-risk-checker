@@ -10,7 +10,7 @@ import { ComponentQualificationWorkflow } from "@/components/ComponentQualificat
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
 import { useRequireSession } from "@/lib/session";
-import { fetchMonitoringCommandCenter, fetchReport, refreshLiveMonitoring, setMonitoringWatch,
+import { fetchMonitoringCommandCenter, fetchReport, refreshLiveMonitoring, setMonitoringWatch, notifyMonitoringAlert,
   type MonitoringCommandCenter, type MonitoringWatch, type MonitoringChange } from "@/lib/api";
 import { useReleaseTiming } from "@/lib/releaseTiming";
 
@@ -35,6 +35,7 @@ function MonitoringWorkspace() {
   const [settings, setSettings] = useState(false);
   const [working, setWorking] = useState("");
   const [progress, setProgress] = useState("");
+  const [notifying, setNotifying] = useState("");
   const [selectedChange, setSelectedChange] = useState<MonitoringChange | null>(null);
   const [resolution, setResolution] = useState<{ part?: Record<string, unknown>; bomId?: string; error?: string } | null>(null);
   useEffect(() => {
@@ -73,13 +74,22 @@ function MonitoringWorkspace() {
     } catch (err) { setError(err instanceof Error ? err.message : "Watch setting could not be saved."); }
     finally { setWorking(""); }
   }
+  async function notify(change: MonitoringChange) {
+    if (!token || !change.alert_id || notifying) return;
+    setNotifying(change.alert_id); setError(""); setNotice("");
+    try {
+      const result = await notifyMonitoringAlert(token, change.alert_id);
+      setNotice(`Notification request: ${String(result.status || result.detail || "requested")}`);
+    } catch (err) { setError(err instanceof Error ? err.message : "Notification could not be sent."); }
+    finally { setNotifying(""); }
+  }
   async function refresh(row: MonitoringWatch) {
     if (!token || working) return;
     setWorking(row.analysis_id); setNotice(""); setError(""); setProgress("Starting supplier checks…");
     try {
       await refreshLiveMonitoring(token, { analysis_id: row.analysis_id }, p =>
         setProgress(`Checking ${p.processed} of ${p.total} parts · ${p.percent}%`));
-      await reload(); setNotice("Supplier refresh completed. Review the latest recorded changes.");
+      await reload(); setNotice("Supplier refresh completed. Email was not sent — use Notify for delivery.");
     } catch (err) { setError(err instanceof Error ? err.message : "Supplier refresh failed."); }
     finally { setWorking(""); setProgress(""); }
   }
@@ -144,6 +154,10 @@ function MonitoringWorkspace() {
             bomId={resolution.bomId} accessToken={session.access_token} reviewer={session.email}
             onDecisionRecorded={() => { setNotice("Engineering decision recorded."); setSelectedChange(null); }}
             onClose={() => setSelectedChange(null)} />}
+          <button type="button" className="cv-button" title="Explicit email action — not run by Refresh"
+            disabled={!selectedChange.alert_id || Boolean(notifying)} onClick={() => void notify(selectedChange)}>
+            {selectedChange.alert_id && notifying === selectedChange.alert_id ? "Notifying…" : "Notify"}
+          </button>
           <p><Link className="cv-command-link" href={reportHref(selectedChange.analysis_id, selectedChange.part_number)}>Open in saved report →</Link></p>
         </div>
       </aside>

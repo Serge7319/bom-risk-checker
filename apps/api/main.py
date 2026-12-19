@@ -2088,6 +2088,17 @@ def _monitoring_command_center_get(request: Request) -> JSONResponse:
         visible = {row["analysis_id"] for row in watchlist if row["watched"]}
         changes = [event for event in monitoring_store.workspace_signal_changes(wid)
                    if event.get("analysis_id") in visible]
+        active_alerts = {}
+        for alert in monitoring_store.list_alerts(wid):
+            if alert.get("id") and alert.get("active") is not False and str(alert.get("status") or "active").lower() != "inactive":
+                key = (str(alert.get("analysis_id") or ""), str(alert.get("part_number") or "").casefold(),
+                       str(alert.get("alert_type") or ""))
+                active_alerts[key] = str(alert["id"])
+        alert_types = {"Stock Change": "Stock Drop", "Price Change": "Price Increase", "Lifecycle Change": "Lifecycle Change"}
+        for event in changes:
+            key = (str(event.get("analysis_id") or ""), str(event.get("part_number") or "").casefold(),
+                   alert_types.get(str(event.get("alert_type")), ""))
+            event["alert_id"] = active_alerts.get(key)
         return _json({
             "ok": True, "watchlist": watchlist, "changes": changes,
             "preferences": monitoring_store.get_user_preferences(wid, ctx["user_id"], ctx["email"]),

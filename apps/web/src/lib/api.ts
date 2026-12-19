@@ -2613,7 +2613,7 @@ export type MonitoringWatch = {
 };
 export type MonitoringChange = {
   analysis_id: string; part_number: string; alert_type: string;
-  message: string; supplier?: string; detected_at: string;
+  message: string; supplier?: string; detected_at: string; alert_id?: string | null;
 };
 export type MonitoringCommandCenter = {
   watchlist: MonitoringWatch[]; changes: MonitoringChange[];
