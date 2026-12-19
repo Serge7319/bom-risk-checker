@@ -230,3 +230,10 @@ export function formatBuyingPlanDelta(comparison: ReturnType<typeof compareBuyin
     : `${weeks > 0 ? "+" : weeks < 0 ? "-" : ""}${Math.abs(weeks)} wks lead time`;
   return [...costs, lead].join(" · ");
 }
+
+export function vendorSwitch(from?: string | null, to?: string | null) {
+  if (!from?.trim() || !to?.trim()) return null;
+  const previous = buyingSupplierLabel(from);
+  const next = buyingSupplierLabel(to);
+  return previous.toLowerCase() === next.toLowerCase() ? null : { from: previous, to: next };
+}

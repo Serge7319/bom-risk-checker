@@ -22,7 +22,7 @@ import {
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import {
   buildBuyingPlan, buyingVendorSplit, canUseBuyingOffer, compareBuyingPlans,
-  formatBuyingPlanDelta, hasAlternateExecutableOffers, type BuyingStrategy,
+  formatBuyingPlanDelta, hasAlternateExecutableOffers, vendorSwitch, type BuyingStrategy,
 } from "@/lib/buyingStrategies";
 import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { PAGE_META } from "@/lib/routes";
@@ -473,6 +473,7 @@ function ProcurementPageInner() {
   const [activeTab, setActiveTab] = useState<ProcurementTab>("all");
   const [selectedBuyKeys, setSelectedBuyKeys] = useState<string[]>([]);
   const [preferredSupplierByPart, setPreferredSupplierByPart] = useState<Record<string, string>>({});
+  const [vendorSwitches, setVendorSwitches] = useState<Record<string, { from: string; to: string }>>({});
   const [buyPlanMessage, setBuyPlanMessage] = useState("");
   const [exportMessage, setExportMessage] = useState("");
   const [selectedAnalysisId, setSelectedAnalysisId] = useState("");
@@ -719,6 +720,7 @@ function ProcurementPageInner() {
 
   useEffect(() => {
     setSelectedBuyKeys([]);
+    setVendorSwitches({});
     setPreferredSupplierByPart({});
     setActiveTab("all");
     setBuyPlanMessage("");
@@ -1181,6 +1183,7 @@ function ProcurementPageInner() {
   function selectPreferredVendor(supplier: string) {
     if (!selectedPart || !supplier.trim()) return;
     const key = partKey(selectedPart);
+    setVendorSwitches({});
     setPreferredSupplierByPart((current) => ({ ...current, [key]: supplier }));
     setSelectedBuyKeys((current) => current.includes(key) ? current : [...current, key]);
     setQuoteSaved(`${supplier} selected for the buy plan. The selection is local to this workbench until you export the PO sheet.`);
@@ -1460,7 +1463,7 @@ function ProcurementPageInner() {
                 list="procurement-build-quantities"
                 value={orderBuilds}
                 onChangeCapture={() => measureSimulationChange("/procurement", "build-quantity")}
-                onChange={(event) => { setPreferredSupplierByPart({}); setOrderBuilds(event.target.value); }}
+                onChange={(event) => { setVendorSwitches({}); setPreferredSupplierByPart({}); setOrderBuilds(event.target.value); }}
                 aria-label="Order quantity in builds"
               />
               <datalist id="procurement-build-quantities">
@@ -1469,7 +1472,7 @@ function ProcurementPageInner() {
             </label>
             <label className="cv-field cv-procurement-priority-field">
               <span>Sourcing Priority</span>
-              <select value={sourcingPriority} onChangeCapture={() => measureSimulationChange("/procurement", "sourcing-priority")} onChange={(event) => { setPreferredSupplierByPart({}); setSourcingPriority(event.target.value); }} aria-label="Sourcing priority">
+              <select value={sourcingPriority} onChangeCapture={() => measureSimulationChange("/procurement", "sourcing-priority")} onChange={(event) => { setVendorSwitches({}); setPreferredSupplierByPart({}); setSourcingPriority(event.target.value); }} aria-label="Sourcing priority">
                 <option value="lowest-cost">Lowest Landed Cost</option>
                 <option value="fastest">Fastest Delivery / In-Stock</option>
                 <option value="single-po">Single-PO Consolidation</option>
@@ -1565,6 +1568,12 @@ function ProcurementPageInner() {
                       : "additional executable offers are needed for a multi-source split."}`}</p></div>}
                 <small>{description} · {plan.backedUp} lines with backup sources</small>
                 <button type="button" className="cv-button small secondary" disabled={!plan.ready || loaded} onClick={() => {
+                  const switches: Record<string, { from: string; to: string }> = {};
+                  for (const line of procurementLines) {
+                    const change = vendorSwitch(line.selectedOffer?.supplier, plan.offers.get(line.key)?.supplier);
+                    if (change) switches[line.key] = change;
+                  }
+                  setVendorSwitches(switches);
                   changeStrategy(strategy);
                   setSelectedBuyKeys([...plan.offers.keys()]);
                   setBuyPlanMessage(label + " loaded. Review supplier terms before exporting.");
@@ -1626,6 +1635,7 @@ function ProcurementPageInner() {
                       const part = line.part;
                       const offer = line.selectedOffer;
                       const key = line.key;
+                      const switched = vendorSwitches[key];
                       const selected = selectedBuyKeys.includes(key);
                       const risk = display(part.risk_level, "Needs verification");
                       const stockStatus = offer?.stockVerified && offer.stock !== null
@@ -1633,7 +1643,7 @@ function ProcurementPageInner() {
                         : "Stock needs confirmation";
                       const offerStatus = line.ready ? "Ready to order" : !line.eligible && !line.riskOverride ? "Lifecycle review" : offer?.verified ? "Action required" : offer ? "Quote needs review" : "RFQ / price needed";
                       return (
-                        <tr key={key}>
+                        <tr key={key} className={switched ? "cv-vendor-switched" : undefined}>
                           <td>
                             <input type="checkbox" onChangeCapture={() => measureSimulationChange("/procurement", "line-checkbox")} checked={selected} aria-label={"Select " + display(part.mpn || part.MPN, "BOM line")} onChange={(event) => setSelectedBuyKeys((current) => event.target.checked ? (current.includes(key) ? current : [...current, key]) : current.filter((item) => item !== key))} />
                           </td>
@@ -1656,6 +1666,9 @@ function ProcurementPageInner() {
                             {offer?.isApprovedAlternate
                               ? <span className="cv-cost-pill green">{offer.source.startsWith("Approved AVL Backup") ? "Approved AVL Backup" : "Approved Alt"}: {cleanUserText(offer.approvedAlternateMpn || "")} · {cleanUserText(offer.supplier)}</span>
                               : <strong>{offer ? (line.ready ? "Executable Offer: " : "Quote Only: ") + cleanUserText(offer.supplier) : "Supplier quote needed"}</strong>}
+                            {switched && <span className="cv-vendor-switched-label" title={`${switched.from} → ${switched.to}`}>
+                              Vendor Switched <span>{switched.from} → {switched.to}</span>
+                            </span>}
                             <small>{offer?.source || "No eligible offer is saved"}</small>
                             {line.requiredOrderQuantity !== null && line.verifiedOptions.some(o =>
                               !o.isApprovedAlternate && o.stockVerified && (o.stock ?? 0) >= o.purchaseQuantity)

@@ -27,3 +27,9 @@ test("search, risk, display names and partial cents remain explicit", () => {
   assert.equal(formatDirectoryCost(r), "$0.14");
   assert.equal(formatDirectoryCost(run({ total_cost: null })), "—");
 });
+
+test("export-ready filtering includes unscored exportable runs and excludes empty reports", async () => {
+  const { isExportableReport } = await import("../src/lib/reportDirectory.ts");
+  const runs = [run({ exportable: true, health_score: null }), run({ exportable: true }), run({ exportable: false })];
+  assert.equal(runs.filter(isExportableReport).length, 2);
+});

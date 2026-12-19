@@ -9597,3 +9597,84 @@ button.cv-command-link { padding:0; background:none; border:0; font:inherit; fon
 .cv-nav a.active { background:#eff6ff; color:#2563eb; }
 .cv-bento-overlay:has(.cv-command-drawer) { justify-content:flex-end; align-items:stretch; padding:0; }
 .cv-bento-drawer.cv-command-drawer { width:min(850px, 96vw); height:100%; max-height:100%; border-radius:14px 0 0 14px; }
+
+/* Report summary cards */
+.rd-kpi-action {
+  appearance: none;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  box-shadow: none;
+}
+.rd-kpi-action.is-selected { outline: none; border-color: #93c5fd; }
+.rd-kpi-action:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.rd-kpi-blue strong { color: #2563eb; }
+.rd-kpi-indigo strong { color: #4f46e5; }
+.rd-kpi-emerald strong { color: #059669; }
+
+/* Decision types */
+.cv-decision-card { border-left: 4px solid #cbd5e1; }
+.cv-decision-card.is-approved { border-left-color: #10b981; }
+.cv-decision-card.is-override { border-left-color: #f59e0b; }
+.cv-decision-card.is-hold { border-left-color: #f43f5e; }
+.cv-decision-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.cv-decision-pill.is-approved { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+.cv-decision-pill.is-override { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+.cv-decision-pill.is-hold { background: #fff1f2; color: #be123c; border-color: #fecdd3; }
+.cv-decision-pill.is-neutral { background: #f8fafc; color: #475569; }
+.cv-decision-card.is-approved .cv-decision-arrow { color: #047857; font-weight: 700; }
+
+/* Monitoring signals and watch status */
+.cv-command-metric > .cv-command-value-blue { color: #2563eb; }
+.cv-command-metric > .cv-command-value-green { color: #059669; }
+.cv-command-metric > .cv-command-value-amber { color: #b45309; }
+.cv-watch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.cv-watch-pill.active { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.cv-watch-pill.inactive { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
+.cv-watch-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  animation: cv-watch-pulse 2s ease-in-out infinite;
+}
+@keyframes cv-watch-pulse {
+  50% { box-shadow: 0 0 0 4px #10b98130; }
+}
+@media (prefers-reduced-motion: reduce) { .cv-watch-dot { animation: none; } }
+
+/* Changed distributors after loading a buying plan */
+.cv-procurement-buy-table tr.cv-vendor-switched > td,
+.cv-procurement-buy-table tr.cv-vendor-switched > .cv-procurement-sticky-actions { background: #eff6ff; }
+.cv-vendor-switched-label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+  padding: 3px 7px;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  background: #dbeafe;
+  color: #1e40af;
+  font-size: 10px;
+  font-weight: 700;
+}
+.cv-vendor-switched-label span { font-weight: 500; }
+
+.cv-decision-card.is-approved .cv-decision-target { color: #047857; font-weight: 650; }

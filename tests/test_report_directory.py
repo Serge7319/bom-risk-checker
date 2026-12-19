@@ -44,6 +44,7 @@ def test_directory_postgres_cost_refresh_and_isolation():
             rows = conn.execute(SQL, {"workspace":wid}).fetchall()
             assert len(rows) == 1 and rows[0]["total_cost"] == 8 and rows[0]["priced_lines"] == 1
             assert rows[0]["mpns"] == ["ABC-123"]
+            assert rows[0]["exportable"] is True
             conn.execute("UPDATE migration_analyses SET display_name='Review A' WHERE id=%s", (wid+"a",))
             conn.execute("""UPDATE migration_reports SET payload=jsonb_set(payload, '{supply_risk_live_evidence}', %s::jsonb)
                 WHERE id=%s""", (json.dumps({"abc123::maker":{"supplier_data_verified":True,"currency":"USD","unit_price":3}}),wid+"a"))
@@ -79,5 +80,5 @@ def test_file_store_rename_preserves_other_revisions_and_workspaces(tmp_path):
     assert store.get_report("a", workspace_id="one")["display_name"] == "Review A"
     assert "display_name" not in store.get_report("b", workspace_id="one")
     rows = directory(store=store, workspace_id="one", production=False)
-    assert len(rows) == 2 and all(row["total_cost"] == 2.5 for row in rows)
+    assert len(rows) == 2 and all(row["total_cost"] == 2.5 and row["exportable"] for row in rows)
     assert directory(store=store, workspace_id="two", production=False) == []

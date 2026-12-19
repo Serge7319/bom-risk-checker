@@ -102,3 +102,10 @@ test("does not claim a basket or lead delta when coverage or evidence differs", 
   const empty = buildBuyingPlan([], "low-cost");
   assert.equal(compareBuyingPlans(empty, empty).sameBasket, false);
 });
+
+test("vendor switches identify distinct distributors across spellings", async () => {
+  const { vendorSwitch } = await import("../src/lib/buyingStrategies.ts");
+  assert.equal(vendorSwitch("Digi-Key Electronics", "DigiKey"), null);
+  assert.equal(vendorSwitch(null, "Mouser"), null);
+  assert.deepEqual(vendorSwitch("DigiKey", "Mouser Electronics"), { from: "DigiKey", to: "Mouser" });
+});
