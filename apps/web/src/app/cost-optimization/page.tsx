@@ -20,6 +20,7 @@ import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
+import { projectSavedCost } from "@/lib/costSnapshotProjection";
 
 type CostRow = Record<string, unknown>;
 type OpportunityGroup = { key: string; primary: CostRow; options: CostRow[]; levers: string[] };
@@ -578,16 +579,21 @@ function CostOptimizationInner() {
   const averageLeadDelta = selectedLeadDeltas.length
     ? selectedLeadDeltas.reduce((sum, value) => sum + value, 0) / selectedLeadDeltas.length
     : null;
-  const buildQuantity = Number(opt.build_quantity || qty);
+  const recordedBuildQuantity = Number(opt.build_quantity || qty);
   const pricedSubtotalsPerBuild = (opt.priced_subtotals_per_build || {}) as Record<string, unknown>;
   const pricedSubtotalCurrencies = Object.keys(pricedSubtotalsPerBuild);
-  const baselineUnitCost = opt.current_cost_per_build === null || opt.current_cost_per_build === undefined
+  const recordedUnitCost = opt.current_cost_per_build === null || opt.current_cost_per_build === undefined
     ? pricedSubtotalCurrencies.length === 1 ? Number(pricedSubtotalsPerBuild[pricedSubtotalCurrencies[0]]) : null
     : Number(opt.current_cost_per_build);
+  const localRunCost = qty !== recordedBuildQuantity && recordedUnitCost !== null
+    ? projectSavedCost(optimizationRows, qty, recordedBuildQuantity, recordedUnitCost * recordedBuildQuantity, currency)
+    : null;
+  const buildQuantity = localRunCost !== null ? qty : recordedBuildQuantity;
+  const baselineUnitCost = localRunCost !== null ? localRunCost / qty : recordedUnitCost;
   const baselineRunCost = baselineUnitCost === null
     ? null
     : baselineUnitCost * buildQuantity;
-  const projectedRunCost = baselineRunCost !== null && selectedNetSavings !== null
+  const projectedRunCost = baselineRunCost !== null && selectedNetSavings !== null && (qty === recordedBuildQuantity || !selectedRows.length)
     ? baselineRunCost - selectedNetSavings
     : null;
   const projectedUnitCost = projectedRunCost !== null && buildQuantity > 0
@@ -894,7 +900,7 @@ function CostOptimizationInner() {
           </div>
           <div className="cv-field">
             <label htmlFor="cost-build-quantity">Build Qty</label>
-            <input id="cost-build-quantity" type="number" step={1} min={1} max={10000000} value={qty} onChange={(event) => setQty(Math.max(1, Math.floor(Number(event.target.value) || 1)))} />
+            <input id="cost-build-quantity" type="number" step={1} min={1} max={10000000} value={qty} onChangeCapture={() => measureSimulationChange("/cost-optimization", "build-quantity")} onChange={(event) => setQty(Math.max(1, Math.floor(Number(event.target.value) || 1)))} />
           </div>
           <div className="cv-field">
             <label htmlFor="cost-target">Target Unit Cost</label>
@@ -922,7 +928,7 @@ function CostOptimizationInner() {
             <PrimaryLink href={procurementFor("")}>Add or refresh quotes</PrimaryLink>
           </div>
         ) : null}
-        {data && !calculationMatchesInputs ? <div className="cv-cost-inline-note" role="status">Updating the saved-evidence simulation for these inputs.</div> : null}
+        {data && !calculationMatchesInputs ? <div className="cv-cost-inline-note" role="status">{localRunCost !== null ? "Showing a saved-price projection while detailed opportunities update." : "Updating the saved-evidence simulation for these inputs."}</div> : null}
         {refreshing && data ? <span className="cv-cost-refresh-state" role="status">Refreshing saved supplier evidence…</span> : null}
         {exportError && !planModalOpen ? <div className="cv-error" role="alert">{exportError}</div> : null}
         {busy && !data ? <LoadingCard label="Calculating BOM cost and savings from saved price evidence…" /> : null}
@@ -940,7 +946,7 @@ function CostOptimizationInner() {
             <article className="cv-cost-kpi">
               <span className="cv-cost-kpi-label">Net Build Savings</span>
               <strong className={`cv-cost-kpi-value${selectedNetSavings !== null && selectedNetSavings < 0 ? " is-amber" : " is-green"}`}>
-                {selectedNetSavings === null ? "Mixed currencies" : selectedNetSavings > 0
+                {qty !== recordedBuildQuantity && selectedRows.length ? "Updating selected savings" : selectedNetSavings === null ? "Mixed currencies" : selectedNetSavings > 0
                   ? `Save ${formatMoney(selectedNetSavings, selectedCurrencies[0])}`
                   : selectedNetSavings < 0
                     ? `${formatMoney(Math.abs(selectedNetSavings), selectedCurrencies[0])} added cost`
