@@ -9,6 +9,36 @@ import pytest
 from integrations import supplier_request_manager as manager
 
 
+def test_query_connections_are_reused_and_discarded_after_errors(monkeypatch):
+    class Connection:
+        closed = False
+        broken = False
+
+        def close(self):
+            self.closed = True
+
+    connections = []
+    state = manager.PostgresState("test-pool-" + str(time.time_ns()))
+
+    def connect():
+        conn = Connection()
+        connections.append(conn)
+        return conn
+
+    monkeypatch.setattr(state, "connect", connect)
+    with state.query_connection() as first:
+        pass
+    with pytest.raises(ValueError):
+        with state.query_connection() as second:
+            assert second is first
+            raise ValueError("query failed")
+    assert first.closed
+    with state.query_connection() as third:
+        assert third is not first
+    assert len(connections) == 2
+    third.close()
+
+
 @pytest.fixture(autouse=True)
 def local_state(monkeypatch):
     monkeypatch.delenv("CADIVOR_MIGRATION_DATABASE_URL", raising=False)
@@ -189,7 +219,7 @@ def test_non_mapping_response_headers_do_not_break_lookup():
 
 def test_digikey_ceiling_and_shared_backoff(monkeypatch):
     monkeypatch.setenv("CADIVOR_DIGIKEY_REQUESTS_PER_SECOND", "90")
-    assert manager.provider_interval("DigiKey") == 1
+    assert manager.provider_interval("DigiKey") == pytest.approx(1 / 1.8)
     state = manager.shared_state()
     monkeypatch.setattr(state, "reserve", lambda *args: 0)
     response = SimpleNamespace(status_code=429, headers={})
