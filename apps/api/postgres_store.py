@@ -1448,35 +1448,46 @@ class PostgresWorkspaceStore:
 
     def list_projects(self, *, workspace_id: str) -> list[dict[str, Any]]:
         wid = self._require_workspace(workspace_id)
+        # Fetch the hierarchy in three queries, regardless of the number of BOMs.
         with self._connect() as conn:
             projects = conn.execute(
-                """
-                SELECT * FROM migration_projects
-                WHERE workspace_id = %s
-                ORDER BY updated_at DESC
-                """,
+                "SELECT * FROM migration_projects WHERE workspace_id = %s ORDER BY updated_at DESC",
                 (wid,),
             ).fetchall()
-            out = []
-            for project in projects:
-                boms = conn.execute(
-                    """
-                    SELECT * FROM migration_boms
-                    WHERE workspace_id = %s AND project_id = %s
-                    ORDER BY updated_at DESC
-                    """,
-                    (wid, project["id"]),
-                ).fetchall()
-                summaries = [self._bom_summary(conn, dict(bom)) for bom in boms]
-                item = dict(project)
-                item["id"] = str(item["id"])
-                for key in ("created_at", "updated_at"):
-                    if item.get(key) is not None:
-                        item[key] = item[key].isoformat()
-                item["bom_count"] = len(summaries)
-                item["boms"] = summaries
-                out.append(item)
-            return out
+            boms = conn.execute(
+                "SELECT * FROM migration_boms WHERE workspace_id = %s ORDER BY updated_at DESC",
+                (wid,),
+            ).fetchall()
+            ids = list({row["latest_analysis_id"] for row in boms if row.get("latest_analysis_id")})
+            analyses = conn.execute(
+                "SELECT * FROM migration_analyses WHERE workspace_id = %s AND id = ANY(%s)",
+                (wid, ids),
+            ).fetchall() if ids else []
+        def serialize(row):
+            item = dict(row)
+            item["id"] = str(item["id"])
+            for key in ("created_at", "updated_at"):
+                if hasattr(item.get(key), "isoformat"):
+                    item[key] = item[key].isoformat()
+            return item
+        by_id = {str(row["id"]): serialize(row) for row in analyses}
+        by_project: dict[str, list] = {}
+        for row in boms:
+            bom = serialize(row)
+            analysis = by_id.get(str(row.get("latest_analysis_id")))
+            summary = {
+                **bom, "latest_analysis": analysis,
+                "health_score": (analysis or {}).get("health_score"),
+                "high_risk_count": (analysis or {}).get("high_risk_count"),
+                "has_hierarchy": (analysis or {}).get("has_hierarchy"),
+                "top_rolled_risk": (analysis or {}).get("top_rolled_risk"),
+            }
+            by_project.setdefault(str(row["project_id"]), []).append(summary)
+        return [
+            {**serialize(project), "boms": by_project.get(str(project["id"]), []),
+             "bom_count": len(by_project.get(str(project["id"]), []))}
+            for project in projects
+        ]
 
     def _bom_summary(self, conn, bom: dict[str, Any]) -> dict[str, Any]:
         analysis_id = bom.get("latest_analysis_id")
@@ -1510,11 +1521,12 @@ class PostgresWorkspaceStore:
         }
 
     def home_dashboard(
-        self, *, workspace_id: str, production: bool = False
+        self, *, workspace_id: str, production: bool = False,
+        reports: list[dict[str, Any]] | None = None, include_priority: bool = True,
     ) -> dict[str, Any]:
         wid = self._require_workspace(workspace_id)
         analyses = customer_visible_analyses(
-            self.list_reports(workspace_id=wid), production=production
+            reports if reports is not None else self.list_reports(workspace_id=wid), production=production
         )
         projects = customer_visible_projects(
             self.list_projects(workspace_id=wid), analyses, production=production
@@ -1543,9 +1555,9 @@ class PostgresWorkspaceStore:
             )
             hierarchy_rows = conn.execute(
                 "SELECT id, payload->'hierarchy' AS hierarchy "
-                "FROM migration_reports WHERE workspace_id = %s",
-                (wid,),
-            ).fetchall()
+                "FROM migration_reports WHERE workspace_id = %s AND id = ANY(%s)",
+                (wid, [row["id"] for row in analyses[:8]]),
+            ).fetchall() if include_priority and analyses else []
         hierarchy_by_analysis: dict[str, dict[str, Any]] = {}
         for row in hierarchy_rows:
             hierarchy = row["hierarchy"]
@@ -1554,7 +1566,7 @@ class PostgresWorkspaceStore:
             if isinstance(hierarchy, dict):
                 hierarchy_by_analysis[str(row["id"])] = hierarchy
         priority: list[dict[str, Any]] = []
-        for analysis in analyses[:8]:
+        for analysis in (analyses[:8] if include_priority else []):
             hierarchy = hierarchy_by_analysis.get(str(analysis["id"])) or {}
             contributors = hierarchy.get("priority_contributors") or []
             if contributors:
@@ -1656,10 +1668,12 @@ class PostgresWorkspaceStore:
         }
 
     def analyses_and_parts(
-        self, *, workspace_id: str, analysis_id: str | None = None
+        self, *, workspace_id: str, analysis_id: str | None = None,
+        summary_rows: list[dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         wid = self._require_workspace(workspace_id)
-        summary_rows = self.list_reports(workspace_id=wid)
+        if summary_rows is None:
+            summary_rows = self.list_reports(workspace_id=wid)
         summaries = {str(row.get("id") or ""): row for row in summary_rows}
         fallback_report: dict[str, Any] | None = None
         if analysis_id:

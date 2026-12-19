@@ -510,7 +510,10 @@ def list_reports_with_parts(
     # Fetch rows in one store operation so all report summaries are recalculated
     # from row-level provenance without N+1 detail requests.
     try:
-        _analyses, saved_parts = store.analyses_and_parts(workspace_id=workspace_id)
+        if getattr(store, "backend", "") == "postgres":
+            _analyses, saved_parts = store.analyses_and_parts(workspace_id=workspace_id, summary_rows=reports)
+        else:
+            _analyses, saved_parts = store.analyses_and_parts(workspace_id=workspace_id)
         saved_parts_loaded = True
     except Exception:  # noqa: BLE001 - fall back to workspace-scoped report reads below
         saved_parts = []
