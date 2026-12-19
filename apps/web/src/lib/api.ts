@@ -835,7 +835,7 @@ export type DirectoryRun = {
   created_at: string; updated_at?: string; revision_created_at?: string; health_score?: number | null; health_status?: string | null;
   high_risk_count?: number | null; medium_risk_count?: number | null; low_risk_count?: number | null;
   total_parts?: number | null; total_cost?: number | null; priced_lines: number;
-  projected_lines: number; mpns?: string[] | null;
+  projected_lines: number; exportable: boolean; mpns?: string[] | null;
 };
 
 export async function fetchReportDirectory(token: string) {

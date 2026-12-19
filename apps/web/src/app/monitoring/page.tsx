@@ -15,11 +15,11 @@ import { fetchMonitoringCommandCenter, fetchReport, refreshLiveMonitoring, setMo
 import { useReleaseTiming } from "@/lib/releaseTiming";
 
 function Metric({ label, value, detail, icon, tone, children }: {
-  label: string; value: string; detail: string; icon: IconName; tone: string; children?: React.ReactNode;
+  label: string; value: string; detail: string; icon: IconName; tone: "blue" | "green" | "amber"; children?: React.ReactNode;
 }) {
   return <article className="cv-command-metric">
     <div className="cv-metric-heading"><span>{label}</span><span className={`cv-metric-icon ${tone}`}><Icon name={icon} /></span></div>
-    <strong>{value}</strong><p>{detail}</p>{children}
+    <strong className={`cv-command-value-${tone}`}>{value}</strong><p>{detail}</p>{children}
   </article>;
 }
 
@@ -128,10 +128,12 @@ function MonitoringWorkspace() {
       </section>}
       <div className="cv-command-metrics">
         <Metric label="Watched BOMs & Parts" value={`${parts} parts`} detail={`Across ${bomCount} watched BOM${bomCount === 1 ? "" : "s"}`} icon="layers" tone="blue" />
-        <Metric label="Active Alerts / Changes" value={`${changes.length} signals`} detail="Recorded lifecycle, stock and price changes" icon="bell" tone="amber" />
+        <Metric label="Active Alerts / Changes" value={`${changes.length} signals`} detail="Recorded lifecycle, stock and price changes" icon="bell" tone={changes.length ? "amber" : "green"} />
         <Metric label="Schedule & Delivery" value={scheduleActive ? `${data.scheduler.cadence_hours || 6}-hour checks active` : "Checks inactive"}
-          detail={delivery ? `${delivery} delivery enabled` : "Email / Slack delivery not enabled"} icon="clock" tone="green">
-          <button className="cv-button small" type="button" onClick={() => setSettings(true)}>Configure Schedule</button>
+          detail={delivery ? `${delivery} delivery enabled` : "Email / Slack delivery not enabled"} icon="clock" tone={scheduleActive ? "green" : "amber"}>
+          <button className={scheduleActive ? "cv-button small" : "cv-command-link"} type="button" onClick={() => setSettings(true)}>
+            {scheduleActive ? "Configure Schedule" : "Enable 6-Hour Checks"}
+          </button>
         </Metric>
       </div>
       <section className="cv-card pad cv-command-section">
@@ -148,7 +150,9 @@ function MonitoringWorkspace() {
         {data.watchlist.length ? <div className="cv-table-wrap"><table className="cv-table"><thead><tr><th>BOM / Project</th><th>Parts</th><th>Watch status</th><th>Actions</th></tr></thead>
           <tbody>{data.watchlist.map(row => <tr key={row.analysis_id}>
             <td><Link className="cv-command-link" href={reportHref(row.analysis_id)}>{row.bom_name}</Link><br /><small>{row.project_name}{row.revision ? ` · ${row.revision}` : ""}</small></td>
-            <td>{row.total_parts}</td><td><span className={`cv-cost-pill ${row.watched ? "green" : "gray"}`}>{row.watched ? "Watching" : "Unwatched"}</span></td>
+            <td>{row.total_parts}</td><td><span className={`cv-watch-pill ${row.watched ? "active" : "inactive"}`}>
+              {row.watched && <span className="cv-watch-dot" aria-hidden="true" />}{row.watched ? "Active Watch" : "Unwatched"}
+            </span></td>
             <td><div className="cv-command-actions">
               {row.watched && <button type="button" className="cv-button small" disabled={!!working} onClick={() => void refresh(row)}>Refresh Now</button>}
               <button type="button" className="cv-button small" disabled={!!working} aria-pressed={row.watched} onClick={() => void toggle(row)}>{row.watched ? "Unwatch" : "Watch"}</button>

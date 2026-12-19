@@ -14,7 +14,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { deleteProject, deleteReport, fetchReportDirectory, moveBom, renameBom, renameProject,
   renameReportDisplay, type DirectoryRun } from "@/lib/api";
-import { formatDirectoryCost, groupDirectory, matchesDirectory, riskStatus, runTitle } from "@/lib/reportDirectory";
+import { formatDirectoryCost, groupDirectory, isExportableReport, matchesDirectory, riskStatus, runTitle } from "@/lib/reportDirectory";
 
 type Save = (name: string) => Promise<void>;
 
@@ -157,7 +157,7 @@ function Directory() {
   }, [menu]);
   const projects = useMemo(() => groupDirectory(runs), [runs]);
   const filteredRuns = useMemo(() => runs.filter(r => (projectFilter === "all" || r.project_id === projectFilter)
-    && (status === "all" || (status === "Ready" ? r.health_score != null && (r.total_parts || 0) > 0 : riskStatus(r) === status))), [runs, projectFilter, status]);
+    && (status === "all" || (status === "Ready" ? isExportableReport(r) : riskStatus(r) === status))), [runs, projectFilter, status]);
   const visibleProjects = useMemo(() => {
     const ids = new Set(filteredRuns.map(r => r.project_id));
     const result = projects.filter(p => ids.has(p.id) && p.runs.some(r => matchesDirectory(r, query)));
@@ -223,7 +223,7 @@ function Directory() {
   if (!session) return <WorkspacePageSkeleton title="Reports" />;
   const latestBoms = new Set(runs.map(r => r.bom_id)).size;
   const revisionCount = new Set(runs.map(r => `${r.bom_id}:${r.revision || r.id}`)).size;
-  const ready = [...new Map([...runs].reverse().map(r => [r.bom_id, r])).values()].filter(r => r.health_score != null && (r.total_parts || 0) > 0).length;
+  const ready = runs.filter(isExportableReport).length;
   return <Shell session={session}>
     <div className="rd-page">
       <header className="rd-header">
@@ -243,7 +243,7 @@ function Directory() {
           { label: "Ready for Export", count: ready, unit: "Reports", icon: "download", tone: "emerald", view: "ready" },
         ] as const).map(({ label, count, unit, icon, tone, view }) => {
           const selected = view === "ready" ? status === "Ready" : status === "all" && mode === view;
-          return <button type="button" className={`rd-kpi rd-kpi-action${selected ? " is-selected" : ""}`} key={label}
+          return <button type="button" className={`rd-kpi rd-kpi-action rd-kpi-${tone}${selected ? " is-selected" : ""}`} key={label}
             aria-pressed={selected} onClick={() => {
               setQuery(""); setProjectFilter("all"); setStatus(view === "ready" ? "Ready" : "all");
               setMode(view === "projects" ? "projects" : "runs");

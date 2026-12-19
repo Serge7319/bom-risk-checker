@@ -34,3 +34,7 @@ export function matchesDirectory(run: DirectoryRun, query: string) {
 export function formatDirectoryCost(run: DirectoryRun) {
   return run.total_cost == null ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(run.total_cost);
 }
+
+export function isExportableReport(run: Pick<DirectoryRun, "exportable">) {
+  return run.exportable === true;
+}

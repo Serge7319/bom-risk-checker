@@ -93,7 +93,7 @@ def directory(*, store: Any, workspace_id: str, production: bool) -> list[dict]:
         result.append({**row, "id": aid, "project_name": project.get("name") or row.get("project_name"),
                        "bom_name": bom.get("name") or row.get("bom_name"),
                        "display_name": report.get("display_name"), "total_cost": cost,
-                       "priced_lines": priced, "projected_lines": len(parts), "mpns": sorted(mpns)})
+                       "priced_lines": priced, "projected_lines": len(parts), "exportable": bool(parts), "mpns": sorted(mpns)})
     return sorted(result, key=lambda r: (str(r.get("created_at") or ""), r["id"]), reverse=True)
 
 
