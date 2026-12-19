@@ -9,6 +9,8 @@ import json
 import os
 import threading
 import uuid
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ from apps.api.report_visibility import customer_visible_analyses, customer_visib
 
 _SCHEMA_PATH = Path(__file__).resolve().parent / "schema" / "sandbox_workspace.sql"
 _LOCK = threading.RLock()
+_READ_CONNECTION: ContextVar[Any] = ContextVar("workspace_read_connection", default=None)
 
 
 def _now() -> str:
@@ -62,8 +65,28 @@ class PostgresWorkspaceStore:
         self.ensure_schema()
 
     def _connect(self):
+        scoped = _READ_CONNECTION.get()
+        if scoped is not None and scoped[0] is self:
+            return nullcontext(scoped[1])
         psycopg, dict_row = _require_psycopg()
         return psycopg.connect(self.database_url, row_factory=dict_row)
+
+    @contextmanager
+    def read_session(self):
+        """Reuse one connection for a synchronous, read-only dashboard request."""
+        scoped = _READ_CONNECTION.get()
+        if scoped is not None and scoped[0] is self:
+            yield
+            return
+        with self._connect() as conn:
+            # Each read gets its own transaction, so a failed query does not
+            # leave subsequent fallback reads in an aborted transaction.
+            conn.autocommit = True
+            token = _READ_CONNECTION.set((self, conn))
+            try:
+                yield
+            finally:
+                _READ_CONNECTION.reset(token)
 
     def ensure_schema(self) -> None:
         with _LOCK:
