@@ -137,7 +137,7 @@ function MonitoringWorkspace() {
         </Metric>
       </div>
       <section className="cv-card pad cv-command-section">
-        <h2>Recent Signal Changes</h2><p>Diffs &amp; alerts from verified supplier refreshes. Select a part to review its evidence.</p>
+        <h2 className="cv-command-heading">Recent Signal Changes</h2><p>Diffs &amp; alerts from verified supplier refreshes. Select a part to review its evidence.</p>
         {changes.length ? <div className="cv-table-wrap"><table className="cv-table"><thead><tr><th>Part</th><th>Change</th><th>Supplier</th><th>Detected</th></tr></thead>
           <tbody>{changes.map((change, index) => <tr className="cv-command-change-row" onClick={() => setSelectedChange(change)} key={`${change.analysis_id}-${change.part_number}-${change.detected_at}-${index}`}>
             <td><button type="button" className="cv-command-link" onClick={() => setSelectedChange(change)}>{change.part_number} →</button></td>
@@ -146,7 +146,7 @@ function MonitoringWorkspace() {
           </tr>)}</tbody></table></div> : <p className="cv-evidence-context">No recorded changes yet. A first refresh establishes the baseline.</p>}
       </section>
       <section className="cv-card pad cv-command-section">
-        <h2>Monitored Watchlist</h2><p>Saved BOM analyses are watched by default. Unwatching stops scheduled checks for that analysis.</p>
+        <h2 className="cv-command-heading">Monitored Watchlist</h2><p>Saved BOM analyses are watched by default. Unwatching stops scheduled checks for that analysis.</p>
         {data.watchlist.length ? <div className="cv-table-wrap"><table className="cv-table"><thead><tr><th>BOM / Project</th><th>Parts</th><th>Watch status</th><th>Actions</th></tr></thead>
           <tbody>{data.watchlist.map(row => <tr key={row.analysis_id}>
             <td><Link className="cv-command-link" href={reportHref(row.analysis_id)}>{row.bom_name}</Link><br /><small>{row.project_name}{row.revision ? ` · ${row.revision}` : ""}</small></td>
