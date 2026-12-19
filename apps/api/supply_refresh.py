@@ -284,7 +284,8 @@ def _current_discovery_offer(candidate: dict, mpn: str, maker: str) -> dict | No
     return {**offer, "provider_status": "ok"}
 
 def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, required: int,
-                       original_mpn: str = "", original_data: dict | None = None, limit: int = HYDRATION_LIMIT) -> tuple[list[dict], list[dict]]:
+                       original_mpn: str = "", original_data: dict | None = None, limit: int = HYDRATION_LIMIT,
+                       discovery_only: bool = False) -> tuple[list[dict], list[dict]]:
     """Refresh up to two candidate identities; stock alone never establishes fit."""
     def score(candidate):
         try:
@@ -319,13 +320,14 @@ def hydrate_candidates(candidates: list[dict[str, Any]], lookup: Callable, requi
         checked += 1
         try:
             lookup_error = ""
-            try:
-                with supplier_time_budget(SUPPLIER_BUDGET_SECONDS):
-                    exact = lookup({"mpn": mpn, "manufacturer": maker}, force_refresh=False, supplier_retry_limit=0)
-                rows = exact.get("all_supplier_results") or []
-            except Exception as exc:
-                exact, rows = {}, []
-                lookup_error = "api_timeout" if isinstance(exc, TimeoutError) else "hydration_failed"
+            exact, rows = {}, []
+            if not discovery_only:
+                try:
+                    with supplier_time_budget(SUPPLIER_BUDGET_SECONDS):
+                        exact = lookup({"mpn": mpn, "manufacturer": maker}, force_refresh=False, supplier_retry_limit=0)
+                    rows = exact.get("all_supplier_results") or []
+                except Exception as exc:
+                    lookup_error = "api_timeout" if isinstance(exc, TimeoutError) else "hydration_failed"
             discovery_offer = _current_discovery_offer(candidate, mpn, maker)
             # Discovery and exact lookup may observe different fields. Keep both
             # identity-matched observations for conflict detection, counting

@@ -1,10 +1,24 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import re
 import threading
 import time
 import random
+
+_PRIMARY_QUERY_ONLY: ContextVar[bool] = ContextVar("supplier_primary_query_only", default=False)
+
+
+@contextmanager
+def supplier_primary_query_only():
+    """Bound bulk exact lookups to the submitted MPN; manual search can try variants."""
+    token = _PRIMARY_QUERY_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _PRIMARY_QUERY_ONLY.reset(token)
 
 
 from integrations.pin_count import sanitize_stored_pin_count
@@ -482,7 +496,8 @@ def _safe_supplier_lookup(
 
         result = None
         last_nonmatching_result = None
-        for query_variant in _supplier_query_variants(part_number):
+        variants = (str(part_number or "").strip(),) if _PRIMARY_QUERY_ONLY.get() else _supplier_query_variants(part_number)
+        for query_variant in variants:
             candidate_result = _invoke_supplier_lookup(
                 lookup_func,
                 query_variant,
