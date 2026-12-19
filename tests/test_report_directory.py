@@ -123,3 +123,24 @@ def test_project_hierarchy_bulk_load_matches_individual_summaries():
             assert all(b["workspace_id"] == workspace for b in actual[0]["boms"])
         finally:
             conn.rollback()
+
+
+def test_postgres_dashboard_read_session_reuses_connection():
+    dsn = os.getenv("CADIVOR_TEST_DIRECTORY_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("Disposable PostgreSQL URL not supplied")
+    from apps.api.postgres_store import PostgresWorkspaceStore
+
+    store = PostgresWorkspaceStore.__new__(PostgresWorkspaceStore)
+    store.database_url = dsn
+    with store.read_session():
+        with store._connect() as first:
+            pid = first.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+        with store.read_session(), store._connect() as second:
+            assert second.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"] == pid
+        with store._connect() as third:
+            assert third.execute("SELECT 1 AS value").fetchone()["value"] == 1
+    assert first.closed
+    with store._connect() as fresh:
+        assert fresh is not first
+        assert fresh.execute("SELECT 1 AS value").fetchone()["value"] == 1

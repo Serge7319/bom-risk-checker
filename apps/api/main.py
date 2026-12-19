@@ -1710,10 +1710,11 @@ def workspace_home(request: Request) -> JSONResponse:
             # Reuse the evidence-recalculated summaries and parts. The home
             # handler builds current priority items below, so skip the unused
             # hierarchy priority pass in the store.
-            report_rows, saved_parts = list_reports_with_parts(workspace_id=workspace_id)
-            reports = customer_visible_analyses(report_rows, production=production)
-            payload = store.home_dashboard(workspace_id=workspace_id, production=production,
-                                           reports=reports, include_priority=False)
+            with store.read_session():
+                report_rows, saved_parts = list_reports_with_parts(workspace_id=workspace_id)
+                reports = customer_visible_analyses(report_rows, production=production)
+                payload = store.home_dashboard(workspace_id=workspace_id, production=production,
+                                               reports=reports, include_priority=False)
         else:
             payload = store.home_dashboard(workspace_id=workspace_id, production=production)
             report_rows, saved_parts = list_reports_with_parts(workspace_id=workspace_id)
