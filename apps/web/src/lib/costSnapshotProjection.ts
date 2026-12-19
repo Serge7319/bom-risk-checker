@@ -16,9 +16,8 @@ export function projectSavedCost(
   for (const row of rows) {
     if (String(row["Price Evidence"] || "").startsWith("User-entered")) return null;
     if (number(row["Unit Price"]) === null) {
-      // An unpriced row with offers may acquire an applicable tier at the new
-      // quantity. Leave that coverage change to the full calculation.
-      if (Array.isArray(row["All Verified Offers"]) && row["All Verified Offers"].length) return null;
+      // Project the existing priced lines only. The server determines whether
+      // an unpriced line gains an applicable tier at the new quantity.
       continue;
     }
     if (String(row.Currency || "").toUpperCase() !== currency.toUpperCase()) return null;
