@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from apps.api.supply_refresh import classify_supply_blocker, fresh_snapshot, hydrate_candidates, simulation_fit_evidence, passive_simulation_match
+
 from integrations import supplier_aggregator, supplier_request_manager
 import threading
 
@@ -238,3 +239,29 @@ def test_bulk_discovery_runs_one_catalog_query_per_blocker(monkeypatch):
         original_data={"description": "Ceramic capacitor 0.1uF 50V X7R 0603"})
     assert len(calls) == 1
     assert result["has_incomplete_evidence"]
+
+def test_bulk_discovery_reuses_catalog_evidence_without_live_hydration():
+    from datetime import datetime, timezone
+    calls = []
+    def unexpected_lookup(*args, **kwargs):
+        calls.append(args)
+        return {}
+    candidate = {"mpn": "ALT", "manufacturer": "Maker", "discovery_supplier_evidence": {
+        "source": "DigiKey", "retrieval_status": "available",
+        "manufacturer_part_number": "ALT", "manufacturer": "Maker",
+        "stock_total": 100, "retrieved_at": datetime.now(timezone.utc).isoformat(),
+    }}
+    hydrated, diagnostics = hydrate_candidates([candidate], unexpected_lookup, 10, discovery_only=True)
+    assert not calls
+    assert hydrated[0]["stock"] == 100
+    assert hydrated[0]["stock_verified"] is True
+    assert not hydrated[0].get("drop_in_verified")
+    assert diagnostics[0]["reason"].startswith("stock_verified")
+
+
+def test_bulk_exact_query_context_is_scoped():
+    from integrations.supplier_aggregator import _PRIMARY_QUERY_ONLY, supplier_primary_query_only
+    assert not _PRIMARY_QUERY_ONLY.get()
+    with supplier_primary_query_only():
+        assert _PRIMARY_QUERY_ONLY.get()
+    assert not _PRIMARY_QUERY_ONLY.get()
