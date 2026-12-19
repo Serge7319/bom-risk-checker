@@ -58,6 +58,22 @@ def test_progress_stages_and_partial_results():
     assert "_discovery_context" not in json.dumps(final)
 
 
+def test_total_elapsed_includes_queue_wait():
+    import time
+    queue = MemoryQueue()
+    queued = queue.enqueue("workspace", {"analysis_id": "bom", "parts": [part()]})
+    queue.jobs[queued["id"]]["created"] = time.time() - 5
+    job = queue.claim("worker")
+
+    async def execute(payload, ctx, on_part):
+        return JSONResponse({"parts": [{**part(), "stock_verified": True, "needs_alternates": False}]})
+
+    run_job(queue, job, "worker", execute)
+    final = public_job(queue.get(job["id"], "workspace"))
+    assert final["status"] == "succeeded"
+    assert final["timings"]["elapsed_ms"] >= 5000
+
+
 def test_throttled_lines_retry_once_without_blocking_other_results(monkeypatch):
     from integrations import supplier_request_manager as pacing
     monkeypatch.setattr(pacing, "shared_state", lambda: type("State", (), {"cooldown": lambda self, provider: 90})())
