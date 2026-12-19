@@ -152,3 +152,24 @@ def test_bulk_exact_results_stream_before_completion():
     run_job(queue, job, "worker", execute)
     assert seen[0]["processed"] == 1
     assert len(public_job(queue.get(job["id"], "workspace"))["parts"]) == 50
+
+
+def test_pipeline_does_not_repeat_completed_discovery():
+    queue = MemoryQueue()
+    parts = [part(f"MPN-{i}") for i in range(12)]
+    queue.enqueue("workspace", {"analysis_id": "bom", "parts": parts})
+    job = queue.claim("worker")
+    calls = []
+
+    async def execute(payload, ctx, on_part):
+        calls.append(payload)
+        rows = [{**p, "needs_alternates": True, "pipeline_discovery_completed": True} for p in payload["parts"]]
+        for row in rows:
+            on_part(row)
+        return JSONResponse({"parts": rows, "timings": {"stage1_exact_ms": 500, "stage2_mitigation_ms": 300}})
+
+    run_job(queue, job, "worker", execute)
+    result = public_job(queue.get(job["id"], "workspace"))
+    assert len(calls) == 1 and calls[0]["pipeline_discovery"]
+    assert result["status"] == "succeeded"
+    assert result["timings"]["stage1_exact_ms"] == 500
