@@ -165,3 +165,25 @@ def test_background_job_api_executes_and_scopes_results(refresh, monkeypatch):
         return {"workspace_id": "another-workspace"}, None
     monkeypatch.setattr(main, "_auth_context_async", other_workspace)
     assert client.get(f"/tools/supply-risk/refresh-jobs/{job_id}").status_code == 404
+
+
+def test_bulk_pipeline_budget_returns_unverified_rows_without_supplier_calls(refresh, monkeypatch):
+    from apps.api import supply_refresh
+    _, saved, lookup, analysis = refresh
+    parts = [{"mpn": f"P{i}", "manufacturer": "Maker", "required_units": 10} for i in range(12)]
+    monkeypatch.setattr(supply_refresh, "EXACT_BATCH_BUDGET_SECONDS", 0)
+    monkeypatch.setattr(main, "_get_visible_report", lambda *a, **kw: {
+        "parts": [{"MPN": p["mpn"], "Manufacturer": "Maker"} for p in parts],
+        "supply_risk_live_evidence": saved.copy(),
+    })
+    updates = []
+    response = asyncio.run(main.execute_supply_risk_refresh(
+        {"analysis_id": "report", "stage": "exact", "parts": parts, "pipeline_discovery": True},
+        {"workspace_id": "workspace"}, updates.append,
+    ))
+    result = json.loads(response.body)
+    assert response.status_code == 200
+    assert len(result["parts"]) == 12 and len(updates) == 12
+    assert all(not p["stock_verified"] and p["discovery_status"] == "exact_time_budget_reached"
+               for p in result["parts"])
+    assert not lookup.called and not analysis.called

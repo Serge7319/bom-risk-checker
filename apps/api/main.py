@@ -4463,9 +4463,33 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             if on_part:
                 on_part(json_safe(public_evidence(item)))
 
-        with ThreadPoolExecutor(max_workers=min(16, len(requested))) as exact_pool, \
-             ThreadPoolExecutor(max_workers=8) as discovery_pool:
-            exact = {exact_pool.submit(refresh_one, row, "exact"): i for i, row in enumerate(requested)}
+        # One bounded window covers the whole batch. Provider pacing still
+        # controls each HTTP request across workers and replicas. A per-row
+        # 30-second wait alone can multiply across several worker waves.
+        from integrations.supplier_request_manager import supplier_time_budget
+        from apps.api.supply_refresh import EXACT_BATCH_BUDGET_SECONDS, DISCOVERY_BATCH_GRACE_SECONDS
+        exact_deadline = time.monotonic() + EXACT_BATCH_BUDGET_SECONDS
+        discovery_deadline = exact_deadline + DISCOVERY_BATCH_GRACE_SECONDS
+        def bounded_exact(row):
+            remaining = exact_deadline - time.monotonic()
+            if remaining <= 0:
+                return {"mpn": row["mpn"], "manufacturer": row["manufacturer"],
+                        "stock_verified": False, "needs_alternates": False,
+                        "discovery_status": "exact_time_budget_reached", "offers": [],
+                        "supplier_diagnostics": [{"supplier": "Refresh", "reason": "api_timeout"}]}
+            with supplier_time_budget(remaining):
+                return refresh_one(row, "exact")
+
+        def bounded_discovery(row, item):
+            remaining = discovery_deadline - time.monotonic()
+            if remaining <= 0:
+                return {**item, "discovery_status": "time_budget_reached"}
+            with supplier_time_budget(min(SUPPLIER_BUDGET_SECONDS, remaining)):
+                return refresh_one(row, "mitigations", item)
+
+        with ThreadPoolExecutor(max_workers=min(50, len(requested))) as exact_pool, \
+             ThreadPoolExecutor(max_workers=16) as discovery_pool:
+            exact = {exact_pool.submit(bounded_exact, row): i for i, row in enumerate(requested)}
             discoveries = {}
             for future in as_completed(exact):
                 i = exact[future]
@@ -4483,7 +4507,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
                 if item.get("needs_alternates"):
                     if discovery_started is None:
                         discovery_started = time.perf_counter()
-                    discoveries[discovery_pool.submit(refresh_one, row, "mitigations", item)] = i
+                    discoveries[discovery_pool.submit(bounded_discovery, row, item)] = i
             exact_finished = time.perf_counter()
             for future in as_completed(discoveries):
                 i = discoveries[future]

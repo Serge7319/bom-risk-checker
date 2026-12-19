@@ -265,7 +265,11 @@ def run_job(queue, job, owner, execute, finalize=None):
             if "mitigation_work" not in data:
                 data["mitigation_work"] = candidates[:DISCOVERY_LIMIT]
             work = data["mitigation_work"]
-            data["deferred"] = max(0, len(candidates) - len(work))
+            budget_deferred = sum(
+                1 for p in parts
+                if (results.get(identity(p)) or {}).get("discovery_status") == "time_budget_reached"
+            )
+            data["deferred"] = max(0, len(candidates) - len(work)) + budget_deferred
         if data.get("finished_" + stage):
             continue
         start = int(data.get("offset", 0)) if data.get("stage") == stage else 0
