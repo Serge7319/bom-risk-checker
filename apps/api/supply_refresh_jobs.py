@@ -230,6 +230,11 @@ def run_job(queue, job, owner, execute, finalize=None):
     last_checkpoint = 0.0
 
     def checkpoint(status="running"):
+        # Include queue time, persistence and any scheduled retries in the
+        # user-visible elapsed time. Stage timings alone exclude this work.
+        created = job.get("created")
+        if isinstance(created, (int, float)):
+            timings["elapsed_ms"] = max(0, round((time.time() - created) * 1000))
         if not queue.update(job["id"], owner, data, status):
             raise RuntimeError("Refresh job lease lost")
 
