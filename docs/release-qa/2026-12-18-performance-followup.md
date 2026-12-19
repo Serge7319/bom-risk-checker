@@ -101,3 +101,18 @@ this sample cannot establish an end-to-end pass. The next deployment adds
 server elapsed time from enqueue through completion to the result. Repeat
 the benchmark and record the server total, provider diagnostics and cache
 state. The skipped existing account cannot verify new-account email delivery.
+
+## Production follow-up on #869
+
+The full 50-part ADFC run returned 41 verified readings in 51.4 s server
+elapsed time. Exact lookups took 41.3 s and mitigation discovery took 8.2 s.
+A separate automatic 39-part run took 67.9 s. A 10-line test BOM's automatic
+eight-distinct-part run took 43.7 s. These runs miss their respective gates.
+Selecting another analysis during a background refresh also left the refresh
+control disabled until reload in one observed session.
+
+The follow-up overlaps bounded discovery with exact lookups as blockers
+complete, retaining the four-second discovery budget and shared provider
+pacing. Stage timings can overlap. Recheck the server total on the full
+50-part BOM and a 10-part BOM after deployment. Provider limits and failures
+can still affect completion. Keep onboarding gated until verified.
