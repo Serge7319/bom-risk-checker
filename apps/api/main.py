@@ -4326,7 +4326,10 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
         if not requested:
             return []
         results: list[dict[str, Any] | None] = [None] * len(requested)
-        with ThreadPoolExecutor(max_workers=min(12, len(requested)), thread_name_prefix="supply-risk-refresh") as executor:
+        # Discovery has a four-second budget per blocker. Start more bounded
+        # workers for this stage so blockers do not wait through many waves.
+        workers = 24 if stage == "mitigations" else 16
+        with ThreadPoolExecutor(max_workers=min(workers, len(requested)), thread_name_prefix="supply-risk-refresh") as executor:
             futures = {executor.submit(refresh_one, row): index for index, row in enumerate(requested)}
             for future in as_completed(futures):
                 index = futures[future]
