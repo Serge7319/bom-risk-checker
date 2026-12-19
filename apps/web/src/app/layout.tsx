@@ -5,6 +5,7 @@ import { WorkspaceQueryProvider } from "@/components/WorkspaceQueryProvider";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { ProductActivityTracker } from "@/components/ProductActivityTracker";
 import { AnalyticsConsent } from "@/components/AnalyticsConsent";
+import { DeferredFonts } from "@/components/DeferredFonts";
 
 export const metadata: Metadata = {
   title: "Cadivor",
@@ -25,12 +26,9 @@ export default function RootLayout({
           href="https://fonts.gstatic.com"
           crossOrigin="anonymous"
         />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
-          rel="stylesheet"
-        />
       </head>
       <body>
+        <DeferredFonts />
         <AnalyticsTracker />
         <ProductActivityTracker />
         <AnalyticsConsent />
