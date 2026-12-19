@@ -38,6 +38,10 @@ function MonitoringWorkspace() {
   const [selectedChange, setSelectedChange] = useState<MonitoringChange | null>(null);
   const [resolution, setResolution] = useState<{ part?: Record<string, unknown>; bomId?: string; error?: string } | null>(null);
   useEffect(() => {
+    setSelectedChange(null);
+    setResolution(null);
+  }, [token]);
+  useEffect(() => {
     if (!selectedChange || !token) return;
     let active = true;
     setResolution(null);

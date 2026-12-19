@@ -295,15 +295,17 @@ def test_cadivor_brand_is_a_real_home_link_on_workspace_and_auth_screens():
     assert 'aria-label={ariaLabel}' in brand
 
 
-def test_monitoring_page_clears_stale_hidden_analysis_selection():
+def test_monitoring_command_center_clears_component_selection_when_account_changes():
     page = (
         Path(__file__).resolve().parents[1]
         / "apps/web/src/app/monitoring/page.tsx"
     ).read_text(encoding="utf-8")
 
-    assert 'const visibleAnalysisId = String(payload.analysis_id || "").trim();' in page
-    assert "setActiveAnalysisId(visibleAnalysisId);" in page
-    assert "if (visibleAnalysisId)" in page
+    # The command center has no hidden, implicit selected analysis. Component
+    # review is scoped to the clicked change and cleared on account changes.
+    assert "fetchReport(selectedChange.analysis_id, token)" in page
+    assert "setSelectedChange(null);\n    setResolution(null);\n  }, [token]);" in page
+    assert "readLastAnalysis" not in page
 
 
 def test_settings_compliance_summary_renders_fields_instead_of_object_string():
