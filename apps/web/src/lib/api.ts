@@ -2606,3 +2606,26 @@ export async function fetchPortfolioCandidates(token: string, analysisId: string
   });
 }
 
+
+export type MonitoringWatch = {
+  analysis_id: string; project_name: string; bom_name: string;
+  revision?: string | null; total_parts: number; watched: boolean;
+};
+export type MonitoringChange = {
+  analysis_id: string; part_number: string; alert_type: string;
+  message: string; supplier?: string; detected_at: string;
+};
+export type MonitoringCommandCenter = {
+  watchlist: MonitoringWatch[]; changes: MonitoringChange[];
+  preferences: { supplier_checks?: boolean; email_alerts?: boolean; weekly_digest?: boolean };
+  scheduler: { status?: string; cadence_hours?: number };
+  slack: { enabled: boolean; configured: boolean };
+  email_delivery: { status?: string };
+};
+export async function fetchMonitoringCommandCenter(token: string) {
+  return apiJson<MonitoringCommandCenter>("/tools/monitoring/command-center", { token });
+}
+export async function setMonitoringWatch(token: string, analysisId: string, watched: boolean) {
+  return apiJson<{ ok: boolean; watched: boolean }>(`/tools/monitoring/watch/${encodeURIComponent(analysisId)}`,
+    { token, method: "PUT", body: JSON.stringify({ watched }) });
+}

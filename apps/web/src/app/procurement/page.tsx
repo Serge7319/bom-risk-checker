@@ -1508,14 +1508,14 @@ function ProcurementPageInner() {
 
           <section className="cv-cost-kpis" aria-label="Purchasing coverage and sourcing health">
             <article className="cv-cost-kpi">
-              <span className="cv-cost-kpi-label">Ready-to-Order Coverage</span>
+              <div className="cv-metric-heading"><span className="cv-cost-kpi-label">Ready-to-Order Coverage</span><span className="cv-metric-icon emerald"><Icon name="procure" /></span></div>
               <strong className="cv-cost-kpi-value">{readyLines.length} of {procurementLines.length} lines ready</strong>
               <div className="cv-cost-kpi-detail">
                 <span>{readyCurrencies.length > 1 ? "Estimated PO total: multiple currencies" : "Estimated PO total: " + formatProcurementMoney(readyPoTotal, readyCurrencies[0] || "USD")}</span>
               </div>
             </article>
             <article className="cv-cost-kpi">
-              <span className="cv-cost-kpi-label">Action Required · Qualify / RFQ</span>
+              <div className="cv-metric-heading"><span className="cv-cost-kpi-label">Action Required · Qualify / RFQ</span><span className="cv-metric-icon amber"><Icon name="risk" /></span></div>
               <strong className="cv-cost-kpi-value is-amber">{actionLines.length} lines blocked</strong>
               <div className="cv-cost-kpi-detail">
                 <span>{obsoleteLineCount} Obsolete / EOL</span>
@@ -1523,14 +1523,14 @@ function ProcurementPageInner() {
               </div>
             </article>
             <article className="cv-cost-kpi">
-              <span className="cv-cost-kpi-label">Lead-Time &amp; Multi-Source Health</span>
+              <div className="cv-metric-heading"><span className="cv-cost-kpi-label">Lead-Time &amp; Multi-Source Health</span><span className="cv-metric-icon blue"><Icon name="shield" /></span></div>
               <strong className="cv-cost-kpi-value">{multiSourcedPercent}% Multi-Sourced</strong>
               <div className="cv-cost-kpi-detail">
                 <span>Longest lead time: {longestLeadTime ? formatLeadWeeks(longestLeadTime) : "Not reported"}</span>
                 <span className="cv-cost-pill blue">{procurementLines.filter((line) => line.verifiedOptions.length).length} lines with verified offers</span>
               </div>
               <div className="cv-procurement-vendor-split" title={"Buy Plan Split: " + buyPlanVendorSplit.join(" · ")}>
-                <strong>Buy Plan Split:</strong> {buyPlanVendorSplit.join(" · ")}
+                <strong>Buy Plan Split</strong><div className="cv-vendor-pills">{buyPlanVendorSplit.filter(split => !split.startsWith("0 ")).map(split => <span key={split}>{split}</span>)}</div>
               </div>
             </article>
           </section>
@@ -1544,30 +1544,32 @@ function ProcurementPageInner() {
               const split = buyingVendorSplit(plan);
               const comparison = compareBuyingPlans(plan, lowCostPlan);
               const sameBasket = strategy !== "low-cost" && comparison.sameBasket;
-              return <article className="cv-cost-kpi" key={strategy}>
-                <span className="cv-cost-kpi-label">{label}</span>
-                <strong className="cv-cost-kpi-value">{total}</strong>
-                <div className="cv-cost-kpi-detail"><span>{plan.suppliers} suppliers</span><span>{plan.ready}/{procurementLines.length} lines ready</span></div>
-                <p><strong>Split:</strong> {split.length ? split.join(" · ") : "No ready lines"}</p>
+              const loaded = sourcingPriority === (strategy === "low-cost" ? "lowest-cost" : strategy)
+                && !Object.keys(preferredSupplierByPart).length
+                && selectedBuyKeys.length === plan.offers.size
+                && selectedBuyKeys.every(key => plan.offers.has(key));
+              return <article className={`cv-cost-kpi cv-plan-card${loaded ? " is-loaded" : ""}`} key={strategy}>
+                <div className="cv-plan-title"><span className="cv-cost-kpi-label">{label}</span>{loaded && <span className="cv-cost-pill blue">Loaded</span>}</div>
+                <div className="cv-plan-metrics">
+                  <div><span>PO Total</span><strong>{total}</strong></div>
+                  <div><span>Ready Lines</span><strong>{plan.ready}/{procurementLines.length}</strong></div>
+                  <div><span>Vendor Split</span><div className="cv-vendor-pills">{split.length ? split.map(item => <span key={item}>{item}</span>) : "No ready lines"}</div></div>
+                  <div><span>Max Lead Time</span><strong>{plan.leadComplete && plan.maxLead !== null ? formatLeadWeeks(plan.maxLead) : "Unverified"}</strong></div>
+                </div>
                 <p>{strategy === "low-cost" ? "Baseline" : `vs. Low-Cost: ${formatBuyingPlanDelta(comparison)}`}</p>
-                {sameBasket ? (
-                  <div>
-                    <span className="cv-cost-pill blue">Same basket as Low-Cost</span>
-                    <p className="cv-small-note">{alternateOffersAvailable
-                      ? "Other executable offers are available, but this strategy selected the same basket."
-                      : `No alternate executable offers exist on the ${lowCostPlan.ready} ready ${lowCostPlan.ready === 1 ? "line" : "lines"}; ${blockedPlanLines > 0
-                        ? "resolve blocked/unverified lines to unlock multi-source splits."
-                        : "additional executable offers are needed for a multi-source split."}`}</p>
-                  </div>
-                ) : null}
-                <p>Max lead: {plan.leadComplete && plan.maxLead !== null ? formatLeadWeeks(plan.maxLead) : "Not fully verified"} · {plan.backedUp} lines with backup sources</p>
-                <small>{description}. Includes eligible, scoped EDR alternates.</small>
-                <button type="button" className="cv-button small secondary" disabled={!plan.ready} onClick={() => {
+                {sameBasket && <div><span className="cv-cost-pill green">Same basket as Low-Cost</span>
+                  <p className="cv-small-note">{alternateOffersAvailable
+                    ? "Other executable offers are available, but this strategy selected the same basket."
+                    : `No alternate executable offers exist on the ${lowCostPlan.ready} ready ${lowCostPlan.ready === 1 ? "line" : "lines"}; ${blockedPlanLines > 0
+                      ? "resolve blocked/unverified lines to unlock multi-source splits."
+                      : "additional executable offers are needed for a multi-source split."}`}</p></div>}
+                <small>{description} · {plan.backedUp} lines with backup sources</small>
+                <button type="button" className="cv-button small secondary" disabled={!plan.ready || loaded} onClick={() => {
                   changeStrategy(strategy);
                   setSelectedBuyKeys([...plan.offers.keys()]);
                   setBuyPlanMessage(label + " loaded. Review supplier terms before exporting.");
                   document.getElementById("procurement-buy-plan")?.scrollIntoView({ behavior: "smooth" });
-                }}>Load This Plan</button>
+                }}>{loaded ? "Currently Loaded" : "Load This Plan"}</button>
               </article>;
             })}</div>
           </section>

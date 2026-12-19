@@ -12,13 +12,13 @@ function EngineeringDecisionsRedirect() {
   useEffect(() => {
     router.replace(analysisId
       ? `/reports/${encodeURIComponent(analysisId)}?panel=decisions`
-      : "/reports");
+      : "/decisions");
   }, [analysisId, router]);
 
   return <main className="cv-page"><section className="cv-card pad" role="status">
     <h1 className="cv-card-title">Engineering decisions now live with each BOM</h1>
     <p className="cv-card-subtitle">Opening this BOM’s governance panel. Choose a saved report to review its decision history, share records, and invite approvers.</p>
-    <Link className="cv-button primary" href={analysisId ? `/reports/${encodeURIComponent(analysisId)}?panel=decisions` : "/reports"}>Open saved BOMs</Link>
+    <Link className="cv-button primary" href={analysisId ? `/reports/${encodeURIComponent(analysisId)}?panel=decisions` : "/decisions"}>Open saved BOMs</Link>
   </section></main>;
 }
 

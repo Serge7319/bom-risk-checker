@@ -344,7 +344,8 @@ export function Shell({
                 </button>
                 <div id={groupId} hidden={!expanded}>
                   {items.map((item) => {
-                    const active = item.href === "/"
+                    const active = item.id === "decisions" && pathname === "/engineering-decisions"
+                      ? true : item.href === "/"
                       ? pathname === "/"
                       : pathname === item.href || pathname.startsWith(`${item.href}/`);
                     return (

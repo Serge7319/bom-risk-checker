@@ -136,6 +136,30 @@ def _optional_number(value: Any) -> float | int | None:
     return int(result) if result.is_integer() else result
 
 
+def observed_signal_changes(previous: dict[str, Any], current: dict[str, Any], observed_fields: list[str]) -> list[dict[str, Any]]:
+    """Compare like-for-like verified observations, without treating missing fields as changes."""
+    if (previous.get("identity_verified") is not True
+            or previous.get("evidence_source") != "live-authorized-supplier"
+            or not current.get("supplier")
+            or str(previous.get("supplier") or "").casefold() != str(current["supplier"]).casefold()):
+        return []
+    changes = []
+    for field, label in (("stock", "Stock Change"), ("unit_price", "Price Change"), ("lifecycle_status", "Lifecycle Change")):
+        if field not in observed_fields:
+            continue
+        before, after = previous.get(field), current.get(field)
+        if before is None or after is None or str(before).strip().casefold() == str(after).strip().casefold():
+            continue
+        if field == "unit_price" and (not current.get("currency") or previous.get("currency") != current.get("currency")):
+            continue
+        if field == "lifecycle_status" and any(str(v).strip().casefold() in {"", "unknown", "none", "nan"} for v in (before, after)):
+            continue
+        changes.append({"analysis_id": current["analysis_id"], "part_number": current["part_number"],
+                        "alert_type": label, "message": f"{label}: {before} → {after}",
+                        "supplier": current["supplier"], "detected_at": current["retrieved_at"]})
+    return changes
+
+
 def _baseline(part: dict[str, Any]) -> dict[str, Any]:
     stock = _optional_number(_first_value(
         part, "Total Market Stock", "Stock Available", "Stock", "stock",
@@ -550,6 +574,12 @@ def run_live_analysis_refresh(
             for row in detected
         }
 
+        # Keep a bounded history of verified changes. The first observation
+        # establishes a baseline and different suppliers are not compared.
+        history = list(previous.get("signal_changes") or [])
+        history.extend(observed_signal_changes(previous, current, observed_fields))
+        current["signal_changes"] = history[-20:]
+
         # Save the snapshot before deriving the active risk/lifecycle alerts so
         # the persisted alert row, the table, and Notify all use the same fresh
         # identity-verified evidence.
@@ -708,6 +738,8 @@ def run_scheduled_cycle(
             scopes_by_workspace.setdefault(wid, []).append(row)
     targets: list[dict[str, Any]] = []
     for wid, workspace_scopes in scopes_by_workspace.items():
+        excluded = monitoring_store.unwatched_analysis_ids(wid)
+        workspace_scopes = [scope for scope in workspace_scopes if str(scope.get("analysis_id") or "") not in excluded]
         capacity = monitoring_store.get_workspace_monitoring_capacity(wid)
         if capacity is None:
             targets.extend(workspace_scopes)
