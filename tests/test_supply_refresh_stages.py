@@ -70,6 +70,40 @@ def test_both_stages_lookup_once(refresh):
     assert result["parts"][0]["needs_alternates"]
 
 
+def test_pipeline_discovers_blockers_before_all_exact_lookups_finish(refresh, monkeypatch):
+    import threading
+    _, saved, lookup, analysis = refresh
+    discovery_started = threading.Event()
+    parts = [{"mpn": f"P{i}", "manufacturer": "Maker", "required_units": 10} for i in range(12)]
+    monkeypatch.setattr(main, "_get_visible_report", lambda *a, **kw: {
+        "parts": [{"MPN": p["mpn"], "Manufacturer": "Maker"} for p in parts],
+        "supply_risk_live_evidence": saved.copy(),
+    })
+
+    def exact(row, **kwargs):
+        if row["mpn"] == "P11":
+            assert discovery_started.wait(3), "discovery did not overlap exact lookups"
+        return {"stock_total": 0, "supplier_data_verified": True, "lifecycle_status": "Active"}
+
+    def discover(*args, **kwargs):
+        discovery_started.set()
+        return {"discovery_status": "Candidates returned", "alternate_candidates": []}
+
+    monkeypatch.setattr(workflow, "_part_data_for_row", exact)
+    monkeypatch.setattr(workflow, "_part_analysis", discover)
+    updates = []
+    response = asyncio.run(main.execute_supply_risk_refresh(
+        {"analysis_id": "report", "stage": "exact", "parts": parts, "pipeline_discovery": True},
+        {"workspace_id": "workspace"}, updates.append,
+    ))
+    result = json.loads(response.body)
+    assert response.status_code == 200
+    assert len(result["parts"]) == 12
+    assert all(p["pipeline_discovery_completed"] for p in result["parts"])
+    assert all(p["discovery_status"] == "Candidates returned" for p in result["parts"])
+    assert len(updates) == 24
+
+
 def test_no_discovery_when_stock_covers_target(refresh):
     run, _, lookup, analysis = refresh
     lookup.return_value["all_supplier_results"] = [{
