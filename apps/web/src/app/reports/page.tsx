@@ -14,7 +14,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { deleteProject, deleteReport, fetchReportDirectory, moveBom, renameBom, renameProject,
   renameReportDisplay, type DirectoryRun } from "@/lib/api";
-import { formatDirectoryCost, groupDirectory, isExportableReport, matchesDirectory, riskStatus, runTitle } from "@/lib/reportDirectory";
+import { formatDirectoryCost, groupDirectory, currentExportableRunIds, matchesDirectory, riskStatus, runTitle } from "@/lib/reportDirectory";
 
 type Save = (name: string) => Promise<void>;
 
@@ -156,8 +156,9 @@ function Directory() {
     return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", escape); };
   }, [menu]);
   const projects = useMemo(() => groupDirectory(runs), [runs]);
+  const readyRunIds = useMemo(() => currentExportableRunIds(runs), [runs]);
   const filteredRuns = useMemo(() => runs.filter(r => (projectFilter === "all" || r.project_id === projectFilter)
-    && (status === "all" || (status === "Ready" ? isExportableReport(r) : riskStatus(r) === status))), [runs, projectFilter, status]);
+    && (status === "all" || (status === "Ready" ? readyRunIds.has(r.id) : riskStatus(r) === status))), [runs, projectFilter, status, readyRunIds]);
   const visibleProjects = useMemo(() => {
     const ids = new Set(filteredRuns.map(r => r.project_id));
     const result = projects.filter(p => ids.has(p.id) && p.runs.some(r => matchesDirectory(r, query)));
@@ -223,7 +224,7 @@ function Directory() {
   if (!session) return <WorkspacePageSkeleton title="Reports" />;
   const latestBoms = new Set(runs.map(r => r.bom_id)).size;
   const revisionCount = new Set(runs.map(r => `${r.bom_id}:${r.revision || r.id}`)).size;
-  const ready = runs.filter(isExportableReport).length;
+  const ready = readyRunIds.size;
   return <Shell session={session}>
     <div className="rd-page">
       <header className="rd-header">
