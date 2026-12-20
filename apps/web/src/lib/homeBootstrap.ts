@@ -19,7 +19,7 @@ export function homeBootstrapScript(apiBase: string, allowLocal: boolean): strin
   } catch {
     return "";
   }
-  const endpoint = JSON.stringify(base + "/workspace/home?view=dashboard").replace(/</g, "\\u003c");
+  const endpoint = JSON.stringify("/api/home-dashboard");
   return `(function(){
     if(location.pathname!=="/")return;
     try {
