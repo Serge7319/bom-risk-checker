@@ -29,7 +29,7 @@ def test_home_snapshot_matches_workspace_scoped_reads():
         conn.execute("INSERT INTO migration_reports VALUES (%s,%s,%s), (%s,%s,%s)",
                      ('a1','w1',Jsonb({'parts': [{'mpn': 'A'}]}), 'a2','w2',Jsonb({'parts': [{'mpn': 'B'}]})))
         store = object.__new__(PostgresWorkspaceStore)
-        store._connect = lambda: nullcontext(conn)
+        store._home_snapshot_rows = lambda sql, params: conn.execute(sql, params).fetchall()
         reports, parts, projects = store.home_dashboard_snapshot(workspace_id="w1")
         assert [row["id"] for row in reports] == ["a1"]
         assert parts == [{"mpn": "A", "analysis_id": "a1", "workspace_id": "w1", "filename": "bom.csv"}]
