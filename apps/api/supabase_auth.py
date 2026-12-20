@@ -1359,7 +1359,10 @@ def resolve_bearer(
         if not home_read_only:
             runtime_future = _start_runtime_access(access_token)
         snapshot_started = time.perf_counter()
-        identity_snapshot = read_snapshot(user_id, email, fingerprint)
+        identity_snapshot = (
+            read_snapshot(user_id, email, fingerprint, pooled=True) if home_read_only
+            else read_snapshot(user_id, email, fingerprint)
+        )
         mark("identity", snapshot_started)
         if identity_snapshot.get("revoked"):
             raise AuthError("Token revoked")
