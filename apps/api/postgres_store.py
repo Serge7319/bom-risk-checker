@@ -1512,6 +1512,26 @@ class PostgresWorkspaceStore:
             for project in projects
         ]
 
+    def home_project_index(self, *, workspace_id: str) -> list[dict[str, Any]]:
+        """Read only the fields Home needs to count visible projects and BOMs."""
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.id AS project_id, b.id AS bom_id, b.latest_analysis_id
+                FROM migration_projects p
+                LEFT JOIN migration_boms b ON b.project_id = p.id AND b.workspace_id = p.workspace_id
+                WHERE p.workspace_id = %s
+                """, (wid,),
+            ).fetchall()
+        projects: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            project = projects.setdefault(str(row["project_id"]), {"id": str(row["project_id"]), "boms": [], "bom_count": 0})
+            if row["bom_id"]:
+                project["boms"].append({"id": str(row["bom_id"]), "latest_analysis_id": row["latest_analysis_id"]})
+                project["bom_count"] += 1
+        return list(projects.values())
+
     def _bom_summary(self, conn, bom: dict[str, Any]) -> dict[str, Any]:
         analysis_id = bom.get("latest_analysis_id")
         analysis = None
@@ -1693,6 +1713,7 @@ class PostgresWorkspaceStore:
     def analyses_and_parts(
         self, *, workspace_id: str, analysis_id: str | None = None,
         summary_rows: list[dict[str, Any]] | None = None,
+        parts_only: bool = False,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         wid = self._require_workspace(workspace_id)
         if summary_rows is None:
@@ -1714,7 +1735,12 @@ class PostgresWorkspaceStore:
             return [], []
 
         with self._connect() as conn:
-            if analysis_id:
+            if parts_only and not analysis_id:
+                report_rows = conn.execute(
+                    "SELECT id, payload->'parts' AS parts FROM migration_reports WHERE workspace_id = %s AND id = ANY(%s)",
+                    (wid, selected_ids),
+                ).fetchall()
+            elif analysis_id:
                 report_rows = conn.execute(
                     "SELECT id, payload FROM migration_reports WHERE workspace_id = %s AND id = %s",
                     (wid, analysis_id),
@@ -1727,6 +1753,14 @@ class PostgresWorkspaceStore:
 
         reports_by_id: dict[str, dict[str, Any]] = {}
         for row in report_rows:
+            if parts_only and not analysis_id:
+                aid = str(row["id"])
+                parts = row.get("parts")
+                if isinstance(parts, str):
+                    parts = json.loads(parts)
+                reports_by_id[aid] = {"id": aid, "filename": summaries.get(aid, {}).get("filename"),
+                                      "parts": parts if isinstance(parts, list) else []}
+                continue
             payload = row["payload"]
             if isinstance(payload, str):
                 payload = json.loads(payload)
