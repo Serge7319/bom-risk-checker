@@ -813,7 +813,7 @@ export async function fetchWorkspaceHome(token: string) {
     priority_risks: Array<Record<string, unknown>>;
     priority_severity_counts?: Record<string, number>;
     next_actions: Array<Record<string, unknown>>;
-  }>("/workspace/home", { token });
+  }>("/workspace/home?view=dashboard", { token });
 }
 
 export async function fetchWorkspacePriorityQueue(token: string, offset = 0) {

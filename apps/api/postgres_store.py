@@ -1721,8 +1721,8 @@ class PostgresWorkspaceStore:
                 ).fetchall()
             else:
                 report_rows = conn.execute(
-                    "SELECT id, payload FROM migration_reports WHERE workspace_id = %s",
-                    (wid,),
+                    "SELECT id, payload FROM migration_reports WHERE workspace_id = %s AND id = ANY(%s)",
+                    (wid, selected_ids),
                 ).fetchall()
 
         reports_by_id: dict[str, dict[str, Any]] = {}
