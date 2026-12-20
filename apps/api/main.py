@@ -42,6 +42,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from apps.api import migration_tools, report_directory  # noqa: E402
+from src.risk_engine import calculate_risk  # noqa: E402
 from apps.api.report_visibility import (
     customer_visible_analyses,
     customer_visible_projects,
@@ -1711,36 +1712,45 @@ def workspace_home(request: Request) -> JSONResponse:
         workspace_id = ctx["workspace_id"]
         store = get_store()
         production = is_production_runtime()
+        dashboard_assessments: dict[str, list[dict[str, Any]]] = {}
         if getattr(store, "backend", "") == "postgres" and request.query_params.get("view") == "dashboard":
             # Home displays the latest 12 reviews and reviews findings from the
             # latest 8. Avoid transferring and scoring every historical BOM.
             # Workspace counts still use the complete list of summaries.
+            database_started = time.perf_counter()
             with store.read_session():
                 reports = customer_visible_analyses(store.list_reports(workspace_id=workspace_id), production=production)
                 _, saved_parts = store.analyses_and_parts(
-                    workspace_id=workspace_id, summary_rows=reports[:12]
+                    workspace_id=workspace_id, summary_rows=reports[:12], parts_only=True
                 )
-                by_id: dict[str, list[dict[str, Any]]] = {}
-                for part in saved_parts:
-                    by_id.setdefault(str(part.get("analysis_id") or ""), []).append(part)
-                reports = [
-                    {**row, **assess_saved_report({"parts": by_id.get(str(row["id"]), [])})}
-                    if index < 12 else row
-                    for index, row in enumerate(reports)
-                ]
-                projects = customer_visible_projects(
-                    store.list_projects(workspace_id=workspace_id), reports, production=production
-                )
-                # This view is consumed only by Home. The full hierarchy and
-                # action definitions remain available from the standard endpoint.
-                payload = {
-                    "ok": True, "mode": "workspace-home-dashboard", "workspace_id": workspace_id,
-                    "metrics": {
-                        "active_projects": len(projects),
-                        "saved_boms": sum(int(project.get("bom_count") or 0) for project in projects),
-                    },
-                    "projects": [], "next_actions": [],
-                }
+                project_index = store.home_project_index(workspace_id=workspace_id)
+            timings["dashboard_db"] = round((time.perf_counter() - database_started) * 1000, 1)
+            by_id: dict[str, list[dict[str, Any]]] = {}
+            for part in saved_parts:
+                by_id.setdefault(str(part.get("analysis_id") or ""), []).append(part)
+            dashboard_assessments = {
+                str(row["id"]): [calculate_risk(part) for part in by_id.get(str(row["id"]), [])]
+                for row in reports[:12]
+            }
+            reports = [
+                {**row, **assess_saved_report({"parts": by_id.get(str(row["id"]), [])},
+                                            assessments=dashboard_assessments[str(row["id"])])}
+                if index < 12 else row
+                for index, row in enumerate(reports)
+            ]
+            projects = customer_visible_projects(
+                project_index, reports, production=production
+            )
+            # This view is consumed only by Home. The full hierarchy and
+            # action definitions remain available from the standard endpoint.
+            payload = {
+                "ok": True, "mode": "workspace-home-dashboard", "workspace_id": workspace_id,
+                "metrics": {
+                    "active_projects": len(projects),
+                    "saved_boms": sum(int(project.get("bom_count") or 0) for project in projects),
+                },
+                "projects": [], "next_actions": [],
+            }
         elif getattr(store, "backend", "") == "postgres":
             # Reuse the evidence-recalculated summaries and parts. The home
             # handler builds current priority items below, so skip the unused
@@ -1770,11 +1780,10 @@ def workspace_home(request: Request) -> JSONResponse:
         for summary in reports[:8]:
             analysis_id = str(summary.get("id") or summary.get("analysis_id") or "")
             if analysis_id:
-                current_priorities.extend(
-                    current_priority_items(
-                        {"parts": parts_by_analysis.get(analysis_id, [])}, summary
-                    )[:3]
-                )
+                parts = parts_by_analysis.get(analysis_id, [])
+                current_priorities.extend(current_priority_items(
+                    {"parts": parts}, summary, assessments=dashboard_assessments.get(analysis_id)
+                )[:3])
         payload["priority_risks"] = current_priorities
         counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "needs_verification": 0}
         for item in current_priorities:
