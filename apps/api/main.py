@@ -1778,8 +1778,8 @@ def workspace_home(request: Request) -> JSONResponse:
             if analysis_id:
                 parts = parts_by_analysis.get(analysis_id, [])
                 current_priorities.extend(current_priority_items(
-                    {"parts": parts}, summary, assessments=dashboard_assessments.get(analysis_id)
-                )[:3])
+                    {"parts": parts}, summary, assessments=dashboard_assessments.get(analysis_id), limit=3
+                ))
         payload["priority_risks"] = current_priorities
         counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "needs_verification": 0}
         for item in current_priorities:
