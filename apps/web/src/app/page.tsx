@@ -98,7 +98,7 @@ export default function HomePage() {
   const busy = homeQuery.isPending;
   const error = homeQuery.error?.message || "";
   const queryClient = useQueryClient();
-  const usageQuery = useWorkspaceQuery(session, "/plan-usage", fetchPlanUsage);
+  const usageQuery = useWorkspaceQuery(data ? session : null, "/plan-usage", fetchPlanUsage);
   const planUsage = usageQuery.data || null;
   const planUsageError = usageQuery.isError;
   const planUsageBusy = usageQuery.isPending;
