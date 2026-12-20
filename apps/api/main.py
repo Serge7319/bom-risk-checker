@@ -1701,7 +1701,7 @@ def projects_delete(request: Request) -> JSONResponse:
 
 @offload_sync_handler
 def workspace_home(request: Request) -> JSONResponse:
-    dashboard = request.query_params.get("view") == "dashboard"
+    dashboard = request is not None and request.query_params.get("view") == "dashboard"
     timings: dict[str, float] = {}
     ctx, denied = _auth_context(request, timings=timings) if dashboard else _auth_context(request)
     if denied or not ctx:
