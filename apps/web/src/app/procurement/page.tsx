@@ -28,8 +28,7 @@ import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type Ref
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
-import { cachedQuery } from "@/lib/queryCache";
-import { cachedProcurementDirectory, defaultProcurementAnalysis } from "@/lib/procurementNavigation";
+import { cachedProcurementAnalysis, cachedProcurementDirectory, defaultProcurementAnalysis, rememberProcurementAnalysis } from "@/lib/procurementNavigation";
 
 function analysisLabel(row: Record<string, unknown>) {
   const project = userFacingLabel(row.project_name, "");
@@ -464,10 +463,15 @@ function ProcurementPageInner() {
   const session = useRequireSession();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const initialId = session
+    ? defaultProcurementAnalysis(session, cachedProcurementDirectory(session.access_token),
+        (searchParams.get("analysis_id") || "").trim())
+    : "";
+  const [data, setData] = useState<Record<string, unknown> | null>(() =>
+    session ? cachedProcurementAnalysis(session, initialId) || null : null);
   const [reports, setReports] = useState<Array<Record<string, unknown>>>([]);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(!data);
   const [filter, setFilter] = useState("");
   const [orderBuilds, setOrderBuilds] = useState("1");
   const [sourcingPriority, setSourcingPriority] = useState("lowest-cost");
@@ -477,7 +481,7 @@ function ProcurementPageInner() {
   const [vendorSwitches, setVendorSwitches] = useState<Record<string, { from: string; to: string }>>({});
   const [buyPlanMessage, setBuyPlanMessage] = useState("");
   const [exportMessage, setExportMessage] = useState("");
-  const [selectedAnalysisId, setSelectedAnalysisId] = useState("");
+  const [selectedAnalysisId, setSelectedAnalysisId] = useState(initialId);
   const [selectedPartKey, setSelectedPartKey] = useState("");
   const [comparisonQuantity, setComparisonQuantity] = useState("");
   const [savedQuotes, setSavedQuotes] = useState<ProcurementQuote[]>([]);
@@ -522,7 +526,7 @@ function ProcurementPageInner() {
     const cachedReports = cachedProcurementDirectory(accessToken);
     const preferredId = defaultProcurementAnalysis(session, cachedReports, requestedAnalysisId);
     if (cachedReports) setReports(cachedReports);
-    const cachedFor = (id: string) => cachedQuery<Record<string, unknown>>(accessToken, `/tools/procurement?analysis_id=${encodeURIComponent(id)}`);
+    const cachedFor = (id: string) => cachedProcurementAnalysis(session, id);
 
     setSelectedAnalysisId(preferredId);
     setError("");
@@ -553,6 +557,7 @@ function ProcurementPageInner() {
         const procurement = await fetchProcurement(accessToken, id);
         if (!active || requestVersion !== loadVersion) return;
         setData(procurement);
+        if (procurement.ok !== false) rememberProcurementAnalysis(session, id);
         setError(
           procurement.ok === false
             ? String(procurement.gap || "Procurement could not load that analysis.")
@@ -593,12 +598,15 @@ function ProcurementPageInner() {
 
         if (safeAnalysisId !== preferredId) {
           setSelectedAnalysisId(safeAnalysisId);
-          router.replace(
-            safeAnalysisId
+          if (requestedAnalysisId) {
+            router.replace(safeAnalysisId
               ? `/procurement?analysis_id=${encodeURIComponent(safeAnalysisId)}`
-              : "/procurement",
-          );
+              : "/procurement");
+          } else if (safeAnalysisId) {
+            void loadAnalysis(safeAnalysisId);
+          }
           if (!safeAnalysisId) {
+            loadVersion += 1;
             setData(null);
             setBusy(false);
             setError("");

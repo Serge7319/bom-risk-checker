@@ -179,13 +179,11 @@ export function Shell({
   useEffect(() => {
     // Keep the default buying plan ready for repeat sidebar visits without
     // competing with the first Home render.
-    let timer: number | undefined;
-    const cancel = afterHomeReady(() => {
-      timer = window.setTimeout(() => {
-        if (pathname !== "/procurement") void warmDefaultProcurement(session).catch(() => undefined);
-      }, 1200);
+    return afterHomeReady(() => {
+      // Start immediately after Home is usable. An in-flight request remains
+      // available to the next route even if the user navigates away.
+      if (pathname !== "/procurement") void warmDefaultProcurement(session).catch(() => undefined);
     });
-    return () => { cancel(); if (timer !== undefined) window.clearTimeout(timer); };
   }, [pathname, session]);
 
   useEffect(() => {
