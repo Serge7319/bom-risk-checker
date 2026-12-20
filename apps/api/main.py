@@ -232,7 +232,8 @@ def describe_auth() -> dict[str, Any]:
 
 
 def _auth_context(
-    request: Request, *, enforce_maintenance: bool = True, timings: dict[str, float] | None = None
+    request: Request, *, enforce_maintenance: bool = True, timings: dict[str, float] | None = None,
+    home_read_only: bool = False,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     """Verify bearer JWT and derive workspace from membership (never from client)."""
     authorization = request.headers.get("authorization") or ""
@@ -243,8 +244,11 @@ def _auth_context(
     _ = request.query_params.get("workspace_id")
     try:
         if _use_supabase_auth():
-            ctx = (supabase_auth.resolve_bearer(token, timings=timings) if timings is not None
-                   else supabase_auth.resolve_bearer(token))
+            if home_read_only:
+                ctx = supabase_auth.resolve_bearer(token, timings=timings, home_read_only=True)
+            else:
+                ctx = (supabase_auth.resolve_bearer(token, timings=timings) if timings is not None
+                       else supabase_auth.resolve_bearer(token))
         else:
             ctx = sandbox_resolve_bearer(token)
     except AuthNotConfiguredError as exc:
@@ -271,9 +275,10 @@ def _auth_context(
             },
             503,
         )
-    payload["entitlement_overrides"] = plan_limits.account_feature_overrides(
-        str(payload.get("user_id") or "")
-    )
+    if not home_read_only:
+        payload["entitlement_overrides"] = plan_limits.account_feature_overrides(
+            str(payload.get("user_id") or "")
+        )
     return payload, None
 
 
@@ -297,7 +302,7 @@ def _home_auth_context(request: Request, timings: dict[str, float]):
     if leader:
         shared_timings: dict[str, float] = {}
         try:
-            result = _auth_context(request, timings=shared_timings)
+            result = _auth_context(request, timings=shared_timings, home_read_only=True)
             future.set_result((result, shared_timings))
         except BaseException as exc:
             future.set_exception(exc)
