@@ -22,7 +22,7 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
-from typing import Any
+from typing import Any, Callable
 
 from apps.api.sandbox_auth import (
     AuthContext,
@@ -1315,7 +1315,8 @@ def _start_runtime_access(access_token: str) -> Future | None:
 
 
 def resolve_bearer(
-    access_token: str, *, timings: dict[str, float] | None = None, home_read_only: bool = False
+    access_token: str, *, timings: dict[str, float] | None = None, home_read_only: bool = False,
+    on_home_workspace_verified: Callable[[str], None] | None = None,
 ) -> AuthContext:
     started = time.perf_counter()
     def mark(name: str, since: float) -> None:
@@ -1329,6 +1330,12 @@ def resolve_bearer(
     read_snapshot = getattr(store, "auth_identity_snapshot", None)
     if not callable(read_snapshot) and store.is_revoked(fingerprint):
         raise AuthError("Token revoked")
+    # Home's account-state RPC is read-only and independently validates the
+    # bearer. Start it alongside Supabase get_user, with bounded concurrency.
+    # Its result is never used until user, MFA and revocation checks pass.
+    runtime_future = (
+        _start_runtime_access(access_token) if home_read_only and callable(read_snapshot) else None
+    )
     client = _client()
     auth_started = time.perf_counter()
     try:
@@ -1346,16 +1353,21 @@ def resolve_bearer(
         raise AuthError("Verify your email address before using Cadivor", 403)
     _require_mfa_step_up(access_token, user_id, verified_user=user)
     identity_snapshot = None
-    runtime_future = None
     if callable(read_snapshot):
         # Both reads are independent and read-only. No membership provisioning
         # or billing request occurs until revocation has been checked.
-        runtime_future = _start_runtime_access(access_token)
+        if not home_read_only:
+            runtime_future = _start_runtime_access(access_token)
         snapshot_started = time.perf_counter()
         identity_snapshot = read_snapshot(user_id, email, fingerprint)
         mark("identity", snapshot_started)
         if identity_snapshot.get("revoked"):
             raise AuthError("Token revoked")
+        # A read-only Home snapshot may overlap the remaining account check.
+        # The caller must still wait for full authorization before using it.
+        membership = identity_snapshot.get("membership") or {}
+        if home_read_only and on_home_workspace_verified and membership.get("workspace_id"):
+            on_home_workspace_verified(str(membership["workspace_id"]))
     # Billing and account-state reads are independent once Auth and MFA have
     # verified the token. Membership provisioning still follows the active check.
     entitlements_future = None if home_read_only else _start_entitlements(access_token)
