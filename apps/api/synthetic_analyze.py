@@ -91,7 +91,9 @@ def parse_bom_bytes(filename: str, payload: bytes, **intake_options: Any) -> pd.
     return result.dataframe()
 
 
-def assess_saved_report(report: dict[str, Any] | None) -> dict[str, Any]:
+def assess_saved_report(
+    report: dict[str, Any] | None, *, assessments: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """Derive customer-facing summary fields from row-level saved evidence.
 
     Persisted risk/health labels are snapshots from the analysis run. They can
@@ -107,7 +109,10 @@ def assess_saved_report(report: dict[str, Any] | None) -> dict[str, Any]:
         from apps.api.supply_evidence import apply_live_supply_evidence
         parts = [dict(part) for part in parts]
         apply_live_supply_evidence(parts, report["supply_risk_live_evidence"])
-    assessments = [calculate_risk(part) for part in parts]
+    # A caller may reuse assessments computed from these exact, current parts.
+    # Reports with live evidence must be assessed after applying that evidence.
+    if assessments is None or len(assessments) != len(parts) or (report or {}).get("supply_risk_live_evidence"):
+        assessments = [calculate_risk(part) for part in parts]
     health = summarize_risk_assessments(assessments)
     needs_verification = sum(
         not bool(item.get("evidence_coverage_complete")) for item in assessments
@@ -133,7 +138,8 @@ def _report_with_current_assessment(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def current_priority_items(
-    report: dict[str, Any], analysis: dict[str, Any] | None = None
+    report: dict[str, Any], analysis: dict[str, Any] | None = None, *,
+    assessments: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build home-page review items from current row evidence, never saved labels."""
     from apps.api.evidence_contract import classify_part_evidence
@@ -141,10 +147,11 @@ def current_priority_items(
     context = analysis or report or {}
     items: list[dict[str, Any]] = []
     rank = {"High": 0, "Medium": 1, "Needs verification": 2}
-    for part in (report.get("parts") or []):
+    valid_parts = [part for part in (report.get("parts") or []) if isinstance(part, dict)]
+    for index, part in enumerate(valid_parts):
         if not isinstance(part, dict):
             continue
-        assessment = calculate_risk(part)
+        assessment = assessments[index] if assessments is not None and len(assessments) == len(valid_parts) else calculate_risk(part)
         level = str(assessment.get("risk_level") or "Needs verification")
         if level == "Low":
             continue
