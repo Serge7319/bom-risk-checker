@@ -82,7 +82,7 @@ function PublicBomAuditInner() {
     setStatusResolved(false);
     setStatusError("");
     // Pass bearer when present so API can set qa_verified; never send a QA flag.
-    const accessToken = getSession()?.access_token || null;
+    const accessToken = embedded ? null : getSession()?.access_token || null;
     fetchPublicBomStatus(accessToken)
       .then((payload) => {
         if (cancelled) return;
@@ -102,7 +102,7 @@ function PublicBomAuditInner() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [embedded]);
 
   useEffect(() => {
     if (!embedded) return;
@@ -153,7 +153,7 @@ function PublicBomAuditInner() {
   async function onAudit(event: FormEvent) {
     event.preventDefault();
     if (!file || busy || status?.enabled !== true) return;
-    const session = getSession();
+    const session = embedded ? null : getSession();
     if (turnstileRequired && !turnstileToken.trim()) {
       setError("Complete the security check and try again.");
       return;
@@ -544,7 +544,7 @@ function PublicBomAuditInner() {
                 {shareBusy ? "Creating link…" : shareUrl ? "Copy link again" : "Create share link"}
               </button>
               {shareUrl && shareCopyStatus === "copied" ? (
-                <p className="cv-success-note" role="status">Copied! <a href={shareUrl}>{shareUrl}</a></p>
+                <p className="cv-success-note" role="status">Copied! <a href={shareUrl} target="_blank" rel="noopener noreferrer">{shareUrl}</a></p>
               ) : null}
               {shareUrl && shareCopyStatus === "manual" ? (
                 <label className="cv-field">
@@ -603,6 +603,8 @@ function PublicBomAuditInner() {
               <a
                 className="cv-button primary"
                 href={trialSignupHref}
+                target="_blank"
+                rel="noopener noreferrer"
                 onClick={() => trackMarketingEvent(
                   "free_audit_trial_clicked",
                   { flow: "public-bom-audit", cta: "start-trial" },
@@ -611,7 +613,7 @@ function PublicBomAuditInner() {
               >
                 Start a 14-day trial
               </a>
-              <a className="cv-button" href="https://app.cadivor.com/single-bom-report">
+              <a className="cv-button" href="https://app.cadivor.com/single-bom-report" target="_blank" rel="noopener noreferrer">
                 Get a one-time report
               </a>
             </div>
