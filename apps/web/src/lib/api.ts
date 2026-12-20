@@ -2,6 +2,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase";
 import { userFacingError } from "@/lib/display";
 import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
 import type { AdminHistory, HistoryBom } from "@/lib/adminIntelligence";
+import { takeHomeBootstrap } from "@/lib/homeBootstrap";
 
 /** The deployed web service must set its matching API endpoint explicitly. */
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").trim().replace(/\/$/, "");
@@ -312,7 +313,9 @@ async function apiJsonNetwork<T>(
   const token = initialToken
     ? await currentSupabaseAccessToken(initialToken)
     : undefined;
-  let res = await send(token);
+  const bootstrap = path === "/workspace/home?view=dashboard" && token
+    ? takeHomeBootstrap(token) : null;
+  let res = (bootstrap && await bootstrap) || await send(token);
   if (!res.ok) {
     if (res.status === 401 && initialToken) {
       const refreshedToken = await refreshSupabaseAccessToken();
