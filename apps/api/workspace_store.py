@@ -1597,12 +1597,13 @@ def get_store(path: Path | None = None) -> Any:
 
     db_url = migration_database_url()
     if db_url:
-        if _STORE is not None and getattr(_STORE, "backend", None) == "postgres":
-            return _STORE
-        from apps.api.postgres_store import PostgresWorkspaceStore
+        with _LOCK:
+            if _STORE is not None and getattr(_STORE, "backend", None) == "postgres":
+                return _STORE
+            from apps.api.postgres_store import PostgresWorkspaceStore
 
-        _STORE = PostgresWorkspaceStore(db_url)
-        return _STORE
+            _STORE = PostgresWorkspaceStore(db_url)
+            return _STORE
 
     if not allow_ephemeral_file_store():
         raise PersistenceNotConfiguredError(

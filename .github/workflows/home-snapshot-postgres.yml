@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt pytest httpx 'psycopg_pool>=3.2,<4'
-      - run: python -m pytest tests/test_home_snapshot_postgres.py tests/test_home_read_performance.py tests/test_home_auth_singleflight.py tests/test_home_dashboard_bounded.py -q
+      - run: python -m pytest tests/test_home_snapshot_postgres.py tests/test_home_read_performance.py tests/test_home_auth_singleflight.py tests/test_home_dashboard_bounded.py tests/test_home_pool_warm.py -q
         env:
           CADIVOR_TEST_POSTGRES_URL: postgresql://cadivor_test:local_test_only@localhost:5432/cadivor_test
       - uses: actions/setup-node@v4

@@ -27,6 +27,39 @@ from apps.api.report_visibility import customer_visible_analyses, customer_visib
 _SCHEMA_PATH = Path(__file__).resolve().parent / "schema" / "sandbox_workspace.sql"
 _LOCK = threading.RLock()
 _READ_CONNECTION: ContextVar[Any] = ContextVar("workspace_read_connection", default=None)
+_HOME_POOLS: dict[str, Any] = {}
+
+
+def _home_read_pool(database_url: str):
+    """Keep a small set of Home read connections ready across requests."""
+    try:
+        from psycopg_pool import ConnectionPool
+    except ImportError:
+        return None
+    _, dict_row = _require_psycopg()
+    with _LOCK:
+        pool = _HOME_POOLS.get(database_url)
+        if pool is None:
+            pool = ConnectionPool(
+                database_url, min_size=2, max_size=4, timeout=3,
+                max_idle=300, max_lifetime=1800, open=True,
+                kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None},
+            )
+            _HOME_POOLS[database_url] = pool
+        return pool
+
+
+def warm_home_read_pool(database_url: str) -> None:
+    if database_url:
+        _home_read_pool(database_url)
+
+
+def close_home_read_pools() -> None:
+    with _LOCK:
+        pools = list(_HOME_POOLS.values())
+        _HOME_POOLS.clear()
+    for pool in pools:
+        pool.close()
 
 
 def _now() -> str:
@@ -62,7 +95,6 @@ class PostgresWorkspaceStore:
         # Compatibility with health() which inspects .path on file store
         self.path = Path("postgres://migration-postgres")
         self._schema_ready = False
-        self._home_pool = None
         self.ensure_schema()
 
     def _connect(self):
@@ -76,19 +108,14 @@ class PostgresWorkspaceStore:
         """Reuse a small pool for read-only Home snapshots."""
         psycopg, dict_row = _require_psycopg()
         try:
-            from psycopg_pool import ConnectionPool, PoolTimeout
+            from psycopg_pool import PoolTimeout
         except ImportError:
-            # Older installations can still serve Home using a direct connection.
             with self._connect() as conn:
                 return conn.execute(sql, params).fetchall()
-        with _LOCK:
-            if self._home_pool is None:
-                self._home_pool = ConnectionPool(
-                    self.database_url, min_size=0, max_size=4, timeout=3,
-                    max_idle=60, max_lifetime=300, open=True,
-                    kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None},
-                )
-            pool = self._home_pool
+        pool = _home_read_pool(self.database_url)
+        if pool is None:
+            with self._connect() as conn:
+                return conn.execute(sql, params).fetchall()
         for attempt in range(2):
             try:
                 with pool.connection() as conn:

@@ -8829,11 +8829,28 @@ async def stop_supply_refresh_worker():
 
 @asynccontextmanager
 async def api_lifespan(app):
+    import asyncio
+    from apps.api.postgres_store import warm_home_read_pool, close_home_read_pools
+    from apps.api.workspace_store import migration_database_url
+
+    async def warm_home_connections():
+        try:
+            database_url = migration_database_url()
+            if database_url:
+                await asyncio.to_thread(warm_home_read_pool, database_url)
+                await asyncio.to_thread(get_store)
+        except Exception:  # noqa: BLE001
+            # The normal request path can still open a connection on demand.
+            logging.warning("Home read pool warm-up failed; using on-demand connections.")
+
+    warm_task = asyncio.create_task(warm_home_connections())
     await start_supply_refresh_worker()
     try:
         yield
     finally:
         await stop_supply_refresh_worker()
+        await warm_task
+        await asyncio.to_thread(close_home_read_pools)
 
 
 app = Starlette(
