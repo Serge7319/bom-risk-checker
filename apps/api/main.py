@@ -1827,8 +1827,11 @@ def workspace_home(request: Request) -> JSONResponse:
             by_id: dict[str, list[dict[str, Any]]] = {}
             for part in saved_parts:
                 by_id.setdefault(str(part.get("analysis_id") or ""), []).append(part)
+            from apps.api.home_assessments import home_report_assessments
             dashboard_assessments = {
-                str(row["id"]): [calculate_risk(part) for part in by_id.get(str(row["id"]), [])]
+                str(row["id"]): home_report_assessments(
+                    workspace_id, str(row["id"]), by_id.get(str(row["id"]), [])
+                )
                 for row in reports[:8]
             }
             reports = [
