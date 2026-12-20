@@ -57,6 +57,7 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           console.info("[cadivor-release-timing]", JSON.stringify(measurement));
           // Opt-in diagnostics make the exact readiness measurement visible
           // during a manual release check. No account data is included.
+          if (path !== "/") return;
           const panel = document.getElementById("cadivor-release-timing") || document.createElement("output");
           panel.id = "cadivor-release-timing";
           panel.setAttribute("aria-label", "Release timing");
