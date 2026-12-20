@@ -757,16 +757,16 @@ class _PostgresAuthStore:
 
         return psycopg.connect(self.database_url, row_factory=dict_row)
 
-    def auth_identity_snapshot(self, user_id: str, email: str, fingerprint: str) -> dict[str, Any]:
+    def auth_identity_snapshot(
+        self, user_id: str, email: str, fingerprint: str, *, pooled: bool = False,
+    ) -> dict[str, Any]:
         """Read revocation, active membership and account in one connection.
 
         The caller must verify the Supabase user before using this snapshot.
         Workspace selection follows membership_for_user exactly.
         """
         self.ensure_schema()
-        with self._connect() as conn:
-            row = conn.execute(
-                """
+        sql = """
                 SELECT EXISTS(SELECT 1 FROM migration_revoked_tokens WHERE jti = %s) AS revoked,
                   (SELECT to_jsonb(m) FROM migration_workspace_members m
                      LEFT JOIN migration_user_active_workspace a
@@ -776,10 +776,27 @@ class _PostgresAuthStore:
                     LIMIT 1) AS membership,
                   (SELECT jsonb_build_object('id', u.id, 'plan', u.plan)
                      FROM migration_users u WHERE u.email = %s) AS account
-                """,
-                (fingerprint, user_id, email.strip().lower()),
-            ).fetchone()
-            return dict(row)
+                """
+        params = (fingerprint, user_id, email.strip().lower())
+        if pooled:
+            # Home and workspace snapshots share the warmed read pool. The
+            # query and authorization checks are identical to the direct path.
+            from apps.api.postgres_store import _home_read_pool
+            try:
+                from psycopg_pool import PoolTimeout
+            except ImportError:
+                pass
+            else:
+                pool = _home_read_pool(self.database_url)
+                if pool is not None:
+                    try:
+                        with pool.connection(timeout=0.3) as conn:
+                            return dict(conn.execute(sql, params).fetchone())
+                    except PoolTimeout:
+                        # Keep the existing direct connection as a fallback.
+                        pass
+        with self._connect() as conn:
+            return dict(conn.execute(sql, params).fetchone())
 
     def ensure_schema(self) -> None:
         with _LOCK:
