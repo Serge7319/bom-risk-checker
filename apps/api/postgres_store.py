@@ -62,6 +62,7 @@ class PostgresWorkspaceStore:
         # Compatibility with health() which inspects .path on file store
         self.path = Path("postgres://migration-postgres")
         self._schema_ready = False
+        self._home_pool = None
         self.ensure_schema()
 
     def _connect(self):
@@ -70,6 +71,33 @@ class PostgresWorkspaceStore:
             return nullcontext(scoped[1])
         psycopg, dict_row = _require_psycopg()
         return psycopg.connect(self.database_url, row_factory=dict_row)
+
+    def _home_snapshot_rows(self, sql: str, params: tuple):
+        """Reuse a small pool for read-only Home snapshots."""
+        psycopg, dict_row = _require_psycopg()
+        try:
+            from psycopg_pool import ConnectionPool, PoolTimeout
+        except ImportError:
+            # Older installations can still serve Home using a direct connection.
+            with self._connect() as conn:
+                return conn.execute(sql, params).fetchall()
+        with _LOCK:
+            if self._home_pool is None:
+                self._home_pool = ConnectionPool(
+                    self.database_url, min_size=0, max_size=4, timeout=3,
+                    max_idle=60, max_lifetime=300, open=True,
+                    kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None},
+                )
+            pool = self._home_pool
+        for attempt in range(2):
+            try:
+                with pool.connection() as conn:
+                    return conn.execute(sql, params).fetchall()
+            except PoolTimeout:
+                raise
+            except psycopg.OperationalError:
+                if attempt:
+                    raise
 
     @contextmanager
     def read_session(self):
@@ -1515,8 +1543,7 @@ class PostgresWorkspaceStore:
     def home_dashboard_snapshot(self, *, workspace_id: str):
         """Fetch Home's summaries, recent part evidence and project index in one round trip."""
         wid = self._require_workspace(workspace_id)
-        with self._connect() as conn:
-            rows = conn.execute(
+        rows = self._home_snapshot_rows(
                 """
                 WITH summaries AS MATERIALIZED (
                   SELECT a.id, a.workspace_id, a.project_id, a.bom_id, a.revision_id,
@@ -1546,7 +1573,7 @@ class PostgresWorkspaceStore:
                 WHERE p.workspace_id = %s
                 ORDER BY sort_time DESC NULLS LAST, kind
                 """, (wid, wid, wid),
-            ).fetchall()
+        )
         reports, parts = [], []
         projects: dict[str, dict[str, Any]] = {}
         filenames: dict[str, Any] = {}
@@ -2230,3 +2257,4 @@ class PostgresWorkspaceStore:
                 )
                 conn.commit()
                 return True
+
