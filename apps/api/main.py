@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Coroutine
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import partial, wraps
 from contextlib import asynccontextmanager
@@ -233,7 +233,7 @@ def describe_auth() -> dict[str, Any]:
 
 def _auth_context(
     request: Request, *, enforce_maintenance: bool = True, timings: dict[str, float] | None = None,
-    home_read_only: bool = False,
+    home_read_only: bool = False, on_home_workspace_verified: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     """Verify bearer JWT and derive workspace from membership (never from client)."""
     authorization = request.headers.get("authorization") or ""
@@ -245,7 +245,10 @@ def _auth_context(
     try:
         if _use_supabase_auth():
             if home_read_only:
-                ctx = supabase_auth.resolve_bearer(token, timings=timings, home_read_only=True)
+                ctx = supabase_auth.resolve_bearer(
+                    token, timings=timings, home_read_only=True,
+                    on_home_workspace_verified=on_home_workspace_verified,
+                )
             else:
                 ctx = (supabase_auth.resolve_bearer(token, timings=timings) if timings is not None
                        else supabase_auth.resolve_bearer(token))
@@ -283,11 +286,35 @@ def _auth_context(
 
 
 
+_HOME_SNAPSHOT_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="home-snapshot")
+_HOME_SNAPSHOT_SLOTS = threading.BoundedSemaphore(8)
+
+
+def _start_home_snapshot(workspace_id: str) -> Future | None:
+    """Start a bounded, read-only snapshot after verified membership lookup."""
+    if not _HOME_SNAPSHOT_SLOTS.acquire(blocking=False):
+        return None
+    def read():
+        store = get_store()
+        if getattr(store, "backend", "") == "postgres":
+            return store.home_dashboard_snapshot(workspace_id=workspace_id)
+        return None
+    try:
+        future = _HOME_SNAPSHOT_EXECUTOR.submit(read)
+    except RuntimeError:
+        _HOME_SNAPSHOT_SLOTS.release()
+        return None
+    future.add_done_callback(lambda _: _HOME_SNAPSHOT_SLOTS.release())
+    return future
+
+
 _HOME_AUTH_LOCK = threading.Lock()
 _HOME_AUTH_IN_FLIGHT: dict[str, Future] = {}
 
 
-def _home_auth_context(request: Request, timings: dict[str, float]):
+def _home_auth_context(
+    request: Request, timings: dict[str, float], on_home_workspace_verified: Callable[[str], None] | None = None,
+):
     """Share verification only between simultaneous Home requests for the same bearer."""
     authorization = request.headers.get("authorization") or ""
     if not authorization.startswith("Bearer "):
@@ -302,7 +329,10 @@ def _home_auth_context(request: Request, timings: dict[str, float]):
     if leader:
         shared_timings: dict[str, float] = {}
         try:
-            result = _auth_context(request, timings=shared_timings, home_read_only=True)
+            result = _auth_context(
+                request, timings=shared_timings, home_read_only=True,
+                on_home_workspace_verified=on_home_workspace_verified,
+            )
             future.set_result((result, shared_timings))
         except BaseException as exc:
             future.set_exception(exc)
@@ -1745,7 +1775,17 @@ def projects_delete(request: Request) -> JSONResponse:
 def workspace_home(request: Request) -> JSONResponse:
     dashboard = request is not None and request.query_params.get("view") in {"dashboard", "summary"}
     timings: dict[str, float] = {}
-    ctx, denied = _home_auth_context(request, timings) if dashboard else _auth_context(request)
+    pending_snapshot: tuple[str, Future] | None = None
+    def start_snapshot(workspace_id: str) -> None:
+        nonlocal pending_snapshot
+        future = _start_home_snapshot(workspace_id)
+        if future is not None:
+            pending_snapshot = (workspace_id, future)
+    is_full_dashboard = dashboard and request.query_params.get("view") == "dashboard"
+    ctx, denied = (
+        _home_auth_context(request, timings, start_snapshot if is_full_dashboard else None)
+        if dashboard else _auth_context(request)
+    )
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     data_started = time.perf_counter()
@@ -1774,7 +1814,16 @@ def workspace_home(request: Request) -> JSONResponse:
             # latest 8. Avoid transferring and scoring every historical BOM.
             # Workspace counts still use the complete list of summaries.
             database_started = time.perf_counter()
-            report_rows, saved_parts, project_index = store.home_dashboard_snapshot(workspace_id=workspace_id)
+            snapshot = None
+            if pending_snapshot and pending_snapshot[0] == workspace_id:
+                try:
+                    snapshot = pending_snapshot[1].result()
+                except Exception:
+                    # A failed speculative read must not prevent the authorized fallback.
+                    logging.getLogger(__name__).warning("Home snapshot prefetch failed")
+            if snapshot is None:
+                snapshot = store.home_dashboard_snapshot(workspace_id=workspace_id)
+            report_rows, saved_parts, project_index = snapshot
             reports = customer_visible_analyses(report_rows, production=production)
             timings["dashboard_db"] = round((time.perf_counter() - database_started) * 1000, 1)
             by_id: dict[str, list[dict[str, Any]]] = {}
