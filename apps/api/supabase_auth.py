@@ -1314,7 +1314,9 @@ def _start_runtime_access(access_token: str) -> Future | None:
     return future
 
 
-def resolve_bearer(access_token: str, *, timings: dict[str, float] | None = None) -> AuthContext:
+def resolve_bearer(
+    access_token: str, *, timings: dict[str, float] | None = None, home_read_only: bool = False
+) -> AuthContext:
     started = time.perf_counter()
     def mark(name: str, since: float) -> None:
         if timings is not None:
@@ -1356,10 +1358,14 @@ def resolve_bearer(access_token: str, *, timings: dict[str, float] | None = None
             raise AuthError("Token revoked")
     # Billing and account-state reads are independent once Auth and MFA have
     # verified the token. Membership provisioning still follows the active check.
-    entitlements_future = _start_entitlements(access_token)
+    entitlements_future = None if home_read_only else _start_entitlements(access_token)
     account_started = time.perf_counter()
     runtime_access = runtime_future.result() if runtime_future else require_active_account(access_token)
     mark("account_wait", account_started)
+    # Home reads do not use plan entitlements. Maintenance bypass still requires
+    # the authoritative billing role, so resolve it whenever maintenance is on.
+    if home_read_only and runtime_access.get("maintenance_mode"):
+        entitlements_future = _start_entitlements(access_token)
     membership_started = time.perf_counter()
     membership = ensure_owner_membership(
         user_id=user_id,
@@ -1371,7 +1377,7 @@ def resolve_bearer(access_token: str, *, timings: dict[str, float] | None = None
     mark("membership", membership_started)
     # Trial / billing provisioning runs only on password sign-in, not here.
     entitlement_started = time.perf_counter()
-    entitlements = entitlements_future.result()
+    entitlements = entitlements_future.result() if entitlements_future else {"plan": "Unresolved"}
     mark("billing_wait", entitlement_started)
     mark("auth_total", started)
     trial_started = entitlements.get("trial_started_at")
