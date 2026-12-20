@@ -23,6 +23,7 @@ import { workspaceDisplayName } from "@/lib/display";
 import { NAV_GROUPS, SIDEBAR_GROUPS } from "@/lib/routes";
 import styles from "./ShellSidebar.module.css";
 import { markSidebarNavigation } from "@/lib/releaseTiming";
+import { afterHomeReady } from "@/lib/supabaseLoader";
 import { useQueryClient } from "@tanstack/react-query";
 import { workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
 import { clearFinishedAnalyzeJob, markAnalyzeJobNotificationShown, subscribeAnalyzeJob, type AnalyzeJob } from "@/lib/bomDraft";
@@ -162,6 +163,17 @@ export function Shell({
   useEffect(() => {
     setNavOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    if (pathname !== "/") return;
+    return afterHomeReady(() => {
+      // Route prefetching competes with the first Home render. Warm the
+      // primary sidebar destinations after the dashboard is usable.
+      for (const path of ["/reports", "/portfolio-intelligence", "/cost-optimization", "/procurement"]) {
+        router.prefetch(path);
+      }
+    });
+  }, [pathname, router]);
 
   useEffect(() => {
     // Home owns the initial critical request. Warm other views after leaving it.
@@ -360,7 +372,7 @@ export function Shell({
         <div className={styles.pinnedTop}>
           <BrandLink href="/" ariaLabel="Cadivor workspace home" />
           <div className="cv-nav-create">
-            <Link href="/bom-analyzer" className="cv-button primary cv-btn-block" onClick={() => setNavOpen(false)}>
+            <Link href="/bom-analyzer" prefetch={pathname === "/" ? false : undefined} className="cv-button primary cv-btn-block" onClick={() => setNavOpen(false)}>
               <Icon name="plus" />
               New BOM analysis
             </Link>
@@ -394,6 +406,7 @@ export function Shell({
                       <Link
                         key={item.href}
                         href={item.href}
+                        prefetch={pathname === "/" ? false : undefined}
                         className={active ? "active" : undefined}
                         aria-current={active ? "page" : undefined}
                         onClick={() => { markSidebarNavigation(item.href); setNavOpen(false); }}
@@ -406,6 +419,7 @@ export function Shell({
                   {group.label === "Portfolio & Admin" && session.platform_role === "admin" ? (
                     <Link
                       href="/admin/users"
+                      prefetch={pathname === "/" ? false : undefined}
                       className={pathname.startsWith("/admin") ? "active" : undefined}
                       aria-current={pathname.startsWith("/admin") ? "page" : undefined}
                       onClick={() => setNavOpen(false)}
@@ -421,7 +435,7 @@ export function Shell({
         </nav>
 
         <div className={`cv-rail-bottom ${styles.accountFooter}`}>
-          <Link href="/settings" className={styles.workspaceLink} onClick={() => setNavOpen(false)}>
+          <Link href="/settings" prefetch={pathname === "/" ? false : undefined} className={styles.workspaceLink} onClick={() => setNavOpen(false)}>
             <span>Workspace</span>
             <strong>{workspaceDisplayName(session.workspace)}</strong>
             <small>{subscriptionLabel}</small>
@@ -480,7 +494,7 @@ export function Shell({
             />
           </form>
           <div className="cv-topbar-actions">
-            <Link href="/monitoring" className="cv-icon-btn" aria-label="Open monitoring" title="Open monitoring">
+            <Link href="/monitoring" prefetch={pathname === "/" ? false : undefined} className="cv-icon-btn" aria-label="Open monitoring" title="Open monitoring">
               <Icon name="bell" />
             </Link>
             <div className="cv-user-chip" title={session.email}>
