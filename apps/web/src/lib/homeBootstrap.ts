@@ -5,6 +5,7 @@ type HomeBootstrap = { token: string; startedAt: number; response: Promise<Respo
 declare global {
   interface Window {
     __cadivorHomeBootstrap?: HomeBootstrap;
+    __cadivorHomeBootstrapStarted?: boolean;
   }
 }
 
@@ -21,7 +22,7 @@ export function homeBootstrapScript(apiBase: string, allowLocal: boolean): strin
   }
   const endpoint = JSON.stringify("/api/home-dashboard");
   return `(function(){
-    if(location.pathname!=="/")return;
+    if(location.pathname!=="/"||window.__cadivorHomeBootstrapStarted)return;
     try {
       var raw=localStorage.getItem("cadivor_next_session")||localStorage.getItem("cadivor_next_sandbox_session");
       if(!raw)return;
@@ -33,6 +34,7 @@ export function homeBootstrapScript(apiBase: string, allowLocal: boolean): strin
       var claims=JSON.parse(atob(b64.padEnd(Math.ceil(b64.length/4)*4,"=")));
       if(!Number.isFinite(claims.exp)||claims.exp<=Date.now()/1000+45)return;
       if(session.user_id && claims.sub!==session.user_id)return;
+      window.__cadivorHomeBootstrapStarted=true;
       performance.mark("cadivor:home-fetch-start");
       var response=fetch(${endpoint},{headers:{Authorization:"Bearer "+token},cache:"no-store",redirect:"error"})
         .then(function(res){performance.mark("cadivor:home-fetch-headers");return res.ok?res:null;}).catch(function(){return null;});

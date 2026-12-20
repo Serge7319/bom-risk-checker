@@ -23,6 +23,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <head>
+        {homeBootstrap && <script async src="/cadivor-home-bootstrap-v1.js" />}
         {homeBootstrap && <script dangerouslySetInnerHTML={{ __html: homeBootstrap }} />}
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link
