@@ -45,8 +45,16 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           const assets = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
             .filter(entry => new URL(entry.name).origin === window.location.origin &&
               /\.(js|css)(?:\?|$)/.test(entry.name));
+          const mark = (name: string) => performance.getEntriesByName("cadivor:" + name, "mark").at(-1)?.startTime;
+          const fetchStart = mark("home-fetch-start");
+          const fetchHeaders = mark("home-fetch-headers");
+          const parsed = mark("home-data-parsed");
+          const hydrated = mark("home-hydrated");
           const measurement = {
             kind: "document", path, readyMs,
+            homeFetchMs: fetchStart != null && fetchHeaders != null ? Math.round(fetchHeaders - fetchStart) : null,
+            homeParsedMs: parsed == null ? null : Math.round(parsed),
+            homeHydratedMs: hydrated == null ? null : Math.round(hydrated),
             navigationType: navigation.type, documentTransferBytes: navigation.transferSize,
             documentResponseMs: Math.round(navigation.responseEnd),
             ttfbMs: Math.round(navigation.responseStart),
@@ -62,7 +70,7 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           panel.id = "cadivor-release-timing";
           panel.setAttribute("aria-label", "Release timing");
           panel.style.cssText = "position:fixed;bottom:12px;right:12px;z-index:9999;background:#0f172a;color:white;padding:8px 12px;border-radius:8px;font:12px monospace";
-          panel.textContent = `Home ready: ${readyMs}ms · JS/CSS transferred: ${measurement.assetsTransferred} · cached: ${measurement.assetsCached}`;
+          panel.textContent = `Home ready: ${readyMs}ms · fetch: ${measurement.homeFetchMs ?? "?"}ms · hydrated: ${measurement.homeHydratedMs ?? "?"}ms · data: ${measurement.homeParsedMs ?? "?"}ms · assets: ${measurement.assetsTransferred} new / ${measurement.assetsCached} cached`;
           if (!panel.isConnected) document.body.appendChild(panel);
         }
       });

@@ -1,4 +1,4 @@
-import { getSupabaseBrowserClient } from "@/lib/supabase";
+import { loadSupabaseBrowserClient } from "@/lib/supabaseLoader";
 import { userFacingError } from "@/lib/display";
 import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
 import type { AdminHistory, HistoryBom } from "@/lib/adminIntelligence";
@@ -200,7 +200,7 @@ async function refreshSupabaseAccessToken(): Promise<string | null> {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
       try {
-        const client = getSupabaseBrowserClient();
+        const client = await loadSupabaseBrowserClient();
         const appSession = getSession();
         if (!client || !appSession) return null;
 
@@ -240,7 +240,7 @@ export async function refreshCadivorSession(): Promise<string | null> {
 
 async function currentSupabaseAccessToken(fallback: string): Promise<string> {
   try {
-    const client = getSupabaseBrowserClient();
+    const client = await loadSupabaseBrowserClient();
     const appSession = getSession();
     if (!client || !appSession) return fallback;
     if (!tokenBelongsToSession(fallback, appSession)) {
@@ -310,12 +310,15 @@ async function apiJsonNetwork<T>(
     return fetch(`${API_BASE}${path}`, { ...requestInit, headers });
   };
 
-  const token = initialToken
-    ? await currentSupabaseAccessToken(initialToken)
-    : undefined;
-  const bootstrap = path === "/workspace/home?view=dashboard" && token
-    ? takeHomeBootstrap(token) : null;
-  let res = (bootstrap && await bootstrap) || await send(token);
+  // The bootstrap token belongs to the current Cadivor session and was
+  // checked for expiry before dispatch. The API still verifies it. Avoid
+  // loading the Auth SDK before consuming this already-running request.
+  const bootstrap = path === "/workspace/home?view=dashboard" && initialToken &&
+    getSession()?.access_token === initialToken ? takeHomeBootstrap(initialToken) : null;
+  const earlyResponse = bootstrap ? await bootstrap : null;
+  const token = earlyResponse ? initialToken : initialToken
+    ? await currentSupabaseAccessToken(initialToken) : undefined;
+  let res = earlyResponse || await send(token);
   if (!res.ok) {
     if (res.status === 401 && initialToken) {
       const refreshedToken = await refreshSupabaseAccessToken();
@@ -332,7 +335,11 @@ async function apiJsonNetwork<T>(
     const detail = typeof payload.detail === "string" ? payload.detail : `Request failed (${res.status})`;
     throw new ApiError(detail, res.status, payload);
   }
-  return res.json() as Promise<T>;
+  const result = await res.json() as T;
+  if (path === "/workspace/home?view=dashboard" && typeof performance !== "undefined") {
+    performance.mark("cadivor:home-data-parsed");
+  }
+  return result;
 }
 
 export function getSession(): Session | null {
@@ -349,7 +356,7 @@ export function getSession(): Session | null {
 
 export async function setSession(session: Session): Promise<void> {
   let storedSession = session;
-  const client = getSupabaseBrowserClient();
+  const client = await loadSupabaseBrowserClient();
   if (client && !session.refresh_token) {
     throw new Error("Sign-in did not return a refresh session. Please try again or contact support.");
   }
@@ -375,7 +382,7 @@ export async function setSession(session: Session): Promise<void> {
 export async function stageSupabaseSession(
   session: Pick<PendingMfaSession, "access_token" | "refresh_token">,
 ): Promise<void> {
-  const client = getSupabaseBrowserClient();
+  const client = await loadSupabaseBrowserClient();
   if (!client || !session.refresh_token) {
     throw new Error("Multi-factor sign-in could not start. Please try again or contact support.");
   }
@@ -392,8 +399,10 @@ export async function stageSupabaseSession(
 export function clearSession() {
   window.localStorage.removeItem(SESSION_KEY);
   window.localStorage.removeItem(LEGACY_SESSION_KEY);
-  const client = getSupabaseBrowserClient();
-  if (client) void client.auth.signOut({ scope: "local" }).catch(() => undefined);
+  void loadSupabaseBrowserClient().then(client => {
+    // Do not sign out a new session established while the SDK was loading.
+    if (client && !getSession()) return client.auth.signOut({ scope: "local" });
+  }).catch(() => undefined);
 }
 
 export async function login(

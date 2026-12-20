@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { getSession, sendProductActivity } from "@/lib/api";
-import { getSupabaseBrowserClient } from "@/lib/supabase";
+import { afterHomeReady, loadSupabaseBrowserClient } from "@/lib/supabaseLoader";
 
 function safePage(path: string): string {
   return "/" + path.split("/").filter(Boolean)
@@ -20,12 +20,22 @@ export function ProductActivityTracker() {
     sync();
     window.addEventListener("cadivor-session-updated", sync);
     window.addEventListener("storage", sync);
-    const client = getSession() ? getSupabaseBrowserClient() : null;
-    const subscription = client?.auth.onAuthStateChange((_event, session) => {
-      if (session && getSession()) setToken(session.access_token);
-    }).data.subscription;
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    const cancel = afterHomeReady(() => {
+      if (!getSession()) return;
+      void loadSupabaseBrowserClient().then(client => {
+        if (!active || !client) return;
+        const subscription = client.auth.onAuthStateChange((_event, session) => {
+          if (session && getSession()) setToken(session.access_token);
+        }).data.subscription;
+        unsubscribe = () => subscription.unsubscribe();
+      }).catch(() => undefined);
+    });
     return () => {
-      subscription?.unsubscribe();
+      active = false;
+      cancel();
+      unsubscribe?.();
       window.removeEventListener("cadivor-session-updated", sync);
       window.removeEventListener("storage", sync);
     };
@@ -40,8 +50,10 @@ export function ProductActivityTracker() {
     const page = safePage(path);
     const send = (event: string, duration_ms = 0) =>
       sendProductActivity(token, { event, page, session_id: session, duration_ms });
-    send("page_view");
-    if (/cost-optimization|supply-risk|procurement|reports|bom-analyzer/i.test(page)) send("feature_opened");
+    const cancelInitial = afterHomeReady(() => {
+      send("page_view");
+      if (/cost-optimization|supply-risk|procurement|reports|bom-analyzer/i.test(page)) send("feature_opened");
+    });
     let since = document.visibilityState === "visible" ? Date.now() : 0;
     const flush = () => {
       if (since) send("page_duration", Date.now() - since);
@@ -52,6 +64,7 @@ export function ProductActivityTracker() {
     document.addEventListener("visibilitychange", flush);
     window.addEventListener("pagehide", hide);
     return () => {
+      cancelInitial();
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", flush);
       window.removeEventListener("pagehide", hide);

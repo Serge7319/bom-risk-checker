@@ -220,8 +220,19 @@ export function Shell({
         setMaintenanceSnapshot({ userKey: maintenanceCacheKey, status: cached.status });
         return;
       }
-      void fetchRuntimeMaintenance(session.access_token)
+      const loadStatus = async () => {
+        if (pathname === "/") {
+          await queryClient.fetchQuery({
+            queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
+            queryFn: () => fetchWorkspaceHome(session.access_token),
+          }).catch(() => undefined);
+          if (!current) return null;
+        }
+        return fetchRuntimeMaintenance(session.access_token);
+      };
+      void loadStatus()
         .then((status) => {
+          if (!status) return;
           if (current) {
             runtimeMaintenanceByUser.set(maintenanceCacheKey, {
               status,
@@ -256,7 +267,7 @@ export function Shell({
       current = false;
       window.clearInterval(timer);
     };
-  }, [session.access_token, session.platform_role, maintenanceCacheKey]);
+  }, [session, maintenanceCacheKey, pathname, queryClient]);
 
   useEffect(() => {
     let current = true;
