@@ -139,7 +139,7 @@ def _report_with_current_assessment(report: dict[str, Any]) -> dict[str, Any]:
 
 def current_priority_items(
     report: dict[str, Any], analysis: dict[str, Any] | None = None, *,
-    assessments: list[dict[str, Any]] | None = None,
+    assessments: list[dict[str, Any]] | None = None, limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Build home-page review items from current row evidence, never saved labels."""
     from apps.api.evidence_contract import classify_part_evidence
@@ -148,10 +148,17 @@ def current_priority_items(
     items: list[dict[str, Any]] = []
     rank = {"High": 0, "Medium": 1, "Needs verification": 2}
     valid_parts = [part for part in (report.get("parts") or []) if isinstance(part, dict)]
-    for index, part in enumerate(valid_parts):
-        if not isinstance(part, dict):
-            continue
-        assessment = assessments[index] if assessments is not None and len(assessments) == len(valid_parts) else calculate_risk(part)
+    scored = [
+        (part, assessments[index] if assessments is not None and len(assessments) == len(valid_parts) else calculate_risk(part))
+        for index, part in enumerate(valid_parts)
+    ]
+    scored = [(part, assessment) for part, assessment in scored if assessment.get("risk_level") != "Low"]
+    scored.sort(key=lambda pair: (rank.get(str(pair[1].get("risk_level") or "Needs verification"), 3),
+                                  -float(pair[1].get("risk_score") or 0)))
+    # Only classify the displayed items after ranking them.
+    if limit is not None:
+        scored = scored[:max(0, limit)]
+    for part, assessment in scored:
         level = str(assessment.get("risk_level") or "Needs verification")
         if level == "Low":
             continue
@@ -169,10 +176,7 @@ def current_priority_items(
             "action": "Open the report and review the component evidence",
             "risk_score": assessment.get("risk_score"),
         })
-    return sorted(
-        items,
-        key=lambda item: (rank.get(str(item.get("risk_level") or ""), 3), -(float(item.get("risk_score") or 0))),
-    )
+    return items
 
 
 def _attach_intake(report: dict[str, Any], result: IntakeResult) -> None:

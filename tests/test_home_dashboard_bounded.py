@@ -13,20 +13,12 @@ def test_home_dashboard_scores_only_displayed_reviews(monkeypatch):
         def read_session(self):
             return nullcontext()
 
-        def list_reports(self, *, workspace_id):
+        def home_dashboard_snapshot(self, *, workspace_id):
             assert workspace_id == "workspace-a"
-            return [{"id": str(i), "project_name": "Project", "bom_name": str(i)}
-                    for i in range(30)]
-
-        def analyses_and_parts(self, *, workspace_id, summary_rows, parts_only=False):
-            assert workspace_id == "workspace-a"
-            assert parts_only is True
-            self.selected = [row["id"] for row in summary_rows]
-            return summary_rows, []
-
-        def home_project_index(self, *, workspace_id):
-            assert workspace_id == "workspace-a"
-            return [{"id": "project", "bom_count": 30}]
+            reports = [{"id": str(i), "project_name": "Project", "bom_name": str(i)}
+                       for i in range(30)]
+            self.selected = [row["id"] for row in reports[:12]]
+            return reports, [], [{"id": "project", "bom_count": 30}]
 
     store = Store()
     monkeypatch.setattr(main, "get_store", lambda: store)
