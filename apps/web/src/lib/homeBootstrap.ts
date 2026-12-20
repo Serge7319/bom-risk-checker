@@ -21,7 +21,7 @@ export function homeBootstrapScript(apiBase: string, allowLocal: boolean): strin
   }
   const endpoint = JSON.stringify("/api/home-dashboard");
   return `(function(){
-    if(location.pathname!=="/")return;
+    if(location.pathname!=="/"||window.__cadivorHomeBootstrap)return;
     try {
       var raw=localStorage.getItem("cadivor_next_session")||localStorage.getItem("cadivor_next_sandbox_session");
       if(!raw)return;
