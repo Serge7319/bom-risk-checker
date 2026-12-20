@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
  * Prefer `/public-bom-audit` directly; this redirect keeps old embeds working
  * before the signed-in workspace home gate.
  */
-export function middleware(request: NextRequest) {
+function routeRequest(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
   if (pathname !== "/") return NextResponse.next();
 
@@ -41,6 +41,27 @@ export function middleware(request: NextRequest) {
   return NextResponse.redirect(target);
 }
 
+export function middleware(request: NextRequest) {
+  const pathname = request.nextUrl.pathname.replace(/\/$/, "") || "/";
+  const publicAudit = pathname === "/public-bom-audit" || pathname === "/free-audit";
+  const destination = request.headers.get("sec-fetch-dest");
+  if (!publicAudit && (destination === "iframe" || destination === "frame")) {
+    // A workspace, login, or report must never replace the marketing audit.
+    const audit = new URL("/public-bom-audit", request.url);
+    audit.searchParams.set("embed", "true");
+    audit.searchParams.set("source", "free-audit-page");
+    return NextResponse.redirect(audit);
+  }
+  const response = routeRequest(request);
+  response.headers.set(
+    "Content-Security-Policy",
+    publicAudit
+      ? "frame-ancestors 'self' https://cadivor.com https://www.cadivor.com https://*.cadivor.pages.dev"
+      : "frame-ancestors 'none'",
+  );
+  return response;
+}
+
 export const config = {
-  matcher: ["/"],
+  matcher: ["/((?!api/|_next/|favicon.ico).*)"],
 };
