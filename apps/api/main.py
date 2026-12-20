@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Coroutine
+from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from functools import partial, wraps
 from contextlib import asynccontextmanager
@@ -275,6 +276,41 @@ def _auth_context(
     )
     return payload, None
 
+
+
+_HOME_AUTH_LOCK = threading.Lock()
+_HOME_AUTH_IN_FLIGHT: dict[str, Future] = {}
+
+
+def _home_auth_context(request: Request, timings: dict[str, float]):
+    """Share verification only between simultaneous Home requests for the same bearer."""
+    authorization = request.headers.get("authorization") or ""
+    if not authorization.startswith("Bearer "):
+        return _auth_context(request, timings=timings)
+    key = hashlib.sha256(authorization.encode()).hexdigest()
+    with _HOME_AUTH_LOCK:
+        future = _HOME_AUTH_IN_FLIGHT.get(key)
+        leader = future is None
+        if leader:
+            future = Future()
+            _HOME_AUTH_IN_FLIGHT[key] = future
+    if leader:
+        shared_timings: dict[str, float] = {}
+        try:
+            result = _auth_context(request, timings=shared_timings)
+            future.set_result((result, shared_timings))
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with _HOME_AUTH_LOCK:
+                _HOME_AUTH_IN_FLIGHT.pop(key, None)
+    else:
+        started = time.perf_counter()
+        result, shared_timings = future.result()
+        timings["auth_shared_wait"] = round((time.perf_counter() - started) * 1000, 1)
+    timings.update(shared_timings)
+    return result
 
 
 async def _auth_context_async(
@@ -1704,7 +1740,7 @@ def projects_delete(request: Request) -> JSONResponse:
 def workspace_home(request: Request) -> JSONResponse:
     dashboard = request is not None and request.query_params.get("view") in {"dashboard", "summary"}
     timings: dict[str, float] = {}
-    ctx, denied = _auth_context(request, timings=timings) if dashboard else _auth_context(request)
+    ctx, denied = _home_auth_context(request, timings) if dashboard else _auth_context(request)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     data_started = time.perf_counter()
@@ -1729,7 +1765,7 @@ def workspace_home(request: Request) -> JSONResponse:
             return response
         dashboard_assessments: dict[str, list[dict[str, Any]]] = {}
         if getattr(store, "backend", "") == "postgres" and request.query_params.get("view") == "dashboard":
-            # Home displays the latest 12 reviews and reviews findings from the
+            # Home displays recent reviews and reviews findings from the
             # latest 8. Avoid transferring and scoring every historical BOM.
             # Workspace counts still use the complete list of summaries.
             database_started = time.perf_counter()
@@ -1741,12 +1777,12 @@ def workspace_home(request: Request) -> JSONResponse:
                 by_id.setdefault(str(part.get("analysis_id") or ""), []).append(part)
             dashboard_assessments = {
                 str(row["id"]): [calculate_risk(part) for part in by_id.get(str(row["id"]), [])]
-                for row in reports[:12]
+                for row in reports[:8]
             }
             reports = [
                 {**row, **assess_saved_report({"parts": by_id.get(str(row["id"]), [])},
                                             assessments=dashboard_assessments[str(row["id"])])}
-                if index < 12 else row
+                if index < 8 else row
                 for index, row in enumerate(reports)
             ]
             projects = customer_visible_projects(
@@ -1779,7 +1815,7 @@ def workspace_home(request: Request) -> JSONResponse:
         payload["projects"] = _refresh_project_report_summaries(
             list(payload.get("projects") or []), reports
         )
-        payload["recent_analyses"] = reports[:12]
+        payload["recent_analyses"] = reports[:8] if getattr(store, "backend", "") == "postgres" and dashboard else reports[:12]
         parts_by_analysis: dict[str, list[dict[str, Any]]] = {}
         for part in saved_parts:
             if not isinstance(part, dict):
