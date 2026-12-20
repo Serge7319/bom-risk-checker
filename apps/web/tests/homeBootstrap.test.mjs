@@ -21,7 +21,7 @@ test("only starts a scoped request for a fresh matching Home session", async () 
   const access_token = token();
   const { calls, window } = run({ user_id: "user-a", access_token });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], "https://api.cadivor.com/workspace/home?view=dashboard");
+  assert.equal(calls[0][0], "/api/home-dashboard");
   assert.equal(calls[0][1].headers.Authorization, "Bearer " + access_token);
   assert.equal(calls[0][1].redirect, "error");
   assert.equal((await window.__cadivorHomeBootstrap.response).ok, true);
