@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -54,4 +55,20 @@ test("bootstrap is single-use, expires and cannot cross accounts", async () => {
     assert.equal(takeHomeBootstrap("a"), null);
 
   } finally { delete globalThis.window; }
+});
+
+
+test("async bootstrap matches the inline fallback and starts only once", () => {
+  const staticScript = readFileSync(new URL("../public/cadivor-home-bootstrap-v1.js", import.meta.url), "utf8");
+  assert.equal(staticScript.trim(), homeBootstrapScript("https://api.cadivor.com", false).trim());
+  const calls = [];
+  const window = {};
+  const context = {
+    location: { pathname: "/" }, window, Date, atob, performance: { mark() {} },
+    localStorage: { getItem: () => JSON.stringify({ access_token: token() }) },
+    fetch: (...args) => { calls.push(args); return Promise.resolve({ ok: true }); },
+  };
+  vm.runInNewContext(staticScript, context);
+  vm.runInNewContext(homeBootstrapScript("https://api.cadivor.com", false), context);
+  assert.equal(calls.length, 1);
 });
