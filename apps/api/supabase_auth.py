@@ -1314,7 +1314,11 @@ def _start_runtime_access(access_token: str) -> Future | None:
     return future
 
 
-def resolve_bearer(access_token: str) -> AuthContext:
+def resolve_bearer(access_token: str, *, timings: dict[str, float] | None = None) -> AuthContext:
+    started = time.perf_counter()
+    def mark(name: str, since: float) -> None:
+        if timings is not None:
+            timings[name] = round((time.perf_counter() - since) * 1000, 1)
     _require_configured()
     if not access_token:
         raise AuthError("Missing bearer token")
@@ -1324,10 +1328,12 @@ def resolve_bearer(access_token: str) -> AuthContext:
     if not callable(read_snapshot) and store.is_revoked(fingerprint):
         raise AuthError("Token revoked")
     client = _client()
+    auth_started = time.perf_counter()
     try:
         response = client.auth.get_user(access_token)
     except Exception as exc:  # noqa: BLE001
         raise AuthError("Invalid token") from exc
+    mark("supabase_user", auth_started)
     user = getattr(response, "user", None) or (
         response.get("user") if isinstance(response, dict) else None
     )
@@ -1343,13 +1349,18 @@ def resolve_bearer(access_token: str) -> AuthContext:
         # Both reads are independent and read-only. No membership provisioning
         # or billing request occurs until revocation has been checked.
         runtime_future = _start_runtime_access(access_token)
+        snapshot_started = time.perf_counter()
         identity_snapshot = read_snapshot(user_id, email, fingerprint)
+        mark("identity", snapshot_started)
         if identity_snapshot.get("revoked"):
             raise AuthError("Token revoked")
     # Billing and account-state reads are independent once Auth and MFA have
     # verified the token. Membership provisioning still follows the active check.
     entitlements_future = _start_entitlements(access_token)
+    account_started = time.perf_counter()
     runtime_access = runtime_future.result() if runtime_future else require_active_account(access_token)
+    mark("account_wait", account_started)
+    membership_started = time.perf_counter()
     membership = ensure_owner_membership(
         user_id=user_id,
         email=email,
@@ -1357,8 +1368,12 @@ def resolve_bearer(access_token: str) -> AuthContext:
         allow_create=signup_enabled() and not _is_google_user(user),
         identity_snapshot=identity_snapshot,
     )
+    mark("membership", membership_started)
     # Trial / billing provisioning runs only on password sign-in, not here.
+    entitlement_started = time.perf_counter()
     entitlements = entitlements_future.result()
+    mark("billing_wait", entitlement_started)
+    mark("auth_total", started)
     trial_started = entitlements.get("trial_started_at")
     trial_ends = entitlements.get("trial_ends_at")
     if entitlements.get("plan") == "Trial":
