@@ -51,7 +51,10 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           const parsed = mark("home-data-parsed");
           const hydrated = mark("home-hydrated");
           const homeResource = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
-            .filter(entry => new URL(entry.name).pathname === "/api/home-dashboard").at(-1);
+            .filter(entry => {
+              const url = new URL(entry.name);
+              return url.pathname === "/api/home-dashboard" && url.searchParams.get("view") !== "summary";
+            }).at(-1);
           const serverTiming = Object.fromEntries((homeResource?.serverTiming || [])
             .filter(entry => ["supabase_user", "identity", "account_wait", "membership", "billing_wait", "auth_total", "dashboard_db", "dashboard_data"].includes(entry.name))
             .map(entry => [entry.name, Math.round(entry.duration)]));
