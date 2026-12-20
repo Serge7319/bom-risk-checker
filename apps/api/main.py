@@ -1718,12 +1718,8 @@ def workspace_home(request: Request) -> JSONResponse:
             # latest 8. Avoid transferring and scoring every historical BOM.
             # Workspace counts still use the complete list of summaries.
             database_started = time.perf_counter()
-            with store.read_session():
-                reports = customer_visible_analyses(store.list_reports(workspace_id=workspace_id), production=production)
-                _, saved_parts = store.analyses_and_parts(
-                    workspace_id=workspace_id, summary_rows=reports[:12], parts_only=True
-                )
-                project_index = store.home_project_index(workspace_id=workspace_id)
+            report_rows, saved_parts, project_index = store.home_dashboard_snapshot(workspace_id=workspace_id)
+            reports = customer_visible_analyses(report_rows, production=production)
             timings["dashboard_db"] = round((time.perf_counter() - database_started) * 1000, 1)
             by_id: dict[str, list[dict[str, Any]]] = {}
             for part in saved_parts:
