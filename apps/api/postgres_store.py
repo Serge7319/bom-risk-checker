@@ -1575,7 +1575,7 @@ class PostgresWorkspaceStore:
                   LEFT JOIN migration_projects p ON p.id = a.project_id AND p.workspace_id = a.workspace_id
                   WHERE a.workspace_id = %s
                 ), latest AS (
-                  SELECT id FROM summaries ORDER BY created_at DESC LIMIT 12
+                  SELECT id FROM summaries ORDER BY created_at DESC LIMIT 8
                 )
                 SELECT 'summary' AS kind, to_jsonb(s) AS payload, s.created_at AS sort_time
                 FROM summaries s
