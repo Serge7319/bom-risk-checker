@@ -429,15 +429,35 @@ def _require_mfa_step_up(
     user_id: str,
     *,
     force_refresh: bool = False,
+    verified_user: Any = None,
 ) -> None:
     claims = _verified_jwt_claims(access_token)
     if claims.get("aal", "aal1") == "aal2":
         return
-    verified_totp = [
-        row
-        for row in _mfa_factor_rows(access_token, user_id, force_refresh=force_refresh)
-        if row["factor_type"] == "totp" and row["status"] == "verified"
-    ]
+    # resolve_bearer has just fetched this user from Supabase Auth. Its
+    # response already contains the same factors returned by /auth/v1/user.
+    # Reuse only that verified response to avoid a second network round trip.
+    if verified_user is not None:
+        actual_id = str((verified_user.get("id") if isinstance(verified_user, dict)
+                         else getattr(verified_user, "id", "")) or "")
+        if actual_id != user_id:
+            raise AuthError("Cadivor could not verify your authenticator settings.", 503)
+        factors = (verified_user.get("factors") if isinstance(verified_user, dict)
+                   else getattr(verified_user, "factors", None))
+        if factors is not None and not isinstance(factors, list):
+            raise AuthError("Cadivor could not verify your authenticator settings.", 503)
+        verified_totp = [
+            factor for factor in (factors or [])
+            if str((factor.get("factor_type") or factor.get("type") if isinstance(factor, dict)
+                    else getattr(factor, "factor_type", "")) or "").lower() == "totp"
+            and str((factor.get("status") if isinstance(factor, dict)
+                     else getattr(factor, "status", "")) or "").lower() == "verified"
+        ]
+    else:
+        verified_totp = [
+            row for row in _mfa_factor_rows(access_token, user_id, force_refresh=force_refresh)
+            if row["factor_type"] == "totp" and row["status"] == "verified"
+        ]
     if verified_totp:
         raise AuthError(
             "Enter a current authenticator code to finish signing in.",
@@ -1296,7 +1316,7 @@ def resolve_bearer(access_token: str) -> AuthContext:
     user_id, email = _user_payload(user)
     if not user_email_verified(user):
         raise AuthError("Verify your email address before using Cadivor", 403)
-    _require_mfa_step_up(access_token, user_id)
+    _require_mfa_step_up(access_token, user_id, verified_user=user)
     # Billing and account-state reads are independent once Auth and MFA have
     # verified the token. Membership provisioning still follows the active check.
     entitlements_future = _start_entitlements(access_token)

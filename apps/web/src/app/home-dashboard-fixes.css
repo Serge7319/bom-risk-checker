@@ -1,4 +1,11 @@
 /* Keep paired dashboard rows aligned and give the settings title clear weight. */
+.cv-home-dashboard-secondary-grid,
+.cv-home-credit-usage,
+.cv-home-get-started {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
 body .cv-home-dashboard-primary-grid,
 body .cv-home-dashboard-secondary-grid {
   display: grid;

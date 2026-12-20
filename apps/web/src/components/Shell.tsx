@@ -79,6 +79,7 @@ export function Shell({
     // Prepare Home while the user is working elsewhere. The shared query
     // cache also deduplicates requests if Home is opened during the fetch.
     if (pathname === "/") return;
+    router.prefetch("/");
     const timer = window.setTimeout(() => {
       void queryClient.prefetchQuery({
         queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
@@ -86,7 +87,7 @@ export function Shell({
       });
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [pathname, queryClient, session]);
+  }, [pathname, queryClient, router, session]);
 
   useEffect(() => {
     try {
