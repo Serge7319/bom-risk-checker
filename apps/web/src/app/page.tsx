@@ -93,7 +93,7 @@ function exportCreditUsage(history: Array<{ month: string; used: number }>) {
 
 export default function HomePage() {
   const session = useRequireSession();
-  const homeQuery = useWorkspaceQuery(session, "/workspace/home", fetchWorkspaceHome);
+  const homeQuery = useWorkspaceQuery(session, "/workspace/home?view=dashboard", fetchWorkspaceHome);
   const data = homeQuery.data as HomePayload | undefined;
   const busy = homeQuery.isPending;
   const error = homeQuery.error?.message || "";

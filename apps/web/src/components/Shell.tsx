@@ -23,6 +23,8 @@ import { workspaceDisplayName } from "@/lib/display";
 import { NAV_GROUPS, SIDEBAR_GROUPS } from "@/lib/routes";
 import styles from "./ShellSidebar.module.css";
 import { markSidebarNavigation } from "@/lib/releaseTiming";
+import { useQueryClient } from "@tanstack/react-query";
+import { workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
 import { clearFinishedAnalyzeJob, markAnalyzeJobNotificationShown, subscribeAnalyzeJob, type AnalyzeJob } from "@/lib/bomDraft";
 
 // Each page mounts its own Shell. Keep short-lived account-scoped snapshots so
@@ -63,6 +65,7 @@ export function Shell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const queryClient = useQueryClient();
   const router = useRouter();
   const maintenanceCacheKey = session.user_id || session.email.trim().toLowerCase();
   const planCacheKey = `${maintenanceCacheKey}:${session.workspace_id || session.workspace}`;
@@ -72,6 +75,19 @@ export function Shell({
     "Decision tools": true,
     "Portfolio & Admin": pathname.startsWith("/portfolio-intelligence") || pathname.startsWith("/admin"),
   }));
+  useEffect(() => {
+    // Prepare Home while the user is working elsewhere. The shared query
+    // cache also deduplicates requests if Home is opened during the fetch.
+    if (pathname === "/") return;
+    const timer = window.setTimeout(() => {
+      void queryClient.prefetchQuery({
+        queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
+        queryFn: () => fetchWorkspaceHome(session.access_token),
+      });
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [pathname, queryClient, session]);
+
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem("cadivor-sidebar-groups");
@@ -151,7 +167,6 @@ export function Shell({
     let cancelled = false;
     const warm = async () => {
       const requests = [
-        () => fetchWorkspaceHome(session.access_token),
         () => listReports(session.access_token),
         () => listProjects(session.access_token),
         () => fetchPortfolioSummary(session.access_token),

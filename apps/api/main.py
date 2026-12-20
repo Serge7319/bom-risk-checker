@@ -50,6 +50,7 @@ from apps.api.report_visibility import (
 from apps.api.synthetic_analyze import (  # noqa: E402
     PersistenceVerifyError,
     analyze_upload,
+    assess_saved_report,
     current_priority_items,
     delete_project as delete_project_record,
     delete_report,
@@ -1706,7 +1707,37 @@ def workspace_home(request: Request) -> JSONResponse:
         workspace_id = ctx["workspace_id"]
         store = get_store()
         production = is_production_runtime()
-        if getattr(store, "backend", "") == "postgres":
+        if getattr(store, "backend", "") == "postgres" and request.query_params.get("view") == "dashboard":
+            # Home displays the latest 12 reviews and reviews findings from the
+            # latest 8. Avoid transferring and scoring every historical BOM.
+            # Workspace counts still use the complete list of summaries.
+            with store.read_session():
+                reports = customer_visible_analyses(store.list_reports(workspace_id=workspace_id), production=production)
+                _, saved_parts = store.analyses_and_parts(
+                    workspace_id=workspace_id, summary_rows=reports[:12]
+                )
+                by_id: dict[str, list[dict[str, Any]]] = {}
+                for part in saved_parts:
+                    by_id.setdefault(str(part.get("analysis_id") or ""), []).append(part)
+                reports = [
+                    {**row, **assess_saved_report({"parts": by_id.get(str(row["id"]), [])})}
+                    if index < 12 else row
+                    for index, row in enumerate(reports)
+                ]
+                projects = customer_visible_projects(
+                    store.list_projects(workspace_id=workspace_id), reports, production=production
+                )
+                # This view is consumed only by Home. The full hierarchy and
+                # action definitions remain available from the standard endpoint.
+                payload = {
+                    "ok": True, "mode": "workspace-home-dashboard", "workspace_id": workspace_id,
+                    "metrics": {
+                        "active_projects": len(projects),
+                        "saved_boms": sum(int(project.get("bom_count") or 0) for project in projects),
+                    },
+                    "projects": [], "next_actions": [],
+                }
+        elif getattr(store, "backend", "") == "postgres":
             # Reuse the evidence-recalculated summaries and parts. The home
             # handler builds current priority items below, so skip the unused
             # hierarchy priority pass in the store.
