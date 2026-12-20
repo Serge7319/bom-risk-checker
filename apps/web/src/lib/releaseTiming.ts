@@ -50,6 +50,11 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           const fetchHeaders = mark("home-fetch-headers");
           const parsed = mark("home-data-parsed");
           const hydrated = mark("home-hydrated");
+          const homeResource = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+            .filter(entry => new URL(entry.name).pathname === "/api/home-dashboard").at(-1);
+          const serverTiming = Object.fromEntries((homeResource?.serverTiming || [])
+            .filter(entry => ["supabase_user", "identity", "account_wait", "membership", "billing_wait", "auth_total", "dashboard_data"].includes(entry.name))
+            .map(entry => [entry.name, Math.round(entry.duration)]));
           const measurement = {
             kind: "document", path, readyMs,
             homeFetchMs: fetchStart != null && fetchHeaders != null ? Math.round(fetchHeaders - fetchStart) : null,
@@ -61,6 +66,7 @@ export function useReleaseTiming(path: string, ready: boolean): void {
             domContentLoadedMs: Math.round(navigation.domContentLoadedEventEnd),
             assetsTransferred: assets.filter(entry => entry.transferSize > 0).length,
             assetsCached: assets.filter(entry => entry.transferSize === 0).length,
+            serverTiming,
           };
           console.info("[cadivor-release-timing]", JSON.stringify(measurement));
           // Opt-in diagnostics make the exact readiness measurement visible
@@ -70,7 +76,7 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           panel.id = "cadivor-release-timing";
           panel.setAttribute("aria-label", "Release timing");
           panel.style.cssText = "position:fixed;bottom:12px;right:12px;z-index:9999;background:#0f172a;color:white;padding:8px 12px;border-radius:8px;font:12px monospace";
-          panel.textContent = `Home ready: ${readyMs}ms · fetch: ${measurement.homeFetchMs ?? "?"}ms · hydrated: ${measurement.homeHydratedMs ?? "?"}ms · data: ${measurement.homeParsedMs ?? "?"}ms · assets: ${measurement.assetsTransferred} new / ${measurement.assetsCached} cached`;
+          panel.textContent = `Home ready: ${readyMs}ms · fetch: ${measurement.homeFetchMs ?? "?"}ms · hydrated: ${measurement.homeHydratedMs ?? "?"}ms · data: ${measurement.homeParsedMs ?? "?"}ms · assets: ${measurement.assetsTransferred} new / ${measurement.assetsCached} cached · server: ${JSON.stringify(serverTiming)}`;
           if (!panel.isConnected) document.body.appendChild(panel);
         }
       });
