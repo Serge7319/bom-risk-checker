@@ -1550,12 +1550,9 @@ class PostgresWorkspaceStore:
                          a.project_name, a.bom_name, a.revision, a.filename, a.created_at,
                          a.updated_at, a.health_score, a.health_status, a.high_risk_count,
                          a.medium_risk_count, a.low_risk_count, a.total_parts, a.mode,
-                         a.has_hierarchy, a.top_rolled_risk, p.name AS project_label,
-                         r.payload->>'summary_message' AS summary_message,
-                         r.payload->>'needs_verification_count' AS needs_verification_count
+                         a.has_hierarchy, a.top_rolled_risk, p.name AS project_label
                   FROM migration_analyses a
                   LEFT JOIN migration_projects p ON p.id = a.project_id AND p.workspace_id = a.workspace_id
-                  LEFT JOIN migration_reports r ON r.id = a.id AND r.workspace_id = a.workspace_id
                   WHERE a.workspace_id = %s
                 ), latest AS (
                   SELECT id FROM summaries ORDER BY created_at DESC LIMIT 12
