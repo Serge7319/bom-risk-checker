@@ -33,8 +33,9 @@ export function homeBootstrapScript(apiBase: string, allowLocal: boolean): strin
       var claims=JSON.parse(atob(b64.padEnd(Math.ceil(b64.length/4)*4,"=")));
       if(!Number.isFinite(claims.exp)||claims.exp<=Date.now()/1000+45)return;
       if(session.user_id && claims.sub!==session.user_id)return;
+      performance.mark("cadivor:home-fetch-start");
       var response=fetch(${endpoint},{headers:{Authorization:"Bearer "+token},cache:"no-store",redirect:"error"})
-        .then(function(res){return res.ok?res:null;}).catch(function(){return null;});
+        .then(function(res){performance.mark("cadivor:home-fetch-headers");return res.ok?res:null;}).catch(function(){return null;});
       window.__cadivorHomeBootstrap={token:token,startedAt:Date.now(),response:response};
     } catch (_) {}
   })();`;
