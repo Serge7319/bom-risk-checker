@@ -6,6 +6,7 @@ declare global {
   interface Window {
     __cadivorHomeBootstrap?: HomeBootstrap;
     __cadivorHomeBootstrapStarted?: boolean;
+    __cadivorHomeSummaryBootstrap?: HomeBootstrap;
   }
 }
 
@@ -39,6 +40,9 @@ export function homeBootstrapScript(apiBase: string, allowLocal: boolean): strin
       var response=fetch(${endpoint},{headers:{Authorization:"Bearer "+token},cache:"no-store",redirect:"error"})
         .then(function(res){performance.mark("cadivor:home-fetch-headers");return res.ok?res:null;}).catch(function(){return null;});
       window.__cadivorHomeBootstrap={token:token,startedAt:Date.now(),response:response};
+      var summary=fetch("/api/home-dashboard?view=summary",{headers:{Authorization:"Bearer "+token},cache:"no-store",redirect:"error"})
+        .then(function(res){return res.ok?res:null;}).catch(function(){return null;});
+      window.__cadivorHomeSummaryBootstrap={token:token,startedAt:Date.now(),response:summary};
     } catch (_) {}
   })();`;
 }
@@ -48,6 +52,15 @@ export function takeHomeBootstrap(token: string): Promise<Response | null> | nul
   if (typeof window === "undefined") return null;
   const entry = window.__cadivorHomeBootstrap;
   delete window.__cadivorHomeBootstrap;
+  if (!entry || entry.token !== token || Date.now() - entry.startedAt > 15_000) return null;
+  return entry.response;
+}
+
+/** Consume the lightweight Home summary only for the current account. */
+export function takeHomeSummaryBootstrap(token: string): Promise<Response | null> | null {
+  if (typeof window === "undefined") return null;
+  const entry = window.__cadivorHomeSummaryBootstrap;
+  delete window.__cadivorHomeSummaryBootstrap;
   if (!entry || entry.token !== token || Date.now() - entry.startedAt > 15_000) return null;
   return entry.response;
 }
