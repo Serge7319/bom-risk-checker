@@ -26,9 +26,10 @@ import {
 } from "@/lib/buyingStrategies";
 import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { PAGE_META } from "@/lib/routes";
-import { readLastAnalysis, useRequireSession } from "@/lib/session";
+import { useRequireSession } from "@/lib/session";
 import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
 import { cachedQuery } from "@/lib/queryCache";
+import { cachedProcurementDirectory, defaultProcurementAnalysis } from "@/lib/procurementNavigation";
 
 function analysisLabel(row: Record<string, unknown>) {
   const project = userFacingLabel(row.project_name, "");
@@ -518,8 +519,9 @@ function ProcurementPageInner() {
     let reportsResolved = false;
     let pendingProcurementError = "";
     const accessToken = session.access_token;
-    const last = readLastAnalysis(session);
-    const preferredId = requestedAnalysisId || last?.analysis_id || "";
+    const cachedReports = cachedProcurementDirectory(accessToken);
+    const preferredId = defaultProcurementAnalysis(session, cachedReports, requestedAnalysisId);
+    if (cachedReports) setReports(cachedReports);
     const cachedFor = (id: string) => cachedQuery<Record<string, unknown>>(accessToken, `/tools/procurement?analysis_id=${encodeURIComponent(id)}`);
 
     setSelectedAnalysisId(preferredId);
