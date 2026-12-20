@@ -251,16 +251,16 @@ export default function HomePage() {
       {!busy && data ? (
         <>
           <div className="cv-home-dashboard-kpis" aria-label="Workspace summary">
-            <Link className="cv-home-dashboard-kpi" href="/reports" aria-label={`${Number(metrics.saved_boms || 0)} saved BOMs`}>
+            <Link prefetch={false} className="cv-home-dashboard-kpi" href="/reports" aria-label={`${Number(metrics.saved_boms || 0)} saved BOMs`}>
               <KpiCard layout="dashboard" icon="layers" iconTone="blue" label="Saved BOMs" value={Number(metrics.saved_boms || 0)} status={{ label: "Workspace", tone: "blue" }} detail={`${Number(metrics.active_projects || 0)} active projects`} />
             </Link>
-            <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${trackedParts} tracked components`}>
+            <Link prefetch={false} className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${trackedParts} tracked components`}>
               <KpiCard layout="dashboard" icon="chip" iconTone="green" label="Tracked components" value={monitoringBusy ? "…" : trackedParts} status={{ label: analysisId ? "Latest analysis" : "No saved analysis", tone: analysisId ? "blue" : "gray" }} detail={analysisId ? "Available to monitor" : "Analyze a BOM to get started"} />
             </Link>
-            <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${alertCount} monitoring alerts to review`}>
+            <Link prefetch={false} className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${alertCount} monitoring alerts to review`}>
               <KpiCard layout="dashboard" icon="risk" iconTone="amber" label="Alerts to review" value={monitoringBusy ? "…" : alertCount} status={{ label: alertCount ? "Needs attention" : "No active alerts", tone: alertCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
             </Link>
-            <Link className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${lifecycleCount} lifecycle flags`}>
+            <Link prefetch={false} className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${lifecycleCount} lifecycle flags`}>
               <KpiCard layout="dashboard" icon="flag" iconTone="purple" label="Lifecycle flags" value={monitoringBusy ? "…" : lifecycleCount} status={{ label: lifecycleCount ? "Changes detected" : "No changes", tone: lifecycleCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
             </Link>
           </div>
@@ -269,7 +269,7 @@ export default function HomePage() {
             <section className="cv-card pad cv-home-dashboard-alerts" aria-labelledby="home-attention-title">
               <div className="cv-home-section-heading">
                 <div><span className="cv-eyebrow">Review queue</span><h2 id="home-attention-title">Needs attention</h2><p>Evidence-linked BOM findings that may need engineering review.</p></div>
-                <Link className="cv-button small" href="/priority-queue">View full queue <span aria-hidden="true">→</span></Link>
+                <Link prefetch={false} className="cv-button small" href="/priority-queue">View full queue <span aria-hidden="true">→</span></Link>
               </div>
               {priorityRisks.length ? (
                 <div className="cv-home-attention-table-wrap">
@@ -282,10 +282,10 @@ export default function HomePage() {
                     const mpn = String(item.mpn || "Component");
                     return (
                       <tr className={`cv-home-risk-row cv-home-risk-row--${prioritySeverityClass(level)}`} key={`${id}-${String(item.mpn || index)}`}>
-                        <td><strong>{id ? <Link href={reportHref(id)}>{mpn}</Link> : mpn}</strong></td>
+                        <td><strong>{id ? <Link prefetch={false} href={reportHref(id)}>{mpn}</Link> : mpn}</strong></td>
                         <td className="cv-home-risk-issue">{item.why ? cleanUserText(item.why) : userFacingLabel(item.bom_name, "BOM finding")}</td>
                         <td><span className={`cv-home-severity-chip ${prioritySeverityClass(level)}`}>{level}</span></td>
-                        <td>{id ? <Link className="cv-home-review-action" href={reportHref(id)}>Review <span aria-hidden="true">→</span></Link> : <span className="cv-badge gray">No report</span>}</td>
+                        <td>{id ? <Link prefetch={false} className="cv-home-review-action" href={reportHref(id)}>Review <span aria-hidden="true">→</span></Link> : <span className="cv-badge gray">No report</span>}</td>
                       </tr>
                     );
                   })}
@@ -299,7 +299,7 @@ export default function HomePage() {
                   {!Number(metrics.saved_analyses || 0) ? <PrimaryLink href="/bom-analyzer">Analyze a BOM</PrimaryLink> : null}
                 </div>
               )}
-              <div className="cv-home-queue-footer"><span>{priorityTotal} active {priorityTotal === 1 ? "signal" : "signals"} across this workspace</span><Link href={latestAnalysisId ? `${reportHref(latestAnalysisId)}?panel=decisions` : "/reports"}>BOM decision records →</Link></div>
+              <div className="cv-home-queue-footer"><span>{priorityTotal} active {priorityTotal === 1 ? "signal" : "signals"} across this workspace</span><Link prefetch={false} href={latestAnalysisId ? `${reportHref(latestAnalysisId)}?panel=decisions` : "/reports"}>BOM decision records →</Link></div>
             </section>
 
             <section className="cv-card pad cv-home-dashboard-monitoring" aria-labelledby="home-monitoring-title">
@@ -318,7 +318,7 @@ export default function HomePage() {
               </div>
               <div className="cv-home-monitoring-actions">
                 <button className="cv-button primary" type="button" onClick={() => setSettingsOpen(true)}>Monitoring settings</button>
-                <Link className="cv-button" href={monitoringHref}>Open Monitoring</Link>
+                <Link prefetch={false} className="cv-button" href={monitoringHref}>Open Monitoring</Link>
               </div>
             </section>
           </div>
@@ -327,7 +327,7 @@ export default function HomePage() {
             <section className="cv-card pad cv-home-dashboard-recent" aria-labelledby="home-recent-title">
               <div className="cv-home-section-heading">
                 <div><span className="cv-eyebrow">Saved work</span><h2 id="home-recent-title">Recent BOM reviews</h2><p>Open a saved analysis to continue reviewing its evidence.</p></div>
-                <Link className="cv-button small" href="/reports">All reports <span aria-hidden="true">→</span></Link>
+                <Link prefetch={false} className="cv-button small" href="/reports">All reports <span aria-hidden="true">→</span></Link>
               </div>
               {recentAnalyses.length ? (
                 <div className="cv-table-wrap cv-home-recent-table-wrap">
@@ -349,18 +349,18 @@ export default function HomePage() {
                         const projectName = userFacingLabel(analysis.project_name, "—");
                         return (
                           <tr key={id || index}>
-                            <td><strong>{id ? <Link className="cv-home-project-link" href={reportHref(id)}>{projectName}</Link> : projectName}</strong></td>
+                            <td><strong>{id ? <Link prefetch={false} className="cv-home-project-link" href={reportHref(id)}>{projectName}</Link> : projectName}</strong></td>
                             <td><strong>{userFacingLabel(analysis.bom_name || analysis.filename, "Saved BOM")}</strong><small>{analysis.revision ? `rev ${cleanUserText(analysis.revision)}` : ""}</small></td>
                             <td>{String(analysis.total_parts ?? "—")}</td>
                             <td>{score == null || !Number.isFinite(score) ? <span className="cv-home-health-chip is-gray" title={healthReason}>{healthLabel}</span> : <span className={`cv-home-health-chip is-${healthTone}`}>{score}<small>/100</small></span>}</td>
-                            <td>{id ? <Link className="cv-home-report-action" href={reportHref(id)}><Icon name="report" className="cv-home-report-icon" aria-hidden="true" />View report <span aria-hidden="true">→</span></Link> : "—"}</td>
+                            <td>{id ? <Link prefetch={false} className="cv-home-report-action" href={reportHref(id)}><Icon name="report" className="cv-home-report-icon" aria-hidden="true" />View report <span aria-hidden="true">→</span></Link> : "—"}</td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
                 </div>
-              ) : <div className="cv-empty" style={{ border: 0, padding: 0 }}>No saved analyses yet. <Link href="/bom-analyzer">Analyze a BOM</Link> to create the first review.</div>}
+              ) : <div className="cv-empty" style={{ border: 0, padding: 0 }}>No saved analyses yet. <Link prefetch={false} href="/bom-analyzer">Analyze a BOM</Link> to create the first review.</div>}
             </section>
 
                         <section className="cv-card pad cv-home-workspace-activity" aria-labelledby="home-activity-title">
@@ -370,7 +370,7 @@ export default function HomePage() {
                   {activityItems.slice(0, 4).map((item) => (
                     <li className="cv-home-activity-item" key={item.key}>
                       <span className="cv-home-activity-dot" aria-hidden="true" />
-                      <Link href={item.href}>
+                      <Link prefetch={false} href={item.href}>
                         <strong>{item.title}</strong>
                         <small>{item.detail}</small>
                         <time dateTime={item.timestamp}>{formatActivityTimestamp(item.timestamp, timeZone)}</time>
@@ -479,14 +479,14 @@ export default function HomePage() {
                 <p className="cv-home-credit-note">Prepaid credits are shown in your balance and are not included in this monthly-plan usage chart.</p>
               </>
             ) : null}
-            <Link className="cv-home-credit-link" href="/ask-cadivor">Open Ask Cadivor <span aria-hidden="true">→</span></Link>
+            <Link prefetch={false} className="cv-home-credit-link" href="/ask-cadivor">Open Ask Cadivor <span aria-hidden="true">→</span></Link>
           </section>
 
           <section className="cv-home-get-started" aria-labelledby="home-start-title">
             <div className="cv-home-get-started-heading"><div><span className="cv-eyebrow">Your next steps</span><h2 id="home-start-title">Get started</h2></div><span className="cv-home-workspace-count">{Number(metrics.saved_analyses || 0)} saved analyses</span></div>
             <div className="cv-home-workflow-steps">
-              <Link href="/bom-analyzer" className="cv-home-workflow-step"><span>01</span><div><strong>Analyze a BOM</strong><small>Review supplier, lifecycle, and risk evidence.</small></div><b aria-hidden="true">→</b></Link>
-              <Link href={latestAnalysisId ? reportHref(latestAnalysisId) : "/reports"} className="cv-home-workflow-step"><span>02</span><div><strong>Review the evidence</strong><small>Open a saved analysis and follow its findings.</small></div><b aria-hidden="true">→</b></Link>
+              <Link prefetch={false} href="/bom-analyzer" className="cv-home-workflow-step"><span>01</span><div><strong>Analyze a BOM</strong><small>Review supplier, lifecycle, and risk evidence.</small></div><b aria-hidden="true">→</b></Link>
+              <Link prefetch={false} href={latestAnalysisId ? reportHref(latestAnalysisId) : "/reports"} className="cv-home-workflow-step"><span>02</span><div><strong>Review the evidence</strong><small>Open a saved analysis and follow its findings.</small></div><b aria-hidden="true">→</b></Link>
               <button type="button" className="cv-home-workflow-step" onClick={() => setSettingsOpen(true)}><span>03</span><div><strong>Set up monitoring</strong><small>Choose how Cadivor checks and reports changes.</small></div><b aria-hidden="true">→</b></button>
             </div>
           </section>
