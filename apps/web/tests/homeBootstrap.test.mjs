@@ -10,7 +10,7 @@ function run(session, pathname = "/", result = { ok: true }) {
   const window = {};
   const script = homeBootstrapScript("https://api.cadivor.com", false);
   vm.runInNewContext(script, {
-    location: { pathname }, window, Date, atob,
+    location: { pathname }, window, Date, atob, performance: { mark() {} },
     localStorage: { getItem: () => session ? JSON.stringify(session) : null },
     fetch: (...args) => { calls.push(args); return Promise.resolve(result); },
   });
