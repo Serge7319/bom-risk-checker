@@ -29,9 +29,12 @@ export async function GET(request: Request): Promise<Response> {
         cache: "no-store", redirect: "error",
         signal: AbortSignal.timeout(base === internal && publicBase !== internal ? 2500 : 5000),
       });
+      const headers = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store", Vary: "Authorization" });
+      const timing = upstream.headers.get("Server-Timing");
+      if (timing) headers.set("Server-Timing", timing);
       return new Response(upstream.body, {
         status: upstream.status,
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store", Vary: "Authorization" },
+        headers,
       });
     } catch {
       // Only retry a network failure against the configured public API.
