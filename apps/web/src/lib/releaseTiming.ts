@@ -41,13 +41,29 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           }));
           performance.clearMarks(markName);
         } else if (navigation && new URL(navigation.name).pathname === path) {
-          console.info("[cadivor-release-timing]", JSON.stringify({
-            kind: "document", path, readyMs: Math.round(performance.now()),
+          const readyMs = Math.round(performance.now());
+          const assets = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+            .filter(entry => new URL(entry.name).origin === window.location.origin &&
+              /\.(js|css)(?:\?|$)/.test(entry.name));
+          const measurement = {
+            kind: "document", path, readyMs,
             navigationType: navigation.type, documentTransferBytes: navigation.transferSize,
             documentResponseMs: Math.round(navigation.responseEnd),
             ttfbMs: Math.round(navigation.responseStart),
             domContentLoadedMs: Math.round(navigation.domContentLoadedEventEnd),
-          }));
+            assetsTransferred: assets.filter(entry => entry.transferSize > 0).length,
+            assetsCached: assets.filter(entry => entry.transferSize === 0).length,
+          };
+          console.info("[cadivor-release-timing]", JSON.stringify(measurement));
+          // Opt-in diagnostics make the exact readiness measurement visible
+          // during a manual release check. No account data is included.
+          if (path !== "/") return;
+          const panel = document.getElementById("cadivor-release-timing") || document.createElement("output");
+          panel.id = "cadivor-release-timing";
+          panel.setAttribute("aria-label", "Release timing");
+          panel.style.cssText = "position:fixed;bottom:12px;right:12px;z-index:9999;background:#0f172a;color:white;padding:8px 12px;border-radius:8px;font:12px monospace";
+          panel.textContent = `Home ready: ${readyMs}ms · JS/CSS transferred: ${measurement.assetsTransferred} · cached: ${measurement.assetsCached}`;
+          if (!panel.isConnected) document.body.appendChild(panel);
         }
       });
     });

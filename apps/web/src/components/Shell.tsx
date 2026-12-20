@@ -164,7 +164,8 @@ export function Shell({
   }, [pathname]);
 
   useEffect(() => {
-    // Warm the most-used views without competing with the initial page load.
+    // Home owns the initial critical request. Warm other views after leaving it.
+    if (pathname === "/") return;
     let cancelled = false;
     const warm = async () => {
       const requests = [
@@ -180,7 +181,7 @@ export function Shell({
     };
     const timer = window.setTimeout(() => void warm(), 1200);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [session.access_token]);
+  }, [session.access_token, pathname]);
 
   useEffect(() => subscribeAnalyzeJob((job) => {
     if (!job || !job.background) {
@@ -267,8 +268,22 @@ export function Shell({
         current = false;
       };
     }
-    void fetchPlanUsage(session.access_token)
+    const loadPlan = async () => {
+      if (pathname === "/") {
+        await queryClient.fetchQuery({
+          queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
+          queryFn: () => fetchWorkspaceHome(session.access_token),
+        }).catch(() => undefined);
+        if (!current) return null;
+      }
+      return queryClient.fetchQuery({
+        queryKey: workspaceQueryKey(session, "/plan-usage"),
+        queryFn: () => fetchPlanUsage(session.access_token),
+      });
+    };
+    void loadPlan()
       .then((usage) => {
+        if (!usage) return;
         const plan = String(usage.plan || "").trim();
         if (current && plan) {
           planByWorkspace.set(planCacheKey, { plan, fetchedAt: Date.now() });
@@ -281,7 +296,7 @@ export function Shell({
     return () => {
       current = false;
     };
-  }, [session.access_token, planCacheKey]);
+  }, [session, planCacheKey, queryClient, pathname]);
 
   if (session.platform_role !== "admin" && maintenanceStatus?.maintenance_mode) {
     return (
