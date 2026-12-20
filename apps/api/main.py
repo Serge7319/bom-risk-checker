@@ -1712,7 +1712,7 @@ def workspace_home(request: Request) -> JSONResponse:
         workspace_id = ctx["workspace_id"]
         store = get_store()
         production = is_production_runtime()
-        if (request.query_params.get("view") == "summary"
+        if (dashboard and request.query_params.get("view") == "summary"
                 and getattr(store, "backend", "") == "postgres"):
             overview = store.home_dashboard_overview(workspace_id=workspace_id)
             latest = overview.get("latest")
