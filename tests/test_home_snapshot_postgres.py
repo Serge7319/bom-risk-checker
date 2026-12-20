@@ -34,3 +34,7 @@ def test_home_snapshot_matches_workspace_scoped_reads():
         assert [row["id"] for row in reports] == ["a1"]
         assert parts == [{"mpn": "A", "analysis_id": "a1", "workspace_id": "w1", "filename": "bom.csv"}]
         assert projects == [{"id": "p1", "boms": [{"id": "b1", "latest_analysis_id": "a1"}], "bom_count": 1}]
+        store._home_snapshot_rows = lambda sql, params: conn.execute(sql, params).fetchall()
+        overview = store.home_dashboard_overview(workspace_id="w1")
+        assert (overview["saved_analyses"], overview["saved_boms"], overview["active_projects"]) == (1, 1, 1)
+        assert overview["latest"]["id"] == "a1"
