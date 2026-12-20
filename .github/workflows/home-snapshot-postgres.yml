@@ -1,0 +1,28 @@
+name: Home snapshot PostgreSQL test
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  home-snapshot:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cadivor_test
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: cadivor_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U cadivor_test -d cadivor_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest streamlit==1.60.0 'psycopg[binary]>=3.1,<4'
+      - run: python -m pytest tests/test_home_snapshot_postgres.py -q
+        env:
+          CADIVOR_TEST_POSTGRES_URL: postgresql://cadivor_test:local_test_only@localhost:5432/cadivor_test
