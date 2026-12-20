@@ -8,10 +8,10 @@ import { LoadingCard } from "@/components/GapBanner";
 import dynamic from "next/dynamic";
 import { PrimaryLink, SecondaryLink } from "@/components/PageHeader";
 import { Shell } from "@/components/Shell";
-import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
+import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome, fetchWorkspaceHomeSummary } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
-import { useReleaseTiming } from "@/lib/releaseTiming";
+import { useHomeSummaryTiming, useReleaseTiming } from "@/lib/releaseTiming";
 import { notifyHomeReady } from "@/lib/supabaseLoader";
 import { useWorkspaceQuery, workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
 import { useQueryClient } from "@tanstack/react-query";
@@ -102,7 +102,8 @@ export default function HomePage() {
   useEffect(() => { performance.mark("cadivor:home-hydrated"); }, []);
   const homeQuery = useWorkspaceQuery(session, "/workspace/home?view=dashboard", fetchWorkspaceHome);
   const data = homeQuery.data as HomePayload | undefined;
-  const displayData = data;
+  const summaryQuery = useWorkspaceQuery(data ? null : session, "/workspace/home?view=summary", fetchWorkspaceHomeSummary);
+  const displayData = data || summaryQuery.data;
   const busy = homeQuery.isPending;
   const error = homeQuery.error?.message || "";
   const queryClient = useQueryClient();
@@ -136,11 +137,12 @@ export default function HomePage() {
   const latestAnalysis = displayData?.recent_analyses?.[0];
   const latestAnalysisId = String(latestAnalysis?.id || latestAnalysis?.analysis_id || "");
   const monitoringPath = "/tools/monitoring" + (latestAnalysisId ? "?analysis_id=" + encodeURIComponent(latestAnalysisId) : "");
-  const monitoringQuery = useWorkspaceQuery<MonitoringPayload>(displayData ? session : null, monitoringPath,
+  const monitoringQuery = useWorkspaceQuery<MonitoringPayload>(data ? session : null, monitoringPath,
     token => fetchMonitoring(token, latestAnalysisId || undefined));
   const monitoring = monitoringQuery.data || null;
   const monitoringBusy = !displayData || monitoringQuery.isPending;
 
+  useHomeSummaryTiming(Boolean(displayData));
   useReleaseTiming("/", Boolean(data) && !busy);
   useEffect(() => {
     if (!data || busy) return;
@@ -266,7 +268,18 @@ export default function HomePage() {
           </div>
       ) : null}
 
-      {displayData && busy ? <LoadingCard label="Loading evidence and review queue…" /> : null}
+      {displayData && busy ? (
+        <>
+          {latestAnalysisId && (
+            <section className="cv-card pad" aria-label="Latest saved BOM review">
+              <div className="cv-eyebrow">Latest saved review</div>
+              <h2>{userFacingLabel(latestAnalysis?.bom_name || latestAnalysis?.project_name || latestAnalysis?.filename, "Saved analysis")}</h2>
+              <Link prefetch={false} className="cv-button small" href={reportHref(latestAnalysisId)}>Open saved review →</Link>
+            </section>
+          )}
+          <LoadingCard label="Loading evidence and review queue…" />
+        </>
+      ) : null}
       {!busy && data ? (
         <>
           <div className="cv-home-dashboard-primary-grid">
