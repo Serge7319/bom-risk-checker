@@ -329,10 +329,8 @@ def _home_auth_context(
     if leader:
         shared_timings: dict[str, float] = {}
         try:
-            result = _auth_context(
-                request, timings=shared_timings, home_read_only=True,
-                on_home_workspace_verified=on_home_workspace_verified,
-            )
+            options = {"on_home_workspace_verified": on_home_workspace_verified} if on_home_workspace_verified else {}
+            result = _auth_context(request, timings=shared_timings, home_read_only=True, **options)
             future.set_result((result, shared_timings))
         except BaseException as exc:
             future.set_exception(exc)
