@@ -230,7 +230,7 @@ def describe_auth() -> dict[str, Any]:
 
 
 def _auth_context(
-    request: Request, *, enforce_maintenance: bool = True
+    request: Request, *, enforce_maintenance: bool = True, timings: dict[str, float] | None = None
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     """Verify bearer JWT and derive workspace from membership (never from client)."""
     authorization = request.headers.get("authorization") or ""
@@ -241,7 +241,8 @@ def _auth_context(
     _ = request.query_params.get("workspace_id")
     try:
         if _use_supabase_auth():
-            ctx = supabase_auth.resolve_bearer(token)
+            ctx = (supabase_auth.resolve_bearer(token, timings=timings) if timings is not None
+                   else supabase_auth.resolve_bearer(token))
         else:
             ctx = sandbox_resolve_bearer(token)
     except AuthNotConfiguredError as exc:
@@ -1700,9 +1701,12 @@ def projects_delete(request: Request) -> JSONResponse:
 
 @offload_sync_handler
 def workspace_home(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request)
+    dashboard = request is not None and request.query_params.get("view") == "dashboard"
+    timings: dict[str, float] = {}
+    ctx, denied = _auth_context(request, timings=timings) if dashboard else _auth_context(request)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
+    data_started = time.perf_counter()
     try:
         workspace_id = ctx["workspace_id"]
         store = get_store()
@@ -1786,7 +1790,14 @@ def workspace_home(request: Request) -> JSONResponse:
         metrics["priority_items"] = len(current_priorities)
         metrics["open_blockers"] = counts["critical"] + counts["high"]
         payload["metrics"] = metrics
-        return _json(payload)
+        response = _json(payload)
+        if dashboard:
+            timings["dashboard_data"] = round((time.perf_counter() - data_started) * 1000, 1)
+            # Aggregate durations only. No identity or workspace data is exposed.
+            response.headers["Server-Timing"] = ", ".join(
+                f"{name};dur={duration}" for name, duration in timings.items()
+            )
+        return response
     except PersistenceNotConfiguredError as exc:
         return _json({"detail": str(exc)}, 503)
 

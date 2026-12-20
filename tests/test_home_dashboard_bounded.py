@@ -29,9 +29,10 @@ def test_home_dashboard_scores_only_displayed_reviews(monkeypatch):
 
     store = Store()
     monkeypatch.setattr(main, "get_store", lambda: store)
-    monkeypatch.setattr(main, "_auth_context", lambda request: ({"workspace_id": "workspace-a"}, None))
+    monkeypatch.setattr(main, "_auth_context", lambda request, **kwargs: ({"workspace_id": "workspace-a"}, None))
     response = TestClient(main.app).get("/workspace/home?view=dashboard")
     assert response.status_code == 200
     assert store.selected == [str(i) for i in range(12)]
     assert response.json()["metrics"]["saved_analyses"] == 30
     assert len(response.json()["recent_analyses"]) == 12
+    assert "dashboard_data;dur=" in response.headers["server-timing"]
