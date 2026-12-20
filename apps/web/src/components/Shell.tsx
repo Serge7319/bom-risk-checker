@@ -267,7 +267,10 @@ export function Shell({
         current = false;
       };
     }
-    void fetchPlanUsage(session.access_token)
+    void queryClient.fetchQuery({
+      queryKey: workspaceQueryKey(session, "/plan-usage"),
+      queryFn: () => fetchPlanUsage(session.access_token),
+    })
       .then((usage) => {
         const plan = String(usage.plan || "").trim();
         if (current && plan) {
@@ -281,7 +284,7 @@ export function Shell({
     return () => {
       current = false;
     };
-  }, [session.access_token, planCacheKey]);
+  }, [session, planCacheKey, queryClient]);
 
   if (session.platform_role !== "admin" && maintenanceStatus?.maintenance_mode) {
     return (
