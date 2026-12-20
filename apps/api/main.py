@@ -1702,7 +1702,7 @@ def projects_delete(request: Request) -> JSONResponse:
 
 @offload_sync_handler
 def workspace_home(request: Request) -> JSONResponse:
-    dashboard = request is not None and request.query_params.get("view") == "dashboard"
+    dashboard = request is not None and request.query_params.get("view") in {"dashboard", "summary"}
     timings: dict[str, float] = {}
     ctx, denied = _auth_context(request, timings=timings) if dashboard else _auth_context(request)
     if denied or not ctx:
@@ -1712,6 +1712,21 @@ def workspace_home(request: Request) -> JSONResponse:
         workspace_id = ctx["workspace_id"]
         store = get_store()
         production = is_production_runtime()
+        if (request.query_params.get("view") == "summary"
+                and getattr(store, "backend", "") == "postgres"):
+            overview = store.home_dashboard_overview(workspace_id=workspace_id)
+            latest = overview.get("latest")
+            response = _json({
+                "ok": True, "mode": "workspace-home-summary", "workspace_id": workspace_id,
+                "metrics": {key: int(overview.get(key) or 0)
+                            for key in ("saved_analyses", "saved_boms", "active_projects")},
+                "recent_analyses": [latest] if latest else [],
+            })
+            timings["dashboard_data"] = round((time.perf_counter() - data_started) * 1000, 1)
+            response.headers["Server-Timing"] = ", ".join(
+                f"{name};dur={duration}" for name, duration in timings.items()
+            )
+            return response
         dashboard_assessments: dict[str, list[dict[str, Any]]] = {}
         if getattr(store, "backend", "") == "postgres" and request.query_params.get("view") == "dashboard":
             # Home displays the latest 12 reviews and reviews findings from the
