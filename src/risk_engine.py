@@ -148,9 +148,10 @@ def _coverage_complete(part_data: dict[str, Any]) -> tuple[bool, int]:
     return len(sources) >= 2 and complete_flag and not failed, len(sources)
 
 
-def _stock_value(part_data: dict[str, Any]) -> int | None:
+def _stock_value(part_data: dict[str, Any], *, fields: dict[str, Any] | None = None) -> int | None:
     """Return the validated exact-part stock total, when the evidence allows it."""
-    fields = _field_evidence(part_data).get("fields") or {}
+    if fields is None:
+        fields = _field_evidence(part_data).get("fields") or {}
     stock_field = fields.get("stock") if isinstance(fields.get("stock"), dict) else {}
     if stock_field.get("evidence_class") != "live-authorized-supplier":
         return None
@@ -221,7 +222,7 @@ def calculate_risk(part_data: dict) -> dict:
     stock_complete = _truthy(
         part_data.get("Stock Data Complete", part_data.get("stock_data_complete"))
     )
-    stock_total = _stock_value(part_data)
+    stock_total = _stock_value(part_data, fields=fields)
     quantity = _number(part_data.get("Effective Quantity", part_data.get("effective_quantity", part_data.get("Quantity", part_data.get("quantity")))))
     stock_live = stock_field.get("evidence_class") == "live-authorized-supplier"
     stock_sources = {
@@ -406,3 +407,4 @@ def recorded_supply_factors(part_data: dict) -> list[dict]:
             "points": score,
         })
     return output
+
