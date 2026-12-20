@@ -2,7 +2,7 @@ import { loadSupabaseBrowserClient } from "@/lib/supabaseLoader";
 import { userFacingError } from "@/lib/display";
 import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
 import type { AdminHistory, HistoryBom } from "@/lib/adminIntelligence";
-import { takeHomeBootstrap, takeHomeSummaryBootstrap } from "@/lib/homeBootstrap";
+import { takeHomeBootstrap } from "@/lib/homeBootstrap";
 
 /** The deployed web service must set its matching API endpoint explicitly. */
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").trim().replace(/\/$/, "");
@@ -314,8 +314,7 @@ async function apiJsonNetwork<T>(
   // checked for expiry before dispatch. The API still verifies it. Avoid
   // loading the Auth SDK before consuming this already-running request.
   const bootstrap = initialToken && getSession()?.access_token === initialToken
-    ? path === "/workspace/home?view=dashboard" ? takeHomeBootstrap(initialToken)
-      : path === "/workspace/home?view=summary" ? takeHomeSummaryBootstrap(initialToken) : null
+    ? path === "/workspace/home?view=dashboard" ? takeHomeBootstrap(initialToken) : null
     : null;
   const earlyResponse = bootstrap ? await bootstrap : null;
   const token = earlyResponse ? initialToken : initialToken
