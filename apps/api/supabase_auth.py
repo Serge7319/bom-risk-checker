@@ -40,6 +40,8 @@ _ENTITLEMENT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _ENTITLEMENT_CACHE_LOCK = threading.RLock()
 _ENTITLEMENT_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="auth-entitlements")
 _ENTITLEMENT_INFLIGHT: dict[str, Future] = {}
+_AUTH_READ_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="auth-runtime")
+_AUTH_READ_SLOTS = threading.BoundedSemaphore(16)
 _MFA_FACTOR_CACHE_TTL_SECONDS = 5
 _MFA_FACTOR_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MFA_FACTOR_CACHE_LOCK = threading.RLock()
@@ -851,6 +853,7 @@ def ensure_owner_membership(
     allow_create: bool = False,
     accept_invites: str = "if_missing",
     prefer_invite_id: str | None = None,
+    identity_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Reuse a membership or provision an owner only when creation is explicitly allowed.
 
@@ -869,7 +872,8 @@ def ensure_owner_membership(
                 "CADIVOR_MIGRATION_DATABASE_URL is required for Supabase membership"
             )
     store = get_auth_store()
-    existing = store.membership_for_user(user_id)
+    existing = (identity_snapshot.get("membership") if identity_snapshot is not None
+                else store.membership_for_user(user_id))
     if accept_invites == "always" or (accept_invites == "if_missing" and not existing):
         accepted = _accept_invitations(
             user_id,
@@ -879,6 +883,7 @@ def ensure_owner_membership(
         )
         if accepted:
             existing = store.membership_for_user(user_id)
+            identity_snapshot = None
     if not existing and not allow_create:
         raise AuthError(
             "This account is not provisioned for Cadivor. Contact support for access.",
@@ -889,7 +894,8 @@ def ensure_owner_membership(
     if existing:
         workspace_id = str(existing["workspace_id"])
         existing_name = str(existing.get("workspace_name") or existing["workspace_id"])
-        account = store.find_user_by_email(email) or {}
+        account = ((identity_snapshot.get("account") if identity_snapshot is not None
+                    else store.find_user_by_email(email)) or {})
         stored_plan = (
             str(account.get("plan") or plan)
             if str(account.get("id") or "") == user_id
@@ -1295,13 +1301,27 @@ def logout(access_token: str) -> None:
         pass
 
 
+def _start_runtime_access(access_token: str) -> Future | None:
+    """Overlap the read-only account check with the identity query when capacity permits."""
+    if not _AUTH_READ_SLOTS.acquire(blocking=False):
+        return None
+    try:
+        future = _AUTH_READ_EXECUTOR.submit(require_active_account, access_token)
+    except BaseException:
+        _AUTH_READ_SLOTS.release()
+        raise
+    future.add_done_callback(lambda _: _AUTH_READ_SLOTS.release())
+    return future
+
+
 def resolve_bearer(access_token: str) -> AuthContext:
     _require_configured()
     if not access_token:
         raise AuthError("Missing bearer token")
     fingerprint = _token_fingerprint(access_token)
     store = get_auth_store()
-    if store.is_revoked(fingerprint):
+    read_snapshot = getattr(store, "auth_identity_snapshot", None)
+    if not callable(read_snapshot) and store.is_revoked(fingerprint):
         raise AuthError("Token revoked")
     client = _client()
     try:
@@ -1317,15 +1337,25 @@ def resolve_bearer(access_token: str) -> AuthContext:
     if not user_email_verified(user):
         raise AuthError("Verify your email address before using Cadivor", 403)
     _require_mfa_step_up(access_token, user_id, verified_user=user)
+    identity_snapshot = None
+    runtime_future = None
+    if callable(read_snapshot):
+        # Both reads are independent and read-only. No membership provisioning
+        # or billing request occurs until revocation has been checked.
+        runtime_future = _start_runtime_access(access_token)
+        identity_snapshot = read_snapshot(user_id, email, fingerprint)
+        if identity_snapshot.get("revoked"):
+            raise AuthError("Token revoked")
     # Billing and account-state reads are independent once Auth and MFA have
     # verified the token. Membership provisioning still follows the active check.
     entitlements_future = _start_entitlements(access_token)
-    runtime_access = require_active_account(access_token)
+    runtime_access = runtime_future.result() if runtime_future else require_active_account(access_token)
     membership = ensure_owner_membership(
         user_id=user_id,
         email=email,
         workspace_name=user_workspace_name(user),
         allow_create=signup_enabled() and not _is_google_user(user),
+        identity_snapshot=identity_snapshot,
     )
     # Trial / billing provisioning runs only on password sign-in, not here.
     entitlements = entitlements_future.result()

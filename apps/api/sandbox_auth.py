@@ -757,6 +757,30 @@ class _PostgresAuthStore:
 
         return psycopg.connect(self.database_url, row_factory=dict_row)
 
+    def auth_identity_snapshot(self, user_id: str, email: str, fingerprint: str) -> dict[str, Any]:
+        """Read revocation, active membership and account in one connection.
+
+        The caller must verify the Supabase user before using this snapshot.
+        Workspace selection follows membership_for_user exactly.
+        """
+        self.ensure_schema()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT EXISTS(SELECT 1 FROM migration_revoked_tokens WHERE jti = %s) AS revoked,
+                  (SELECT to_jsonb(m) FROM migration_workspace_members m
+                     LEFT JOIN migration_user_active_workspace a
+                       ON a.user_id = m.user_id AND a.workspace_id = m.workspace_id
+                    WHERE m.user_id = %s AND m.status = 'active'
+                    ORDER BY (a.workspace_id IS NOT NULL) DESC, m.created_at, m.workspace_id
+                    LIMIT 1) AS membership,
+                  (SELECT jsonb_build_object('id', u.id, 'plan', u.plan)
+                     FROM migration_users u WHERE u.email = %s) AS account
+                """,
+                (fingerprint, user_id, email.strip().lower()),
+            ).fetchone()
+            return dict(row)
+
     def ensure_schema(self) -> None:
         with _LOCK:
             if self._ready:
