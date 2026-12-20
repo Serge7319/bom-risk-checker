@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { getSession, LEGACY_SESSION_KEY, SESSION_KEY, type Session } from "@/lib/api";
-import { getSupabaseBrowserClient } from "@/lib/supabase";
+import { afterHomeReady, loadSupabaseBrowserClient } from "@/lib/supabaseLoader";
 
 type SessionState = { session: Session | null; initialized: boolean; reason?: string };
 const SessionContext = createContext<SessionState>({ session: null, initialized: false });
@@ -25,9 +25,12 @@ export function WorkspaceSessionProvider({ children }: { children: ReactNode }) 
   const signedIn = Boolean(state.session);
   useEffect(() => {
     if (!signedIn) return;
-    const client = getSupabaseBrowserClient();
-    if (!client) return;
-    const { data } = client.auth.onAuthStateChange((_event, authSession) => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    const cancel = afterHomeReady(() => {
+      void loadSupabaseBrowserClient().then(client => {
+        if (!active || !client) return;
+      const { data } = client.auth.onAuthStateChange((_event, authSession) => {
       window.setTimeout(() => {
         const current = getSession();
         if (!current) {
@@ -44,7 +47,10 @@ export function WorkspaceSessionProvider({ children }: { children: ReactNode }) 
         setState({ session: null, initialized: true, reason: "session-refresh" });
       }, 0);
     });
-    return () => data.subscription.unsubscribe();
+        unsubscribe = () => data.subscription.unsubscribe();
+      }).catch(() => undefined);
+    });
+    return () => { active = false; cancel(); unsubscribe?.(); };
   }, [signedIn]);
   const value = useMemo(() => state, [state]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
