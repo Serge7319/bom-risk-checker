@@ -21,10 +21,11 @@ export async function GET(request: Request): Promise<Response> {
   }
   const internal = apiBase(process.env.CADIVOR_INTERNAL_API_BASE, true);
   const publicBase = apiBase(process.env.NEXT_PUBLIC_API_BASE, false);
+  const view = new URL(request.url).searchParams.get("view") === "summary" ? "summary" : "dashboard";
   const bases = [...new Set([internal, publicBase].filter((base): base is string => Boolean(base)))];
   for (const base of bases) {
     try {
-      const upstream = await fetch(base + "/workspace/home?view=dashboard", {
+      const upstream = await fetch(base + "/workspace/home?view=" + view, {
         headers: { Authorization: authorization, Accept: "application/json" },
         cache: "no-store", redirect: "error",
         signal: AbortSignal.timeout(base === internal && publicBase !== internal ? 2500 : 5000),

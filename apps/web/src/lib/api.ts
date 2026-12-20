@@ -2,7 +2,7 @@ import { loadSupabaseBrowserClient } from "@/lib/supabaseLoader";
 import { userFacingError } from "@/lib/display";
 import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
 import type { AdminHistory, HistoryBom } from "@/lib/adminIntelligence";
-import { takeHomeBootstrap } from "@/lib/homeBootstrap";
+import { takeHomeBootstrap, takeHomeSummaryBootstrap } from "@/lib/homeBootstrap";
 
 /** The deployed web service must set its matching API endpoint explicitly. */
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").trim().replace(/\/$/, "");
@@ -313,8 +313,10 @@ async function apiJsonNetwork<T>(
   // The bootstrap token belongs to the current Cadivor session and was
   // checked for expiry before dispatch. The API still verifies it. Avoid
   // loading the Auth SDK before consuming this already-running request.
-  const bootstrap = path === "/workspace/home?view=dashboard" && initialToken &&
-    getSession()?.access_token === initialToken ? takeHomeBootstrap(initialToken) : null;
+  const bootstrap = initialToken && getSession()?.access_token === initialToken
+    ? path === "/workspace/home?view=dashboard" ? takeHomeBootstrap(initialToken)
+      : path === "/workspace/home?view=summary" ? takeHomeSummaryBootstrap(initialToken) : null
+    : null;
   const earlyResponse = bootstrap ? await bootstrap : null;
   const token = earlyResponse ? initialToken : initialToken
     ? await currentSupabaseAccessToken(initialToken) : undefined;
@@ -814,6 +816,14 @@ export async function analyzeBom(
   }
 }
 
+
+export async function fetchWorkspaceHomeSummary(token: string) {
+  return apiJson<{
+    ok: boolean;
+    metrics: Record<string, number>;
+    recent_analyses: Array<Record<string, unknown>>;
+  }>("/workspace/home?view=summary", { token });
+}
 
 export async function fetchWorkspaceHome(token: string) {
   return apiJson<{

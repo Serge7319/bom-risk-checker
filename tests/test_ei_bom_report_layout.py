@@ -809,7 +809,8 @@ class EngineeringIntelligenceLayoutTests(unittest.TestCase):
             parts=parts,
         )
         self.assertIn("Not recorded", html)
-        self.assertNotIn("0.0", html)
+        # Ignore fractional timestamps in supplier evidence.
+        self.assertNotRegex(html, r"\bUSD\s+0(?:\.0+)?\b")
         self.assertNotIn("$0.00", html)
         self.assertNotIn(">Best source<", html)
         self.assertIn("Saved distributor offer(s)", html)

@@ -8,10 +8,10 @@ import { LoadingCard } from "@/components/GapBanner";
 import dynamic from "next/dynamic";
 import { PrimaryLink, SecondaryLink } from "@/components/PageHeader";
 import { Shell } from "@/components/Shell";
-import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
+import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome, fetchWorkspaceHomeSummary } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
-import { useReleaseTiming } from "@/lib/releaseTiming";
+import { useHomeSummaryTiming, useReleaseTiming } from "@/lib/releaseTiming";
 import { notifyHomeReady } from "@/lib/supabaseLoader";
 import { useWorkspaceQuery, workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
 import { useQueryClient } from "@tanstack/react-query";
@@ -102,6 +102,8 @@ export default function HomePage() {
   useEffect(() => { performance.mark("cadivor:home-hydrated"); }, []);
   const homeQuery = useWorkspaceQuery(session, "/workspace/home?view=dashboard", fetchWorkspaceHome);
   const data = homeQuery.data as HomePayload | undefined;
+  const summaryQuery = useWorkspaceQuery(session, "/workspace/home?view=summary", fetchWorkspaceHomeSummary);
+  const displayData = data || summaryQuery.data;
   const busy = homeQuery.isPending;
   const error = homeQuery.error?.message || "";
   const queryClient = useQueryClient();
@@ -132,14 +134,15 @@ export default function HomePage() {
     return () => window.clearInterval(interval);
   }, []);
 
-  const latestAnalysis = data?.recent_analyses?.[0];
+  const latestAnalysis = displayData?.recent_analyses?.[0];
   const latestAnalysisId = String(latestAnalysis?.id || latestAnalysis?.analysis_id || "");
   const monitoringPath = "/tools/monitoring" + (latestAnalysisId ? "?analysis_id=" + encodeURIComponent(latestAnalysisId) : "");
-  const monitoringQuery = useWorkspaceQuery<MonitoringPayload>(data ? session : null, monitoringPath,
+  const monitoringQuery = useWorkspaceQuery<MonitoringPayload>(displayData ? session : null, monitoringPath,
     token => fetchMonitoring(token, latestAnalysisId || undefined));
   const monitoring = monitoringQuery.data || null;
-  const monitoringBusy = !data || monitoringQuery.isPending;
+  const monitoringBusy = !displayData || monitoringQuery.isPending;
 
+  useHomeSummaryTiming(Boolean(displayData));
   useReleaseTiming("/", Boolean(data) && !busy);
   useEffect(() => {
     if (!data || busy) return;
@@ -152,7 +155,7 @@ export default function HomePage() {
 
   if (!session) return <WorkspacePageSkeleton title="Home" />;
 
-  const metrics = data?.metrics || {};
+  const metrics = displayData?.metrics || {};
   const priorityRisks = data?.priority_risks || [];
   const recentAnalyses = data?.recent_analyses || [];
   const monitorMetrics = (monitoring?.metrics || {}) as Record<string, number>;
@@ -245,11 +248,10 @@ export default function HomePage() {
         </div>
       </header>
 
-      {busy ? <LoadingCard label="Loading your workspace…" /> : null}
+      {!displayData && busy ? <LoadingCard label="Loading your workspace…" /> : null}
       {error ? <div className="cv-error" role="alert">{error}</div> : null}
 
-      {!busy && data ? (
-        <>
+      {displayData ? (
           <div className="cv-home-dashboard-kpis" aria-label="Workspace summary">
             <Link prefetch={false} className="cv-home-dashboard-kpi" href="/reports" aria-label={`${Number(metrics.saved_boms || 0)} saved BOMs`}>
               <KpiCard layout="dashboard" icon="layers" iconTone="blue" label="Saved BOMs" value={Number(metrics.saved_boms || 0)} status={{ label: "Workspace", tone: "blue" }} detail={`${Number(metrics.active_projects || 0)} active projects`} />
@@ -258,13 +260,17 @@ export default function HomePage() {
               <KpiCard layout="dashboard" icon="chip" iconTone="green" label="Tracked components" value={monitoringBusy ? "…" : trackedParts} status={{ label: analysisId ? "Latest analysis" : "No saved analysis", tone: analysisId ? "blue" : "gray" }} detail={analysisId ? "Available to monitor" : "Analyze a BOM to get started"} />
             </Link>
             <Link prefetch={false} className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${alertCount} monitoring alerts to review`}>
-              <KpiCard layout="dashboard" icon="risk" iconTone="amber" label="Alerts to review" value={monitoringBusy ? "…" : alertCount} status={{ label: alertCount ? "Needs attention" : "No active alerts", tone: alertCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
+              <KpiCard layout="dashboard" icon="risk" iconTone="amber" label="Alerts to review" value={monitoringBusy ? "…" : alertCount} status={{ label: monitoringBusy ? "Loading" : alertCount ? "Needs attention" : "No active alerts", tone: monitoringBusy ? "gray" : alertCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
             </Link>
             <Link prefetch={false} className="cv-home-dashboard-kpi" href={monitoringHref} aria-label={`${lifecycleCount} lifecycle flags`}>
-              <KpiCard layout="dashboard" icon="flag" iconTone="purple" label="Lifecycle flags" value={monitoringBusy ? "…" : lifecycleCount} status={{ label: lifecycleCount ? "Changes detected" : "No changes", tone: lifecycleCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
+              <KpiCard layout="dashboard" icon="flag" iconTone="purple" label="Lifecycle flags" value={monitoringBusy ? "…" : lifecycleCount} status={{ label: monitoringBusy ? "Loading" : lifecycleCount ? "Changes detected" : "No changes", tone: monitoringBusy ? "gray" : lifecycleCount ? "amber" : "green" }} detail="Signals in the latest analysis" />
             </Link>
           </div>
+      ) : null}
 
+      {displayData && busy ? <LoadingCard label="Loading evidence and review queue…" /> : null}
+      {!busy && data ? (
+        <>
           <div className="cv-home-dashboard-primary-grid">
             <section className="cv-card pad cv-home-dashboard-alerts" aria-labelledby="home-attention-title">
               <div className="cv-home-section-heading">

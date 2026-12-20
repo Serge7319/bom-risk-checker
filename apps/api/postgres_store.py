@@ -1540,6 +1540,26 @@ class PostgresWorkspaceStore:
             for project in projects
         ]
 
+    def home_dashboard_overview(self, *, workspace_id: str):
+        """Return the first paint's counts and latest report identity without loading BOM evidence."""
+        wid = self._require_workspace(workspace_id)
+        return self._home_snapshot_rows(
+            """
+            SELECT
+              (SELECT count(*) FROM migration_analyses WHERE workspace_id = %s) AS saved_analyses,
+              (SELECT count(*) FROM migration_boms b JOIN migration_projects p
+                 ON p.id = b.project_id AND p.workspace_id = b.workspace_id
+               WHERE b.workspace_id = %s) AS saved_boms,
+              (SELECT count(DISTINCT p.id) FROM migration_projects p JOIN migration_boms b
+                 ON b.project_id = p.id AND b.workspace_id = p.workspace_id
+               WHERE p.workspace_id = %s) AS active_projects,
+              (SELECT jsonb_build_object('id', id, 'analysis_id', id, 'project_name', project_name,
+                       'bom_name', bom_name, 'filename', filename, 'created_at', created_at)
+               FROM migration_analyses WHERE workspace_id = %s
+               ORDER BY created_at DESC LIMIT 1) AS latest
+            """, (wid, wid, wid, wid),
+        )[0]
+
     def home_dashboard_snapshot(self, *, workspace_id: str):
         """Fetch Home's summaries, recent part evidence and project index in one round trip."""
         wid = self._require_workspace(workspace_id)

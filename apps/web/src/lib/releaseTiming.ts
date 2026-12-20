@@ -98,3 +98,27 @@ export function measureSimulationChange(path: string, control: string): void {
     }));
   }));
 }
+
+/** Measure the first usable workspace summary separately from the full evidence view. */
+export function useHomeSummaryTiming(ready: boolean): void {
+  useLayoutEffect(() => {
+    if (!ready || !enabled()) return;
+    let second = 0;
+    const first = window.requestAnimationFrame(() => {
+      second = window.requestAnimationFrame(() => {
+        const mark = performance.getEntriesByName("cadivor:sidebar:/", "mark").at(-1);
+        const readyMs = Math.round(performance.now() - (mark?.startTime || 0));
+        performance.mark("cadivor:home-summary-ready");
+        console.info("[cadivor-release-timing]", JSON.stringify({ kind: "home-summary", readyMs }));
+        if (!mark) {
+          const panel = document.getElementById("cadivor-home-summary-timing") || document.createElement("output");
+          panel.id = "cadivor-home-summary-timing";
+          panel.style.cssText = "position:fixed;bottom:48px;right:12px;z-index:9999;background:#0f172a;color:white;padding:8px 12px;border-radius:8px;font:12px monospace";
+          panel.textContent = `Home summary: ${readyMs}ms`;
+          if (!panel.isConnected) document.body.appendChild(panel);
+        }
+      });
+    });
+    return () => { window.cancelAnimationFrame(first); window.cancelAnimationFrame(second); };
+  }, [ready]);
+}
