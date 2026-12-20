@@ -1512,25 +1512,66 @@ class PostgresWorkspaceStore:
             for project in projects
         ]
 
-    def home_project_index(self, *, workspace_id: str) -> list[dict[str, Any]]:
-        """Read only the fields Home needs to count visible projects and BOMs."""
+    def home_dashboard_snapshot(self, *, workspace_id: str):
+        """Fetch Home's summaries, recent part evidence and project index in one round trip."""
         wid = self._require_workspace(workspace_id)
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT p.id AS project_id, b.id AS bom_id, b.latest_analysis_id
-                FROM migration_projects p
-                LEFT JOIN migration_boms b ON b.project_id = p.id AND b.workspace_id = p.workspace_id
+                WITH summaries AS MATERIALIZED (
+                  SELECT a.id, a.workspace_id, a.project_id, a.bom_id, a.revision_id,
+                         a.project_name, a.bom_name, a.revision, a.filename, a.created_at,
+                         a.updated_at, a.health_score, a.health_status, a.high_risk_count,
+                         a.medium_risk_count, a.low_risk_count, a.total_parts, a.mode,
+                         a.has_hierarchy, a.top_rolled_risk, p.name AS project_label,
+                         r.payload->>'summary_message' AS summary_message,
+                         r.payload->>'needs_verification_count' AS needs_verification_count
+                  FROM migration_analyses a
+                  LEFT JOIN migration_projects p ON p.id = a.project_id AND p.workspace_id = a.workspace_id
+                  LEFT JOIN migration_reports r ON r.id = a.id AND r.workspace_id = a.workspace_id
+                  WHERE a.workspace_id = %s
+                ), latest AS (
+                  SELECT id FROM summaries ORDER BY created_at DESC LIMIT 12
+                )
+                SELECT 'summary' AS kind, to_jsonb(s) AS payload, s.created_at AS sort_time
+                FROM summaries s
+                UNION ALL
+                SELECT 'parts', jsonb_build_object('id', r.id, 'parts', r.payload->'parts'), NULL::timestamptz
+                FROM migration_reports r JOIN latest l ON l.id = r.id WHERE r.workspace_id = %s
+                UNION ALL
+                SELECT 'project', jsonb_build_object('project_id', p.id, 'bom_id', b.id,
+                       'latest_analysis_id', b.latest_analysis_id), NULL::timestamptz
+                FROM migration_projects p LEFT JOIN migration_boms b
+                  ON b.project_id = p.id AND b.workspace_id = p.workspace_id
                 WHERE p.workspace_id = %s
-                """, (wid,),
+                ORDER BY sort_time DESC NULLS LAST, kind
+                """, (wid, wid, wid),
             ).fetchall()
+        reports, parts = [], []
         projects: dict[str, dict[str, Any]] = {}
+        filenames: dict[str, Any] = {}
         for row in rows:
-            project = projects.setdefault(str(row["project_id"]), {"id": str(row["project_id"]), "boms": [], "bom_count": 0})
-            if row["bom_id"]:
-                project["boms"].append({"id": str(row["bom_id"]), "latest_analysis_id": row["latest_analysis_id"]})
-                project["bom_count"] += 1
-        return list(projects.values())
+            payload = row["payload"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if row["kind"] == "summary":
+                payload["analysis_id"] = payload["id"]
+                filenames[str(payload["id"])] = payload.get("filename")
+                reports.append(payload)
+            elif row["kind"] == "parts":
+                aid = str(payload["id"])
+                for part in payload.get("parts") or []:
+                    if isinstance(part, dict):
+                        parts.append({**part, "analysis_id": aid, "workspace_id": wid,
+                                      "filename": part.get("filename", filenames.get(aid) or "bom.csv")})
+            elif row["kind"] == "project":
+                pid = str(payload["project_id"])
+                project = projects.setdefault(pid, {"id": pid, "boms": [], "bom_count": 0})
+                if payload.get("bom_id"):
+                    project["boms"].append({"id": str(payload["bom_id"]),
+                                           "latest_analysis_id": payload.get("latest_analysis_id")})
+                    project["bom_count"] += 1
+        return reports, parts, list(projects.values())
 
     def _bom_summary(self, conn, bom: dict[str, Any]) -> dict[str, Any]:
         analysis_id = bom.get("latest_analysis_id")
@@ -1713,7 +1754,6 @@ class PostgresWorkspaceStore:
     def analyses_and_parts(
         self, *, workspace_id: str, analysis_id: str | None = None,
         summary_rows: list[dict[str, Any]] | None = None,
-        parts_only: bool = False,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         wid = self._require_workspace(workspace_id)
         if summary_rows is None:
@@ -1735,12 +1775,7 @@ class PostgresWorkspaceStore:
             return [], []
 
         with self._connect() as conn:
-            if parts_only and not analysis_id:
-                report_rows = conn.execute(
-                    "SELECT id, payload->'parts' AS parts FROM migration_reports WHERE workspace_id = %s AND id = ANY(%s)",
-                    (wid, selected_ids),
-                ).fetchall()
-            elif analysis_id:
+            if analysis_id:
                 report_rows = conn.execute(
                     "SELECT id, payload FROM migration_reports WHERE workspace_id = %s AND id = %s",
                     (wid, analysis_id),
@@ -1753,14 +1788,6 @@ class PostgresWorkspaceStore:
 
         reports_by_id: dict[str, dict[str, Any]] = {}
         for row in report_rows:
-            if parts_only and not analysis_id:
-                aid = str(row["id"])
-                parts = row.get("parts")
-                if isinstance(parts, str):
-                    parts = json.loads(parts)
-                reports_by_id[aid] = {"id": aid, "filename": summaries.get(aid, {}).get("filename"),
-                                      "parts": parts if isinstance(parts, list) else []}
-                continue
             payload = row["payload"]
             if isinstance(payload, str):
                 payload = json.loads(payload)
