@@ -69,6 +69,7 @@ test("async bootstrap matches the inline fallback and starts only once", () => {
     fetch: (...args) => { calls.push(args); return Promise.resolve({ ok: true }); },
   };
   vm.runInNewContext(staticScript, context);
+  delete window.__cadivorHomeBootstrap; // The consumer may run before the async script.
   vm.runInNewContext(homeBootstrapScript("https://api.cadivor.com", false), context);
   assert.equal(calls.length, 1);
 });
