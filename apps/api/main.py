@@ -8886,6 +8886,7 @@ async def api_lifespan(app):
             if database_url:
                 await asyncio.to_thread(warm_home_read_pool, database_url)
                 await asyncio.to_thread(get_store)
+                await asyncio.to_thread(lambda: get_auth_store().ensure_schema())
         except Exception:  # noqa: BLE001
             # The normal request path can still open a connection on demand.
             logging.warning("Home read pool warm-up failed; using on-demand connections.")
