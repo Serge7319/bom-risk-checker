@@ -14,6 +14,7 @@ def test_reused_risk_assessments_match_home_results():
     assessments = [calculate_risk(part) for part in parts]
     assert assess_saved_report(report, assessments=assessments) == assess_saved_report(report)
     assert current_priority_items(report, assessments=assessments) == current_priority_items(report)
+    assert current_priority_items(report, assessments=assessments, limit=1) == current_priority_items(report)[:1]
     assert assess_saved_report(report, assessments=[]) == assess_saved_report(report)
 
 
