@@ -5,17 +5,23 @@ import { useCallback, useEffect, useState } from "react";
 import { Icon } from "@/components/Icons";
 import { KpiCard } from "@/components/KpiCard";
 import { LoadingCard } from "@/components/GapBanner";
-import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
+import dynamic from "next/dynamic";
 import { PrimaryLink, SecondaryLink } from "@/components/PageHeader";
 import { Shell } from "@/components/Shell";
 import { fetchMonitoring, fetchPlanUsage, fetchWorkspaceHome } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import { useRequireSession } from "@/lib/session";
 import { useReleaseTiming } from "@/lib/releaseTiming";
+import { notifyHomeReady } from "@/lib/supabaseLoader";
 import { useWorkspaceQuery, workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
 import { useQueryClient } from "@tanstack/react-query";
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import "./home-dashboard-fixes.css";
+
+const MonitoringSettingsDialog = dynamic(
+  () => import("@/components/MonitoringSettingsDialog").then(module => module.MonitoringSettingsDialog),
+  { ssr: false },
+);
 
 type HomePayload = {
   ok: boolean;
@@ -93,6 +99,7 @@ function exportCreditUsage(history: Array<{ month: string; used: number }>) {
 
 export default function HomePage() {
   const session = useRequireSession();
+  useEffect(() => { performance.mark("cadivor:home-hydrated"); }, []);
   const homeQuery = useWorkspaceQuery(session, "/workspace/home?view=dashboard", fetchWorkspaceHome);
   const data = homeQuery.data as HomePayload | undefined;
   const busy = homeQuery.isPending;
@@ -134,6 +141,14 @@ export default function HomePage() {
   const monitoringBusy = !data || monitoringQuery.isPending;
 
   useReleaseTiming("/", Boolean(data) && !busy);
+  useEffect(() => {
+    if (!data || busy) return;
+    let second = 0;
+    const first = window.requestAnimationFrame(() => {
+      second = window.requestAnimationFrame(notifyHomeReady);
+    });
+    return () => { window.cancelAnimationFrame(first); window.cancelAnimationFrame(second); };
+  }, [data, busy]);
 
   if (!session) return <WorkspacePageSkeleton title="Home" />;
 
@@ -478,7 +493,7 @@ export default function HomePage() {
         </>
       ) : null}
 
-      <MonitoringSettingsDialog
+      {settingsOpen && <MonitoringSettingsDialog
         open={settingsOpen}
         session={session}
         analysisId={analysisId || undefined}
@@ -486,7 +501,7 @@ export default function HomePage() {
         onSaved={() => {
           if (accessToken) void fetchMonitoring(accessToken, analysisId || undefined).then(result => queryClient.setQueryData(workspaceQueryKey(session, monitoringPath), result)).catch(() => undefined);
         }}
-      />
+      />}
     </Shell>
   );
 }
