@@ -4,7 +4,7 @@ begin;
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;
-\ir ../../supabase/migrations/20261221110000_security_rate_limits.sql
+\ir ../../supabase/migrations/20261221160445_security_rate_limits.sql
 do $$ begin
   if has_function_privilege('anon', 'public.cadivor_rate_limit_hit(text,text,integer,integer)', 'execute')
      or has_function_privilege('authenticated', 'public.cadivor_rate_limit_hit(text,text,integer,integer)', 'execute')
