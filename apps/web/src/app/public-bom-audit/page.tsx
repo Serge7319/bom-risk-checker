@@ -395,6 +395,10 @@ function PublicBomAuditInner() {
                   <span className="cv-small-note">CSV or XLSX · max 1 MB</span>
                 )}
               </label>
+              <p className="cv-small-note" data-testid="public-upload-privacy">
+                Your upload is used to generate this audit. Part details may be sent to configured supplier services for evidence checks. Public audit results are scheduled for deletion after 30 days.{" "}
+                <a href="https://www.cadivor.com/security/" target="_blank" rel="noopener noreferrer">Security and data handling</a>
+              </p>
               {error ? <div className="cv-error">{error}</div> : null}
               {error === PUBLIC_BOM_LIMIT_MESSAGE ? (
                 <p className="cv-small-note">
