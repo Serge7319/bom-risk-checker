@@ -725,6 +725,11 @@ def test_production_signup_redirect_uses_app_cadivor_login(
 def test_expired_trial_is_read_only_for_new_bom_analysis(
     supabase_client: TestClient, monkeypatch: pytest.MonkeyPatch,
 ):
+    # This unit test exercises the limit response without contacting the purchase service.
+    monkeypatch.setattr(
+        "apps.api.one_time_report_service.request_action",
+        lambda **_kwargs: ({"ok": False}, 503),
+    )
     def _expired_entitlement(*, action: str, **_kwargs):
         if action == "entitlements":
             return {
