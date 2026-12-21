@@ -1,6 +1,8 @@
 """Authenticated BOM report exports for the Next.js workspace app."""
 from __future__ import annotations
 
+from src.spreadsheet_safety import safe_spreadsheet_value as _safe_spreadsheet_value
+
 import csv
 import re
 from io import BytesIO, StringIO
@@ -141,13 +143,6 @@ def _user_label(value: Any, fallback: str) -> str:
     if not raw or _OPAQUE_IDENTIFIER.fullmatch(raw):
         return fallback
     return _user_text(raw) or fallback
-
-
-def _safe_spreadsheet_value(value: Any) -> Any:
-    """Keep untrusted BOM text from being evaluated as a spreadsheet formula."""
-    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-        return "'" + value
-    return value
 
 
 _XLSX_NUMERIC_FIELDS = {

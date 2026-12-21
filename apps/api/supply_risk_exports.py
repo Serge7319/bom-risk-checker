@@ -1,6 +1,8 @@
 """Excel and PDF exports for saved-evidence supply readiness scenarios."""
 from __future__ import annotations
 
+from src.spreadsheet_safety import safe_spreadsheet_value
+
 from io import BytesIO
 import re
 from typing import Any
@@ -19,9 +21,7 @@ def _cell(value: Any) -> Any:
         return ""
     if isinstance(value, (dict, list, tuple)):
         value = "; ".join(map(str, value)) if not isinstance(value, dict) else str(value)
-    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-        return "'" + value
-    return value
+    return safe_spreadsheet_value(value)
 
 
 def _filename(value: Any, extension: str) -> str:

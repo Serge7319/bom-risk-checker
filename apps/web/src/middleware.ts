@@ -41,6 +41,20 @@ function routeRequest(request: NextRequest) {
   return NextResponse.redirect(target);
 }
 
+function secureResponse(response: NextResponse, publicAudit: boolean) {
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (!publicAudit) response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set(
+    "Content-Security-Policy",
+    publicAudit
+      ? "frame-ancestors 'self' https://cadivor.com https://www.cadivor.com https://*.cadivor.pages.dev"
+      : "frame-ancestors 'none'",
+  );
+  return response;
+}
+
 export function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname.replace(/\/$/, "") || "/";
   const publicAudit = pathname === "/public-bom-audit" || pathname === "/free-audit";
@@ -50,16 +64,9 @@ export function middleware(request: NextRequest) {
     const audit = new URL("/public-bom-audit", request.url);
     audit.searchParams.set("embed", "true");
     audit.searchParams.set("source", "free-audit-page");
-    return NextResponse.redirect(audit);
+    return secureResponse(NextResponse.redirect(audit), false);
   }
-  const response = routeRequest(request);
-  response.headers.set(
-    "Content-Security-Policy",
-    publicAudit
-      ? "frame-ancestors 'self' https://cadivor.com https://www.cadivor.com https://*.cadivor.pages.dev"
-      : "frame-ancestors 'none'",
-  );
-  return response;
+  return secureResponse(routeRequest(request), publicAudit);
 }
 
 export const config = {

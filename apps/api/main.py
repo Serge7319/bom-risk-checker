@@ -264,6 +264,15 @@ def _auth_context(
         return None, _json({"detail": exc.detail}, exc.status_code)
     payload = ctx.as_dict()
     if (
+        _use_supabase_auth()
+        and request.url.path.startswith("/admin/")
+        and payload.get("platform_role") == "admin"
+    ):
+        try:
+            supabase_auth.require_admin_assurance(token)
+        except AuthError as exc:
+            return None, _json({"detail": exc.detail, "code": "admin_mfa_required"}, exc.status_code)
+    if (
         enforce_maintenance
         and _use_supabase_auth()
         and payload.get("maintenance_mode") is True

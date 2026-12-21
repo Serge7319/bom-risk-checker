@@ -2156,6 +2156,7 @@ class EngineeringAI:
         )
         payload = {
             "model": self.model,
+            "store": False,
             "instructions": _system_instruction(detailed=detailed, datasheet_qa=datasheet_qa),
             "input": [
                 {
