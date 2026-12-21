@@ -1652,7 +1652,7 @@ export default function Page() {
                           Scan this code with your authenticator app. Keep the setup secret private.
                         </p>
                         <img
-                          src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(mfaSetup.qrCode)}`}
+                          src={mfaSetup.qrCode}
                           alt="Authenticator app setup QR code"
                           width={180}
                           height={180}
