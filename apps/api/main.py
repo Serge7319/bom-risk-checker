@@ -74,7 +74,7 @@ from apps.api.sandbox_auth import (  # noqa: E402
     resolve_bearer as sandbox_resolve_bearer,
     sandbox_jwt_permitted,
 )
-from apps.api import supabase_auth  # noqa: E402
+from apps.api import supabase_auth, security_limits  # noqa: E402
 from apps.api import admin_intelligence  # noqa: E402
 from apps.api import revision_preflight  # noqa: E402
 from apps.api.workspace_store import (  # noqa: E402
@@ -481,13 +481,40 @@ def health(_: Request) -> JSONResponse:
     )
 
 
+def _security_limit_response(bucket: str, identity: str, limit: int, window: int):
+    try:
+        if security_limits.allowed(bucket, identity, limit, window):
+            return None
+    except security_limits.RateLimitUnavailable:
+        logging.warning("security_rate_limit_unavailable bucket=%s", bucket)
+        return _json({"detail": "Security checks are temporarily unavailable. Please try again."}, 503)
+    return _json({"detail": "Too many requests. Please try again later."}, 429)
+
+
+async def _security_ip_limit(request: Request, bucket: str, limit: int, window: int):
+    if not _use_supabase_auth():
+        return None
+    return await run_in_threadpool(
+        _security_limit_response, bucket, "ip:" + security_limits.client_address(request), limit, window
+    )
+
+
 async def auth_login(request: Request) -> JSONResponse:
+    denied = await _security_ip_limit(request, "login-ip", 30, 300)
+    if denied is not None:
+        return denied
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
         return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Invalid JSON"}, 400)
     email = str(body.get("email") or "").strip().lower()
     password = str(body.get("password") or "")
+    if _use_supabase_auth() and email:
+        denied = await run_in_threadpool(_security_limit_response, "login-account", "email:" + email[:320], 10, 600)
+        if denied is not None:
+            return denied
     # Client may send workspace_id; it is ignored — membership decides.
     requested_ws = body.get("workspace_id")
     try:
@@ -661,6 +688,9 @@ async def auth_google_signup_complete(request: Request) -> JSONResponse:
 async def auth_signup(request: Request) -> JSONResponse:
     if not _use_supabase_auth() or not supabase_auth.signup_enabled():
         return _json({"detail": "Self-serve signup is not enabled"}, 503)
+    denied = await _security_ip_limit(request, "signup-ip", 5, 600)
+    if denied is not None:
+        return denied
     # Rate-limit before any consent write so retries cannot flood the audit log.
     if _throttled(request, "signup", limit=5, window=600):
         return _json(
@@ -5906,6 +5936,11 @@ def _developer_api_key_context(request: Request) -> tuple[dict[str, Any] | None,
     api_key = candidate or str(request.headers.get("x-api-key") or "").strip()
     if not api_key or not api_key.startswith("cdv_live_"):
         return None, _json({"detail": "A valid Cadivor API key is required."}, 401)
+    denied = _security_limit_response(
+        "developer-ip", "ip:" + security_limits.client_address(request), 1200, 60
+    )
+    if denied is not None:
+        return None, denied
     try:
         result, status = subscription_billing_service.request_public_action(
             action="developer_api_key_resolve",
@@ -5928,6 +5963,9 @@ def _developer_api_key_context(request: Request) -> tuple[dict[str, Any] | None,
         return None, _json({"detail": "Workspace access could not be checked."}, 503)
     if not membership:
         return None, _json({"detail": "This API key no longer has active workspace access."}, 403)
+    denied = _security_limit_response("developer-key", "key:" + key_id, 180, 60)
+    if denied is not None:
+        return None, denied
     if _throttled(request, "developer-api", limit=180, window=60, identity=key_id):
         return None, _json({"detail": "API request rate limit reached. Retry shortly."}, 429)
     credits = result.get("usage_credits")
@@ -8461,6 +8499,9 @@ async def auth_invitation_signup(request: Request) -> JSONResponse:
     """
     if not _use_supabase_auth() or not supabase_auth.supabase_auth_configured():
         return _json({"detail": "Invitation account creation is not available"}, 503)
+    denied = await _security_ip_limit(request, "invite-signup-ip", 5, 600)
+    if denied is not None:
+        return denied
     if _throttled(request, "invite-signup", limit=5):
         return _json({"detail": "Too many requests. Try again shortly."}, 429)
     body, bad = await _read_json_object(request)
@@ -8519,11 +8560,19 @@ async def auth_invitation_signup(request: Request) -> JSONResponse:
 async def auth_password_reset_request(request: Request) -> JSONResponse:
     if not _use_supabase_auth() or not supabase_auth.supabase_auth_configured():
         return _json({"detail": "Password reset is not available"}, 503)
+    denied = await _security_ip_limit(request, "password-reset-ip", 5, 600)
+    if denied is not None:
+        return denied
     if _throttled(request, "password-reset", limit=5):
         return _json({"detail": "Too many requests. Try again shortly."}, 429)
     body, bad = await _read_json_object(request)
     if bad is not None or body is None:
         return bad or _json({"detail": "Invalid JSON"}, 400)
+    email = str(body.get("email") or "").strip().lower()
+    if email:
+        denied = await run_in_threadpool(_security_limit_response, "password-reset-account", "email:" + email[:320], 3, 900)
+        if denied is not None:
+            return denied
     redirect_to = supabase_auth.web_redirect_url(_web_origin(request), "/reset-password", _origins)
     try:
         await run_in_threadpool(
@@ -8547,6 +8596,9 @@ async def auth_password_reset_request(request: Request) -> JSONResponse:
 async def auth_password_reset_complete(request: Request) -> JSONResponse:
     if not _use_supabase_auth() or not supabase_auth.supabase_auth_configured():
         return _json({"detail": "Password reset is not available"}, 503)
+    denied = await _security_ip_limit(request, "password-reset-complete-ip", 10, 600)
+    if denied is not None:
+        return denied
     if _throttled(request, "password-reset-complete", limit=10):
         return _json({"detail": "Too many requests. Try again shortly."}, 429)
     body, bad = await _read_json_object(request)
@@ -8571,6 +8623,11 @@ async def auth_password_change(request: Request) -> JSONResponse:
         return denied or _json({"detail": "Unauthorized"}, 401)
     if not _use_supabase_auth():
         return _json({"detail": "Password changes are managed by Supabase Auth only"}, 409)
+    denied = await run_in_threadpool(
+        _security_limit_response, "password-change-user", "user:" + str(ctx["user_id"]), 10, 600
+    )
+    if denied is not None:
+        return denied
     body, bad = await _read_json_object(request)
     if bad is not None or body is None:
         return bad or _json({"detail": "Invalid JSON"}, 400)

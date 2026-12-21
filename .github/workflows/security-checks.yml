@@ -39,7 +39,7 @@ jobs:
       - name: Run security regression tests
         run: |
           python -m pip install -r requirements.txt pytest
-          python -m pytest -q tests/test_security_hardening.py
+          python -m pytest -q tests/test_security_hardening.py tests/test_remaining_security.py tests/test_supabase_auth.py
 
   database-regression:
     runs-on: ubuntu-latest
@@ -60,7 +60,9 @@ jobs:
       - name: Verify admin assurance migration
         env:
           PGPASSWORD: local_test_only
-        run: psql -h localhost -U postgres -d postgres -f tests/sql/admin_aal2.sql
+        run: |
+          psql -h localhost -U postgres -d postgres -f tests/sql/admin_aal2.sql
+          psql -h localhost -U postgres -d postgres -f tests/sql/security_rate_limits.sql
 
   dependencies:
     runs-on: ubuntu-latest
@@ -74,13 +76,12 @@ jobs:
           node-version: "22"
       - name: Audit Python dependencies
         id: python_audit
-        continue-on-error: true
         run: |
           python -m pip install pip-audit
           pip-audit -r requirements.txt --format json --output python-audit.json
       - name: Audit web dependencies
         id: node_audit
-        continue-on-error: true
+        if: always()
         working-directory: apps/web
         run: npm audit --audit-level=high --json > ../../node-audit.json
       - name: Summarize dependency audit
@@ -102,3 +103,19 @@ jobs:
             python-audit.json
             node-audit.json
           if-no-files-found: warn
+
+  web-regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: node --test tests/*.test.mjs scripts/copy_text.test.mjs
