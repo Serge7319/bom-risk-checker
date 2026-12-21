@@ -6,6 +6,8 @@ a certification or an approved regulatory artifact.
 """
 from __future__ import annotations
 
+from src.spreadsheet_safety import safe_spreadsheet_value
+
 import csv
 from io import StringIO
 from typing import Any
@@ -54,7 +56,7 @@ def _cell(value: Any) -> str:
     else:
         text = str(value)
     # Keep untrusted record text from becoming a spreadsheet formula.
-    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+    return safe_spreadsheet_value(text)
 
 
 def build_decision_record_export(records: list[dict[str, Any]], template: str) -> bytes:

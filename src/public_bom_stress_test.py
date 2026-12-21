@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from src.spreadsheet_safety import safe_spreadsheet_value
+
 import csv
 import hashlib
 import hmac
@@ -1277,10 +1279,7 @@ def export_verified_report(
 
 
 def _safe_export_cell(value: Any) -> Any:
-    """Keep supplier-provided text from becoming a formula in spreadsheet apps."""
-    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-        return "'" + value
-    return value
+    return safe_spreadsheet_value(value)
 
 
 AUDIT_EXPORT_COLUMNS = (

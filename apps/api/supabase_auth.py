@@ -340,6 +340,15 @@ def _verified_jwt_claims(access_token: str) -> dict[str, Any]:
     return claims if isinstance(claims, dict) else {}
 
 
+def require_admin_assurance(access_token: str) -> None:
+    """Require aal2 for privileged operations after Supabase validates the token."""
+    if _verified_jwt_claims(access_token).get("aal") != "aal2":
+        raise AuthError(
+            "Two-step verification is required for admin access. Set it up in Settings → Security, then sign in again.",
+            403,
+        )
+
+
 def _mfa_factor_rows(
     access_token: str,
     user_id: str,

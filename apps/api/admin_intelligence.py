@@ -8,6 +8,7 @@ from typing import Any
 
 from apps.api import supabase_auth, workspace_store
 from apps.api.json_safe import json_safe
+from src.spreadsheet_safety import safe_spreadsheet_value
 
 LOG = logging.getLogger(__name__)
 CLIENT_EVENTS = {"page_view", "page_duration", "feature_opened"}
@@ -31,9 +32,7 @@ def safe_page(page: str) -> str:
 
 
 def csv_cell(value: Any) -> Any:
-    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
-        return "'" + value
-    return value
+    return safe_spreadsheet_value(value)
 
 
 def acquisition_source(identity: dict[str, Any], audits: list[dict[str, Any]]) -> str:

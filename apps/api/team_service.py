@@ -16,6 +16,8 @@ Streamlit's Supabase ``workspace_*`` tables are not read or written here.
 """
 from __future__ import annotations
 
+from src.spreadsheet_safety import safe_spreadsheet_value
+
 import hashlib
 import csv
 import json
@@ -937,10 +939,7 @@ def export_activity_csv(ctx: dict[str, Any]) -> bytes:
             "Summary": row.get("summary") or "",
             "Metadata": json.dumps(metadata, sort_keys=True, ensure_ascii=False, default=str),
         }
-        for key, value in values.items():
-            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-                values[key] = "'" + value
-        writer.writerow(values)
+        writer.writerow({key: safe_spreadsheet_value(value) for key, value in values.items()})
     return output.getvalue().encode("utf-8-sig")
 
 

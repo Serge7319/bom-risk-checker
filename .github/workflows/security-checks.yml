@@ -1,0 +1,83 @@
+name: Security checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan changed commits for secrets
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 git --redact --no-banner --log-opts="$BASE_SHA..$HEAD_SHA" /repo
+          else
+            docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 dir --redact --no-banner /repo
+          fi
+
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run security regression tests
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python -m pytest -q tests/test_security_hardening.py
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Audit Python dependencies
+        id: python_audit
+        continue-on-error: true
+        run: |
+          python -m pip install pip-audit
+          pip-audit -r requirements.txt --format json --output python-audit.json
+      - name: Audit web dependencies
+        id: node_audit
+        continue-on-error: true
+        working-directory: apps/web
+        run: npm audit --audit-level=high --json > ../../node-audit.json
+      - name: Summarize dependency audit
+        if: always()
+        env:
+          PYTHON_OUTCOME: ${{ steps.python_audit.outcome }}
+          NODE_OUTCOME: ${{ steps.node_audit.outcome }}
+        run: |
+          echo "Python audit: $PYTHON_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          echo "Web audit: $NODE_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PYTHON_OUTCOME" != success ] || [ "$NODE_OUTCOME" != success ]; then
+            echo "Review the audit artifacts for vulnerabilities or scan errors." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-audit
+          path: |
+            python-audit.json
+            node-audit.json
+          if-no-files-found: warn
