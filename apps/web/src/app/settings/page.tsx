@@ -490,7 +490,7 @@ export default function Page() {
     try {
       const result = await client.auth.mfa.enroll({
         factorType: "totp",
-        friendlyName: "Cadivor authenticator",
+        friendlyName: `Cadivor ${mfaFactors.length ? "backup " : ""}authenticator ${crypto.randomUUID().slice(0, 8)}`,
       });
       if (result.error) throw result.error;
       const qrCode = result.data.totp?.qr_code;
@@ -1652,7 +1652,7 @@ export default function Page() {
                           Scan this code with your authenticator app. Keep the setup secret private.
                         </p>
                         <img
-                          src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(mfaSetup.qrCode)}`}
+                          src={mfaSetup.qrCode}
                           alt="Authenticator app setup QR code"
                           width={180}
                           height={180}
