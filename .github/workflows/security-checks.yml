@@ -39,7 +39,7 @@ jobs:
       - name: Run security regression tests
         run: |
           python -m pip install -r requirements.txt pytest
-          python -m pytest -q tests/test_security_hardening.py
+          python -m pytest -q tests/test_security_hardening.py tests/test_remaining_security.py
 
   database-regression:
     runs-on: ubuntu-latest
@@ -60,7 +60,9 @@ jobs:
       - name: Verify admin assurance migration
         env:
           PGPASSWORD: local_test_only
-        run: psql -h localhost -U postgres -d postgres -f tests/sql/admin_aal2.sql
+        run: |
+          psql -h localhost -U postgres -d postgres -f tests/sql/admin_aal2.sql
+          psql -h localhost -U postgres -d postgres -f tests/sql/security_rate_limits.sql
 
   dependencies:
     runs-on: ubuntu-latest

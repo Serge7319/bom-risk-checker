@@ -1032,6 +1032,7 @@ def signup(
     email_n, workspace_n, captcha_token = validate_signup_fields(
         email, password, workspace_name, captcha_token=captcha_token
     )
+    _validate_new_password(password)
     from src.signup_intent import standard_trial_signup_metadata
 
     user_metadata: dict[str, Any] = {
@@ -1493,8 +1494,7 @@ def signup_for_invitation(
     invite = team_service.valid_invitation_for_token(token)
     if invite is None:
         raise AuthError("This invitation is not valid or has expired.", 404)
-    if len(password or "") < 12:
-        raise AuthError("Use a password with at least 12 characters", 400)
+    _validate_new_password(password)
     captcha_required = (os.environ.get("CADIVOR_SIGNUP_CAPTCHA_REQUIRED") or "").strip() == "1"
     if captcha_required and not (captcha_token or "").strip():
         raise AuthError("Complete the security check and try again", 400)
@@ -1584,6 +1584,14 @@ def _validate_new_password(password: str) -> None:
         raise AuthError("Use a password with at least 12 characters", 400)
     if len(password) > 256:
         raise AuthError("Password is too long", 400)
+    from apps.api.password_security import PasswordCheckUnavailable, is_pwned_password
+
+    try:
+        compromised = is_pwned_password(password)
+    except PasswordCheckUnavailable as exc:
+        raise AuthError("Password screening is temporarily unavailable. Please try again.", 503) from exc
+    if compromised:
+        raise AuthError("This password appears in a known breach. Choose a different password.", 400)
 
 
 def complete_password_reset(recovery_access_token: str, new_password: str) -> None:
