@@ -11,6 +11,7 @@
   <meta property="og:description" content="Current security controls, subprocessors, data retention, and deletion process.">
   <meta property="og:url" content="https://www.cadivor.com/security/">
   <meta name="twitter:card" content="summary"><link rel="stylesheet" href="/seo-v2.css?v=20261209-visual-refresh">
+<link rel="stylesheet" href="/security-trust.css?v=20261221">
 </head>
 <body>
   <a class="seo-skip" href="#main">Skip to content</a>
@@ -27,6 +28,22 @@
       <article class="seo-card"><span class="seo-kicker">CREDENTIALS</span><h3>Server-side integrations</h3><p>Supplier, AI, email, and payment credentials are configured server-side and are not sent to the browser by product routes.</p></article>
       <article class="seo-card"><span class="seo-kicker">PAYMENTS</span><h3>Payment processing</h3><p>Where billing is enabled, Stripe processes checkout and subscription payments. Cadivor does not store full card numbers.</p></article>
     </div><p class="seo-note"><strong>Certification status:</strong> Cadivor does not currently claim SOC 2, ISO 27001, or another independent security certification. A SOC 2 readiness plan is in progress; it is not an audit or certification.</p></section>
+    <section class="seo-section trust-flow-section" aria-labelledby="data-flow-title">
+      <h2 id="data-flow-title">How BOM data flows</h2>
+      <p>Saved workspace analyses and anonymous free audits follow different retention and access paths.</p>
+      <ol class="trust-flow" aria-label="Workspace data flow">
+        <li><strong>1. BOM upload</strong><span>A signed-in member submits a BOM.</span></li>
+        <li><strong>2. Supabase workspace</strong><span>Server authorization and database row-level security help restrict access.</span></li>
+        <li><strong>3. Evidence checks</strong><span>Server-side integrations query suppliers. AI features use selected context when invoked.</span></li>
+        <li><strong>4. Saved records</strong><span>Analysis revisions and engineering decisions are saved to the workspace.</span></li>
+      </ol>
+      <p class="seo-note">Anonymous audits do not require a workspace. Their results are stored for the audit and follow the public audit retention schedule below.</p>
+      <article class="seo-card trust-ai"><span class="seo-kicker">AI DATA PRIVACY</span><h3>Ask Cadivor</h3>
+        <p>When an AI provider is configured, Ask Cadivor may send your question, recent conversation, and relevant engineering context to the provider through the server. Context can include part details, findings, or datasheet information. Avoid submitting sensitive information you do not want processed by the provider.</p>
+        <p>Cadivor requests that OpenAI API responses are not stored as application state. OpenAI says API data is not used for model training by default unless the organization opts in. Provider abuse-monitoring retention can still apply. Other configured providers may have different terms.</p>
+        <p><a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI API data controls</a> · <a href="/privacy/">Cadivor privacy policy</a></p>
+      </article>
+    </section>
     <section class="seo-section"><h2>Subprocessors</h2><p>These providers support the current product or marketing deployment. Specific feature use depends on configuration and customer activity.</p><div class="seo-table-wrap"><table class="seo-table"><thead><tr><th>Provider</th><th>Purpose</th><th>When used</th></tr></thead><tbody>
       <tr><td>Cloudflare</td><td>DNS, edge delivery, and public marketing-site hosting</td><td>Website requests</td></tr>
       <tr><td>Railway</td><td>Application API, web application, and scheduled service hosting</td><td>Product use</td></tr>
@@ -36,7 +53,7 @@
       <tr><td>OpenAI or configured compatible endpoint</td><td>AI-assisted question answering and analysis features</td><td>When a user invokes a feature that uses the configured model endpoint</td></tr>
     </tbody></table></div><p class="seo-note">Supplier catalogs such as DigiKey, Mouser, Newark, and Nexar are data sources used by supported workflows, not hosting or authentication subprocessors. Coverage depends on the configured integration.</p></section>
     <section class="seo-section"><h2>Retention and deletion</h2><div class="seo-grid seo-grid-two">
-      <article class="seo-card"><span class="seo-kicker">PUBLIC FREE AUDIT</span><h3>Audit data and lead records</h3><p>Shared summary links stop working after 30 days. Public audit rows are targeted for deletion after 30 days and email lead metadata after 180 days; the database cleanup schedule must be enabled in the production database for those deletion windows to run automatically. You can request earlier deletion by contacting legal@cadivor.com.</p></article>
+      <article class="seo-card"><span class="seo-kicker">PUBLIC FREE AUDIT</span><h3>Audit data and lead records</h3><p>Shared summary links stop working after 30 days. Public audit rows are automatically scheduled for deletion after 30 days and email lead metadata after 180 days. You can request earlier deletion by contacting legal@cadivor.com.</p></article>
       <article class="seo-card"><span class="seo-kicker">OPTIONAL ANALYTICS</span><h3>First-party event data</h3><p>Optional analytics are off unless a visitor opts in. Events exclude email, IP address, BOM contents, and component identifiers; event records are retained for up to 180 days.</p></article>
       <article class="seo-card"><span class="seo-kicker">CUSTOMER WORKSPACES</span><h3>Account and BOM records</h3><p>Workspace records are retained while the account is active. Workspace admins can delete supported saved BOM and report records in the product. Configurable workspace retention periods are not available yet. Account-level deletion is handled through a verified request to legal@cadivor.com; backup and provider retention windows may apply.</p></article>
       <article class="seo-card"><span class="seo-kicker">REQUESTS</span><h3>How to request deletion</h3><p>Email legal@cadivor.com from the account address and identify the account or data you want removed. Cadivor verifies the request before acting and may retain limited records where required for legal, security, or payment obligations.</p></article>

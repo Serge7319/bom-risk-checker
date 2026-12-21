@@ -1283,6 +1283,10 @@ remove page metadata fields          <div
                 </button>
               </div>
             </div>
+            <p className="cv-small-note" data-testid="workspace-upload-privacy">
+              Saved BOMs are scoped to your workspace. Part details may be sent to configured distributor APIs for supplier evidence. You can delete supported saved BOMs in the workspace or request account deletion from <a href="mailto:legal@cadivor.com">legal@cadivor.com</a>.
+              {" "}<a href="https://www.cadivor.com/security/" target="_blank" rel="noopener noreferrer">Security and data handling</a>
+            </p>
             <small className="cv-small-note cv-bom-evidence-note">
               Supplier evidence is fetched live when available.
             </small>
