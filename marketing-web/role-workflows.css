@@ -1,0 +1,34 @@
+/* Role-specific Solutions pages */
+.role-page .seo-hero-with-image{padding-top:clamp(30px,4vw,64px);padding-bottom:clamp(26px,3vw,48px)}
+.role-page .seo-hero-photo{width:100%;max-height:420px;aspect-ratio:16/10;overflow:hidden;border-radius:12px;box-shadow:none}
+.role-page .seo-hero-photo img{width:100%;height:100%;object-fit:cover}
+.role-switcher,.role-workflow,.role-record,.role-related{width:min(1580px,calc(100% - 56px));margin-left:auto;margin-right:auto}
+.role-switcher{display:flex;flex-wrap:wrap;gap:8px;padding:0 0 22px;border-bottom:1px solid #dbe4ef}
+.role-switcher a{display:inline-flex;align-items:center;padding:8px 13px;border:1px solid #dce5ef;border-radius:7px;background:#fff;color:#415874;font-size:13px;font-weight:700}
+.role-switcher a:hover,.role-related a:hover{border-color:#89aff1;color:#174eaa}
+.role-switcher a[aria-current="page"]{background:#eaf2ff;border-color:#a9c6f6;color:#164ea8}
+.role-workflow,.role-record,.role-related{margin-top:clamp(24px,3vw,44px)}
+.role-section-intro p,.role-record p{max-width:850px;color:#526784;line-height:1.6;margin:8px 0 0}
+.role-section-intro h2,.role-record h2,.role-related h2{margin:0;color:#122b4e;font-size:clamp(24px,2.2vw,34px);line-height:1.2;letter-spacing:-.025em}
+.role-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px}
+.role-step{padding:clamp(18px,2vw,28px);border:1px solid #dbe4ef;border-radius:12px;background:#fff}
+.role-step h3{margin:0 0 8px;font-size:19px;color:#122b4e;line-height:1.3}
+.role-step p{margin:0;color:#526784;font-size:15px;line-height:1.6}
+.role-record{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:24px;padding:clamp(20px,3vw,36px);border:1px solid #d4e2f6;border-radius:14px;background:#f0f5fd}
+.role-record dl{margin:0;border:1px solid #dbe4ef;border-radius:10px;overflow:hidden;background:#fff}
+.role-record dl>div{display:grid;grid-template-columns:minmax(110px,.65fr) minmax(0,1.35fr);gap:14px;padding:13px 16px}
+.role-record dl>div+div{border-top:1px solid #e3eaf3}
+.role-record dt{font-weight:750;color:#173657;font-size:14px}
+.role-record dd{margin:0;color:#526784;font-size:14px;line-height:1.45}
+.role-related>div{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.role-related a{display:inline-flex;gap:14px;align-items:center;border:1px solid #dbe4ef;border-radius:8px;background:#fff;padding:11px 15px;color:#255dc0;font-weight:700;font-size:14px}
+.role-page .seo-callout{margin-top:clamp(26px,3vw,44px)}
+@media(max-width:800px){
+ .role-switcher,.role-workflow,.role-record,.role-related{width:calc(100% - 36px)}
+ .role-steps,.role-record{grid-template-columns:1fr}
+ .role-page .seo-hero-photo{max-height:340px}
+}
+@media(max-width:560px){
+ .role-switcher,.role-workflow,.role-record,.role-related{width:calc(100% - 28px)}
+ .role-record dl>div{grid-template-columns:1fr;gap:3px}
+}
