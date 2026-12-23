@@ -9,6 +9,7 @@ import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { Icon, type IconName } from "@/components/Icons";
 import { listDecisionRecords, type DecisionRecord } from "@/lib/api";
 import { decisionAppearance, engineerVerified } from "@/lib/decisionPresentation";
+import { formatLeadWeeks } from "@/lib/workbenchEvidence";
 import { decisionBOMSearchHref, decisionMetrics, displayRationale, formatDelta, netDecisionImpact, type DecisionFilter } from "@/lib/decisionDirectory";
 import { useRequireSession } from "@/lib/session";
 import styles from "./decisions.module.css";
@@ -45,23 +46,23 @@ function DecisionCard({ record, onView }: { record: DecisionRecord; onView: () =
   return <article className={styles.card}>
     <div className={styles.metadata}>{[projectOf(record) || "Workspace decision", record.bom_name, revision, recordedDate(record.created_at)].filter(Boolean).join(" · ")}</div>
     <div className={styles.cardHeading}>
-      <h2>{record.part_a}{record.part_b && record.part_b !== record.part_a ? <> <span className={styles.arrow}>→</span> <span className={appearance.tone === "approved" ? styles.target : ""}>{record.part_b}</span></> : null}</h2>
-      <span className={`cv-decision-pill is-${appearance.tone}`}>{appearance.label}</span>
+      <h2><span className={styles.original}>{record.part_a}</span>{record.part_b && record.part_b !== record.part_a ? <> <span className={styles.arrow}>→</span> <span className={appearance.tone === "approved" ? styles.target : ""}>{record.part_b}</span></> : null}</h2>
+      <span className={`cv-decision-pill is-${appearance.tone} ${styles.status} ${appearance.tone === "approved" ? styles.statusApproved : ""}`}>{appearance.label}</span>
       {engineerVerified(record) && <span className={styles.verified}>Engineer Verified</span>}
     </div>
     <div className={styles.chips} aria-label="Comparison metrics">
-      {delta && <span className={`${styles.chip} ${delta.amount <= 0 ? styles.greenChip : ""}`}>
-        {formatDelta(delta)}/ea{delta.percent !== null ? ` (${delta.percent > 0 ? "+" : delta.percent < 0 ? "−" : ""}${Math.abs(delta.percent).toFixed(1)}%)` : ""}
+      {delta && <span className={`${styles.chip} ${delta.amount < -0.0000001 ? styles.greenChip : styles.zeroChip}`}>
+        {formatDelta(delta)}/ea{delta.percent !== null ? ` (${Math.abs(delta.percent) >= 0.05 ? (delta.percent > 0 ? "+" : "−") : ""}${Math.abs(delta.percent).toFixed(1)}%)` : ""}
       </span>}
       {stock !== null && <span className={styles.chip}>{stock.toLocaleString("en-US")} reported in stock</span>}
-      {lead !== null && <span className={styles.chip}><Icon name="clock" /> {baselineLead !== null ? `${baselineLead} → ` : ""}{lead} wks lead</span>}
+      {lead !== null && <span className={styles.chip}><Icon name="clock" /> {baselineLead !== null ? `${formatLeadWeeks(baselineLead).replace(/ weeks$/, "")} → ` : ""}{formatLeadWeeks(lead).replace(/ weeks$/, "")} wks lead</span>}
       {compliance.length > 0 && <span className={styles.chip}>{compliance.join(" · ")}</span>}
       {!delta && stock === null && lead === null && !compliance.length && <span className={styles.noMetrics}>Comparison metrics not recorded</span>}
     </div>
     {rationale ? <div className={styles.rationale}>
       <p className={expanded ? "" : styles.clamped}>{rationale}</p>
       {rationale.length > 110 && <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>{expanded ? "Read less" : "Read more"}</button>}
-    </div> : <p className={styles.noRationale}>Review the decision record for comparison evidence.</p>}
+    </div> : null}
     <div className={styles.actions}>
       <button type="button" className="cv-button" onClick={onView}><Icon name="file" /> View Decision Record</button>
       {record.analysis_id?.trim() && <Link className="cv-button" href={`/reports/${encodeURIComponent(record.analysis_id.trim())}?panel=decisions`}>Open BOM Decisions →</Link>}
