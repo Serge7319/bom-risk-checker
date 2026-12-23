@@ -9,7 +9,7 @@ import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { Icon, type IconName } from "@/components/Icons";
 import { listDecisionRecords, type DecisionRecord } from "@/lib/api";
 import { decisionAppearance, engineerVerified } from "@/lib/decisionPresentation";
-import { decisionMetrics, displayRationale, formatDelta, netDecisionImpact, type DecisionFilter } from "@/lib/decisionDirectory";
+import { decisionBOMSearchHref, decisionMetrics, displayRationale, formatDelta, netDecisionImpact, type DecisionFilter } from "@/lib/decisionDirectory";
 import { useRequireSession } from "@/lib/session";
 import styles from "./decisions.module.css";
 
@@ -64,8 +64,13 @@ function DecisionCard({ record, onView }: { record: DecisionRecord; onView: () =
     </div> : <p className={styles.noRationale}>Review the decision record for comparison evidence.</p>}
     <div className={styles.actions}>
       <button type="button" className="cv-button" onClick={onView}><Icon name="file" /> View Decision Record</button>
-      {record.analysis_id && <Link className="cv-button" href={`/reports/${encodeURIComponent(record.analysis_id)}?panel=decisions`}>Open BOM Decisions →</Link>}
+      {record.analysis_id?.trim() && <Link className="cv-button" href={`/reports/${encodeURIComponent(record.analysis_id.trim())}?panel=decisions`}>Open BOM Decisions →</Link>}
     </div>
+    {!record.analysis_id?.trim() && <div className={styles.unlinked}>
+      <strong>No linked BOM</strong>
+      <p>This record is read-only. Find a saved BOM containing {record.part_a || "this part"} to record a new engineering decision.</p>
+      <Link href={decisionBOMSearchHref(record.part_a)}>Find saved BOM →</Link>
+    </div>}
   </article>;
 }
 
