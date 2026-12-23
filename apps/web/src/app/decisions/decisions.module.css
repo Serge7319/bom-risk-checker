@@ -1,0 +1,136 @@
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.metric, .card, .filters {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+.metric {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 20px;
+  min-width: 0;
+}
+.metric > div { display: grid; gap: 4px; min-width: 0; }
+.metricLabel { font-size: 13px; font-weight: 650; color: #52647b; }
+.metric strong { font-size: clamp(23px, 2vw, 30px); letter-spacing: -.035em; overflow-wrap: anywhere; }
+.metric small { color: #64748b; font-size: 11px; line-height: 1.4; }
+.metricIcon {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+}
+.metricIcon svg { width: 20px; height: 20px; }
+.emerald strong { color: #059669; }
+.emerald .metricIcon { background: #ecfdf5; color: #047857; }
+.amber strong { color: #d97706; }
+.amber .metricIcon { background: #fffbeb; color: #b45309; }
+.blue strong { color: #2563eb; }
+.blue .metricIcon { background: #eff6ff; color: #2563eb; }
+.filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 10px;
+  min-height: 48px;
+  margin-bottom: 16px;
+}
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+  color: #64748b;
+}
+.search svg { width: 17px; height: 17px; flex-shrink: 0; }
+.search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 7px 2px;
+  color: #0f172a;
+  font: inherit;
+  font-size: 13px;
+}
+.pills { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 9px; background: #f1f5f9; }
+.pills button {
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 5px 9px;
+  background: transparent;
+  color: #475569;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.pills button[aria-pressed="true"] { background: #fff; border-color: #dbe5f0; color: #1d4ed8; box-shadow: 0 1px 2px #0f172a0d; }
+.filters select { max-width: 100%; padding: 6px 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: white; color: #334155; font: inherit; font-size: 13px; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 18px;
+  min-width: 0;
+  transition: border-color .15s, box-shadow .15s;
+}
+.card:hover { border-color: #cbd5e1; box-shadow: 0 2px 5px #0f172a0d; }
+.metadata { color: #64748b; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.cardHeading { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.cardHeading h2 { margin: 0; color: #0f172a; font-size: 18px; line-height: 1.35; overflow-wrap: anywhere; }
+.arrow, .target { color: #047857; font-weight: 700; }
+.verified {
+  border: 1px solid #a7f3d0;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #047857;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #475569;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.chip svg { width: 14px; height: 14px; }
+.greenChip { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+.noMetrics, .noRationale { color: #64748b; font-size: 13px; }
+.noRationale, .rationale p { margin: 0; }
+.rationale { color: #475569; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.rationale button { border: 0; background: none; color: #2563eb; padding: 2px 0; font: inherit; font-weight: 650; cursor: pointer; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 4px; }
+.actions svg { width: 16px; height: 16px; }
+@media (min-width: 1280px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 850px) {
+  .metrics { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card { transition: none; }
+}
