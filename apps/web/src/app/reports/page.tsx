@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Shell } from "@/components/Shell";
 import { Icon, type IconName } from "@/components/Icons";
@@ -83,6 +84,8 @@ function downloadSummary(runs: DirectoryRun[]) {
 
 function Directory() {
   const session = useRequireSession();
+  const searchParams = useSearchParams();
+  const incomingSearch = (searchParams.get("search") || "").trim().slice(0, 160);
   const token = session?.access_token || "";
   const queryClient = useQueryClient();
   const directoryQuery = useWorkspaceQuery(session, "/report-directory", fetchReportDirectory);
@@ -90,8 +93,8 @@ function Directory() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
-  const [mode, setMode] = useState<"projects" | "runs">("projects");
-  const [query, setQuery] = useState("");
+  const [mode, setMode] = useState<"projects" | "runs">(incomingSearch ? "runs" : "projects");
+  const [query, setQuery] = useState(incomingSearch);
   const [projectFilter, setProjectFilter] = useState("all");
   const [status, setStatus] = useState("all");
   const [sort, setSort] = useState("modified");
@@ -100,6 +103,14 @@ function Directory() {
   const [renameTarget, setRenameTarget] = useState("");
   const [moveTarget, setMoveTarget] = useState("");
   const [moveProject, setMoveProject] = useState("");
+  useEffect(() => {
+    setQuery(incomingSearch);
+    if (incomingSearch) {
+      setMode("runs");
+      setProjectFilter("all");
+      setStatus("all");
+    }
+  }, [incomingSearch]);
   const request = useRef(0);
   const lastSnapshot = useRef("");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -313,7 +324,7 @@ function Directory() {
           {(mode === "projects" ? visibleProjects.length : visibleRuns.length) === 0 && <div className="rd-empty">
             <strong>{latestBoms ? "No matching reports" : "No saved reports yet"}</strong>
             <p>{latestBoms ? "Try a different search or filter." : "Run a BOM analysis to add it to this directory."}</p>
-            {!latestBoms && <Link className="rd-primary" href="/bom-analyzer">New Analysis</Link>}
+            {(!latestBoms || incomingSearch) && <Link className="rd-primary" href="/bom-analyzer">New Analysis</Link>}
           </div>}
         </>}
       </section>

@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decisionMetrics, displayRationale, formatDelta, netDecisionImpact } from "../src/lib/decisionDirectory.ts";
+import { decisionBOMSearchHref, decisionMetrics, displayRationale, formatDelta, netDecisionImpact } from "../src/lib/decisionDirectory.ts";
+
+test("unlinked decisions search Reports by the original MPN", () => {
+  assert.equal(decisionBOMSearchHref(" LM358N "), "/reports?search=LM358N");
+  assert.equal(decisionBOMSearchHref("A/B + C"), "/reports?search=A%2FB%20%2B%20C");
+  assert.equal(decisionBOMSearchHref(null), "/reports");
+});
 
 const side = (price, currency = "USD") => ({
   supplier_data_verified: true, unit_price: price, unit_price_currency: currency,

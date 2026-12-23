@@ -1,6 +1,10 @@
 import type { DecisionRecord } from "./api";
 
 type Obj = Record<string, unknown>;
+export function decisionBOMSearchHref(mpn?: string | null): string {
+  const query = (mpn || "").trim();
+  return query ? `/reports?search=${encodeURIComponent(query)}` : "/reports";
+}
 export type DecisionFilter = "all" | "approved" | "hold" | "override";
 export type MoneyDelta = { amount: number; currency: string; percent: number | null };
 
