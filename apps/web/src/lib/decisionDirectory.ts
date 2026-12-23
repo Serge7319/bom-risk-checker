@@ -67,14 +67,17 @@ export function decisionMetrics(record: DecisionRecord) {
   const lead = leadFor(candidate);
   const baselineLead = leadFor(original);
   const compliance = object(candidate.compliance_evidence);
-  const labels = ["rohs", "reach"].flatMap(kind => {
+  const hasCompliance = Object.keys(compliance).some(key => ["rohs", "reach"].includes(key.toLowerCase()));
+  const labels = hasCompliance ? ["rohs", "reach"].map(kind => {
     const key = Object.keys(compliance).find(name => name.toLowerCase() === kind);
     const proof = object(key ? compliance[key] : undefined);
-    const status = text(proof.reported_value).toLowerCase();
-    if (!status) return [];
-    const positive = !proof.conflict && !proof.partial && /^(compliant|yes|true|rohs\s*3(?:\s+compliant)?|fully compliant)$/.test(status);
-    return [(kind === "rohs" ? "RoHS" : "REACH") + (positive ? " ✓" : ` · ${text(proof.reported_value)}`)];
-  });
+    const status = text(proof.reported_value).toLowerCase().replace(/^supplier reports (?:rohs|reach)\s+/, "");
+    const positive = !proof.conflict && !proof.partial &&
+      (/^(compliant|yes|true|rohs\s*3(?:\s+compliant)?|fully compliant)$/.test(status)
+        || (kind === "reach" && /^(unaffected|not affected)$/.test(status)));
+    const negative = !proof.conflict && !proof.partial && /^(non[- ]compliant|not compliant|no|false|affected)$/.test(status);
+    return `${kind === "rohs" ? "RoHS" : "REACH"} ${positive ? "✓" : negative ? "Non-compliant" : "Unknown"}`;
+  }) : [];
   return { delta, stock, lead, baselineLead, compliance: labels };
 }
 
@@ -101,6 +104,7 @@ export function netDecisionImpact(records: DecisionRecord[]) {
 
 export function displayRationale(rationale: string): string {
   const value = (rationale || "").trim();
+  if (value === "Review the decision record for comparison evidence.") return "";
   // The original workflow generated this full evidence dump as its default rationale.
   if (/^Compared .+ with original .+ using .+ parameters\. Current evidence reports .+; confirm datasheet, footprint, and system compatibility before release\.$/.test(value)) return "";
   return value;

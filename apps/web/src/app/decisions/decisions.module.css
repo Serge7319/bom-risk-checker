@@ -92,8 +92,10 @@
 .metadata { color: #64748b; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .cardHeading { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 .cardHeading h2 { margin: 0; color: #0f172a; font-size: 18px; line-height: 1.35; overflow-wrap: anywhere; }
-.arrow, .target { color: #047857; font-weight: 700; }
-.verified {
+.original { color: #0f172a; font-weight: 600; }
+.arrow { color: #94a3b8; font-weight: 400; }
+.target { color: #2563eb; font-weight: 600; }
+.approved, .verified {
   border: 1px solid #a7f3d0;
   border-radius: 999px;
   background: #ecfdf5;
@@ -102,6 +104,7 @@
   font-size: 12px;
   font-weight: 650;
 }
+.cardHeading .approved { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chip {
   display: inline-flex;
@@ -115,11 +118,13 @@
   font-size: 12px;
   font-weight: 650;
   line-height: 1.3;
+  white-space: nowrap;
 }
 .chip svg { width: 14px; height: 14px; }
 .greenChip { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
-.noMetrics, .noRationale { color: #64748b; font-size: 13px; }
-.noRationale, .rationale p { margin: 0; }
+.chip:not(.greenChip) { background: #f1f5f9; color: #334155; }
+.noMetrics { color: #64748b; font-size: 13px; }
+.rationale p { margin: 0; }
 .rationale { color: #475569; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .rationale button { border: 0; background: none; color: #2563eb; padding: 2px 0; font: inherit; font-weight: 650; cursor: pointer; }
