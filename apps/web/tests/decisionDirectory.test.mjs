@@ -30,6 +30,19 @@ test("metrics use verified comparable evidence and preserve lead and compliance"
   assert.deepEqual(metrics.compliance, ["RoHS ✓", "REACH ✓"]);
 });
 
+test("compliance summaries keep unknown and negative evidence distinct from passes", () => {
+  const labels = (rohs, reach) => decisionMetrics(record(side(5), {
+    ...side(1), compliance_evidence: { rohs, reach },
+  })).compliance;
+  assert.deepEqual(labels({ reported_value: "Supplier reports RoHS compliant" },
+    { reported_value: "Supplier reports REACH unaffected" }), ["RoHS ✓", "REACH ✓"]);
+  assert.deepEqual(labels({ reported_value: "RoHS3 compliant" },
+    { reported_value: "Supplier reports REACH unaffected", partial: true }), ["RoHS ✓", "REACH Unknown"]);
+  assert.deepEqual(labels({ reported_value: "Not RoHS compliant" },
+    { reported_value: "REACH affected" }), ["RoHS Noncompliant", "REACH Affected"]);
+  assert.deepEqual(labels({ reported_value: "Compliant", conflict: true }, {}), ["RoHS Unknown", "REACH Unknown"]);
+});
+
 test("unverified, mixed-currency and unavailable quantity prices do not create deltas", () => {
   assert.equal(decisionMetrics(record(side(5), { unit_price: 1, currency: "USD" })).delta, null);
   assert.equal(decisionMetrics(record(side(5), side(1, "EUR"))).delta, null);
@@ -52,4 +65,7 @@ test("select primary candidate and total approvals separately by currency", () =
 test("hide only the known generated evidence dump and retain reviewer text", () => {
   assert.equal(displayRationale("Compared NEW with original OLD using power parameters. Current evidence reports match; confirm datasheet, footprint, and system compatibility before release."), "");
   assert.equal(displayRationale("Reviewed the footprint. Approved for the next build."), "Reviewed the footprint. Approved for the next build.");
+  assert.equal(displayRationale("Reviewing the recorded risk for LM358N. Confirm source evidence and document the engineering disposition. This decision will not modify or rescore the saved BOM revision."), "");
+  assert.equal(displayRationale("Reviewing NEW as a possible alternate for OLD. Confirm manufacturer identity, package, electrical limits, lifecycle, and current supplier evidence before using it in a new BOM revision."), "");
+  assert.equal(displayRationale("Decision for OLD: document the evidence reviewed, residual risk, and follow-up required. The saved analysis remains unchanged."), "");
 });
