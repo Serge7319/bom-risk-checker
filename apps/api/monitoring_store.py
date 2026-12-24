@@ -1480,7 +1480,7 @@ def list_alerts(
             if scoped_id:
                 rows = conn.execute(
                     """
-                    SELECT payload, acknowledged, id
+                    SELECT payload, acknowledged, id, created_at
                     FROM migration_monitoring_alerts
                     WHERE workspace_id = %s AND analysis_id = %s
                     ORDER BY updated_at DESC
@@ -1489,7 +1489,7 @@ def list_alerts(
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT payload, acknowledged, id FROM migration_monitoring_alerts WHERE workspace_id = %s ORDER BY updated_at DESC",
+                    "SELECT payload, acknowledged, id, created_at FROM migration_monitoring_alerts WHERE workspace_id = %s ORDER BY updated_at DESC",
                     (workspace_id,),
                 ).fetchall()
         out = []
@@ -1500,6 +1500,9 @@ def list_alerts(
             item = dict(payload)
             item["id"] = row["id"]
             item["acknowledged"] = bool(row["acknowledged"])
+            if not item.get("created_at") and row.get("created_at"):
+                created = row["created_at"]
+                item["created_at"] = created.isoformat() if hasattr(created, "isoformat") else str(created)
             out.append(item)
         return out
     with _lock:

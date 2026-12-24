@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from apps.api import migration_tools, monitoring_store, slack_notifications
 from apps.api.monitoring_watchlist import grouped_watch_analyses
+from apps.api.monitoring_digest import render_digest, summarize_alerts
 from apps.api.report_visibility import customer_visible_analyses
 from apps.api.sandbox_auth import is_production_runtime
 from apps.api import developer_webhooks
@@ -203,96 +204,101 @@ def _baseline(part: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _weekly_digest_data(
+    workspace_id: str, now: datetime, preferences: dict[str, Any]
+) -> tuple[list[dict[str, Any]], int]:
+    """Resolve alerts against the latest watched revisions in this workspace."""
+    scopes = [
+        row for row in grouped_watch_analyses(migration_tools.list_reports(workspace_id=workspace_id))
+        if row["is_current"] and int(row.get("total_parts") or 0) > 0
+    ]
+    excluded = monitoring_store.unwatched_analysis_ids(workspace_id)
+    scopes = [row for row in scopes if str(row.get("analysis_id") or row.get("id") or "") not in excluded]
+    by_id = {str(row.get("analysis_id") or row.get("id")): row for row in scopes}
+    projects = {
+        str(row.get("project_label") or row.get("project_name") or row.get("project_id") or row.get("id")).strip().casefold()
+        for row in scopes
+    }
+    cutoff = now.timestamp() - 7 * 86400
+    alerts = []
+    for alert in monitoring_store.list_alerts(workspace_id):
+        scope = by_id.get(str(alert.get("analysis_id") or ""))
+        if not scope or alert.get("active") is False or str(alert.get("status") or "active").lower() == "inactive":
+            continue
+        try:
+            created = datetime.fromisoformat(str(alert.get("created_at") or "").replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if created.timestamp() < cutoff or created.timestamp() > now.timestamp():
+            continue
+        kind = str(alert.get("alert_type") or "").casefold()
+        category = (
+            "lifecycle" if any(term in kind for term in ("lifecycle", "pcn", "product change notice")) else
+            "availability" if any(term in kind for term in ("stock", "availability", "inventory", "lead time", "lead_time")) else
+            "risk"
+        )
+        if preferences.get(category, True):
+            alerts.append({
+                **alert,
+                "project_name": scope.get("project_label") or scope.get("project_name") or "Unassigned project",
+                "bom_name": scope.get("bom_name") or scope.get("filename") or "",
+                "revision": scope.get("revision") or "",
+            })
+    rows = summarize_alerts(alerts)
+    # Load each displayed report at most once to resolve saved manufacturer names.
+    reports: dict[str, dict[str, Any]] = {}
+    for row in rows[:8]:
+        if row["manufacturer"] or not row["analysis_id"]:
+            continue
+        aid = row["analysis_id"]
+        if aid not in reports:
+            try:
+                reports[aid] = migration_tools.get_report(aid, workspace_id=workspace_id) or {}
+            except Exception:  # noqa: BLE001
+                reports[aid] = {}
+        for part in reports[aid].get("parts") or []:
+            if not isinstance(part, dict):
+                continue
+            mpn = str(part.get("MPN") or part.get("mpn") or part.get("Manufacturer Part Number") or "").strip()
+            if mpn.casefold() == row["mpn"].casefold():
+                row["manufacturer"] = str(part.get("Manufacturer") or part.get("manufacturer") or "").strip()
+                break
+    return rows, len(projects)
+
+
 def _send_weekly_monitoring_digest(workspace_id: str, member: dict[str, Any]) -> bool:
     """Send a once-per-seven-days monitoring digest to an opted-in member."""
-    import html
-
     user_id = str(member.get("user_id") or "").strip()
     recipient = str(member.get("email") or "").strip()
     if not user_id or not recipient or not monitoring_store.email_transport_ready():
         return False
     try:
-        preferences = monitoring_store.get_user_preferences(
-            workspace_id, user_id, recipient
-        )
+        preferences = monitoring_store.get_user_preferences(workspace_id, user_id, recipient)
     except Exception:  # noqa: BLE001
         return False
     if not preferences.get("email_alerts"):
         return False
     if not monitoring_store.claim_weekly_digest_email(workspace_id, user_id):
         return False
-
-    cutoff = datetime.now(timezone.utc).timestamp() - 7 * 86400
-    digest_alerts: list[dict[str, Any]] = []
-    for alert in monitoring_store.list_alerts(workspace_id):
-        if alert.get("active") is False or str(alert.get("status") or "active").lower() == "inactive":
-            continue
-        try:
-            created = datetime.fromisoformat(
-                str(alert.get("created_at") or "").replace("Z", "+00:00")
-            )
-            if created.tzinfo is None:
-                created = created.replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-        if created.timestamp() < cutoff:
-            continue
-        alert_type = str(alert.get("alert_type") or "").casefold()
-        category = (
-            "lifecycle" if any(term in alert_type for term in ("lifecycle", "pcn", "product change notice")) else
-            "availability" if any(term in alert_type for term in ("stock", "availability", "inventory", "lead time", "lead_time")) else
-            "risk"
-        )
-        if preferences.get(category, True):
-            digest_alerts.append(alert)
-
-    digest_alerts.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
-    displayed = digest_alerts[:15]
-    text_lines = ["Cadivor weekly monitoring digest", ""]
-    html_rows = []
-    for alert in displayed:
-        part = str(alert.get("part_number") or "Component")
-        kind = str(alert.get("alert_type") or "Monitoring alert")
-        message = str(alert.get("alert_message") or alert.get("message") or "Review the monitoring alert in Cadivor.")
-        text_lines.append(f"{kind} · {part}: {message}")
-        html_rows.append(
-            "<li><strong>" + html.escape(kind) + " · " + html.escape(part)
-            + "</strong><br>" + html.escape(message) + "</li>"
-        )
-    if not displayed:
-        text_lines.append("No new active monitoring alerts were recorded in the past seven days.")
-        html_body = "<p>No new active monitoring alerts were recorded in the past seven days.</p>"
-    else:
-        omitted = len(digest_alerts) - len(displayed)
-        if omitted:
-            text_lines.extend(["", f"{omitted} additional alert(s) are available in Cadivor Monitoring."])
-        html_body = "<ul>" + "".join(html_rows) + "</ul>"
-        if omitted:
-            html_body += f"<p>{omitted} additional alert(s) are available in Cadivor Monitoring.</p>"
-    html_body = (
-        "<h2>Cadivor weekly monitoring digest</h2>"
-        + html_body
-        + '<p><a href="https://app.cadivor.com/monitoring">Open Monitoring</a></p>'
-        + "<p>Manage alert preferences in Cadivor Settings.</p>"
-    )
     try:
         from src.email_delivery import send_transactional_email
 
+        now = datetime.now(timezone.utc)
+        rows, project_count = _weekly_digest_data(workspace_id, now, preferences)
+        html_body, text_body = render_digest(rows, project_count, now=now)
         send_transactional_email(
             to_email=recipient,
             subject="Cadivor weekly monitoring digest",
             html_body=html_body,
-            text_body="\n".join(text_lines) + "\n\nOpen Monitoring: https://app.cadivor.com/monitoring",
+            text_body=text_body,
         )
-        monitoring_store.finish_weekly_digest_email(
-            workspace_id, user_id, delivered=True
-        )
-        return True
     except Exception:  # noqa: BLE001
-        monitoring_store.finish_weekly_digest_email(
-            workspace_id, user_id, delivered=False
-        )
+        monitoring_store.finish_weekly_digest_email(workspace_id, user_id, delivered=False)
         return False
+    monitoring_store.finish_weekly_digest_email(workspace_id, user_id, delivered=True)
+    return True
 
 
 def _supplier_lookup(mpn: str, manufacturer: str = "") -> dict[str, Any]:
@@ -615,6 +621,7 @@ def run_live_analysis_refresh(
                 "evidence_source": "live-authorized-supplier",
                 "retrieved_at": retrieved_at,
                 "supplier": current["supplier"],
+                "manufacturer": current["manufacturer"],
                 "product_url": str(alert.get("source_url") or current["product_url"]),
                 "datasheet_url": current["datasheet_url"],
             })

@@ -30,7 +30,7 @@ function MonitoringWorkspace() {
   const token = session?.access_token;
   const search = useSearchParams();
   const linkedAnalysis = search.get("analysis_id") || "";
-  const linkedPart = search.get("part_number") || "";
+  const linkedPart = search.get("mpn") || search.get("part_number") || "";
   const linkedAlertId = search.get("alert_id") || "";
   const [data, setData] = useState<MonitoringCommandCenter | null>(null);
   const [error, setError] = useState("");
