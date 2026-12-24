@@ -1,6 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from integrations import supplier_telemetry as telemetry
-from integrations.supplier_request_manager import primary_query_only, supplier_primary_query_only
+from integrations.supplier_request_manager import (
+    _PRIMARY_EXACT as _PRIMARY_QUERY_ONLY,
+    primary_query_only,
+    supplier_primary_query_only,
+)
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import re
