@@ -642,7 +642,8 @@ class PostgresWorkspaceStore:
             rows = conn.execute(
                 """
                 SELECT a.id, a.workspace_id, a.project_id, a.bom_id, a.revision_id,
-                       a.project_name, a.bom_name, a.revision, a.filename, a.created_at,
+                       a.project_name, coalesce(b.name, a.bom_name) AS bom_name, a.revision, a.filename, a.created_at,
+                       rev.created_at AS revision_created_at, coalesce(s.internal_fixture, false) AS internal_test_fixture,
                        a.updated_at, a.health_score, a.health_status, a.high_risk_count,
                        a.medium_risk_count, a.low_risk_count, a.total_parts, a.mode,
                        a.has_hierarchy, a.top_rolled_risk, p.name AS project_label,
@@ -653,6 +654,9 @@ class PostgresWorkspaceStore:
                   ON p.id = a.project_id AND p.workspace_id = a.workspace_id
                 LEFT JOIN migration_reports AS r
                   ON r.id = a.id AND r.workspace_id = a.workspace_id
+                LEFT JOIN migration_boms b ON b.id = a.bom_id AND b.workspace_id = a.workspace_id
+                LEFT JOIN migration_revisions rev ON rev.id = a.revision_id AND rev.workspace_id = a.workspace_id
+                LEFT JOIN migration_portfolio_snapshots s ON s.analysis_id = a.id AND s.workspace_id = a.workspace_id
                 WHERE a.workspace_id = %s
                 ORDER BY a.created_at DESC
                 """,
@@ -663,7 +667,7 @@ class PostgresWorkspaceStore:
                 item = dict(row)
                 item["id"] = str(item["id"])
                 item["analysis_id"] = item["id"]
-                for key in ("created_at", "updated_at"):
+                for key in ("created_at", "updated_at", "revision_created_at"):
                     if item.get(key) is not None:
                         item[key] = item[key].isoformat()
                 out.append(item)
@@ -751,21 +755,25 @@ class PostgresWorkspaceStore:
             return deleted
 
     def list_monitoring_analyses(self) -> list[dict[str, Any]]:
-        """Return saved analysis scopes for the scheduler, without report contents."""
+        """Return scheduler scopes with revision metadata, without report contents."""
         self.ensure_schema()
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT workspace_id, id AS analysis_id, total_parts FROM migration_analyses "
-                "WHERE total_parts > 0 ORDER BY workspace_id, created_at"
+                """
+                SELECT a.workspace_id, a.id AS analysis_id, a.project_id, a.bom_id,
+                       coalesce(p.name, a.project_name) AS project_name,
+                       coalesce(b.name, a.bom_name) AS bom_name, a.revision,
+                       a.created_at, rev.created_at AS revision_created_at, a.total_parts,
+                       coalesce(s.internal_fixture, false) AS internal_test_fixture
+                FROM migration_analyses a
+                LEFT JOIN migration_projects p ON p.id = a.project_id AND p.workspace_id = a.workspace_id
+                LEFT JOIN migration_boms b ON b.id = a.bom_id AND b.workspace_id = a.workspace_id
+                LEFT JOIN migration_revisions rev ON rev.id = a.revision_id AND rev.workspace_id = a.workspace_id
+                LEFT JOIN migration_portfolio_snapshots s ON s.analysis_id = a.id AND s.workspace_id = a.workspace_id
+                ORDER BY a.workspace_id, a.created_at
+                """
             ).fetchall()
-        return [
-            {
-                "workspace_id": str(row["workspace_id"]),
-                "analysis_id": str(row["analysis_id"]),
-                "total_parts": int(row.get("total_parts") or 0),
-            }
-            for row in rows
-        ]
+        return [dict(row) for row in rows]
 
     def create_decision_record(
         self, record: dict[str, Any], *, workspace_id: str

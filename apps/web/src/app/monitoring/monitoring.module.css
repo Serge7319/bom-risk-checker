@@ -1,0 +1,24 @@
+.titleLine { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.revision {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.checked { color: #64748b; font-size: 12px; white-space: nowrap; }
+.historyToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 4px 0 12px;
+  font-size: 13px;
+  color: #475569;
+  cursor: pointer;
+}
+.historyToggle input { accent-color: #2563eb; }

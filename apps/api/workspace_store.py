@@ -424,6 +424,10 @@ class WorkspaceStore:
                 item = dict(row)
                 project = self._data["projects"].get(str(row.get("project_id") or "")) or {}
                 item["project_label"] = project.get("name") or row.get("project_name")
+                bom = self._data["boms"].get(str(row.get("bom_id") or "")) or {}
+                revision = self._data["revisions"].get(str(row.get("revision_id") or "")) or {}
+                item["bom_name"] = bom.get("name") or row.get("bom_name")
+                item["revision_created_at"] = revision.get("created_at")
                 saved_report = self._data["reports"].get(str(row.get("id") or "")) or {}
                 item["summary_message"] = saved_report.get("summary_message") or row.get("summary_message")
                 item["needs_verification_count"] = saved_report.get(
@@ -493,15 +497,22 @@ class WorkspaceStore:
             return True
 
     def list_monitoring_analyses(self) -> list[dict[str, Any]]:
-        """Return saved analysis scopes for the scheduler, without report contents."""
+        """Return scheduler scopes with revision metadata, without report contents."""
         with _LOCK:
-            return [
-                {"workspace_id": str(row.get("workspace_id") or ""),
-                 "analysis_id": str(row.get("id") or ""),
-                 "total_parts": int(row.get("total_parts") or len(row.get("parts") or []))}
-                for row in self._data.get("analyses", {}).values()
-                if row.get("workspace_id") and row.get("id")
-            ]
+            self.load()
+            result = []
+            for row in self._data.get("analyses", {}).values():
+                if not row.get("workspace_id") or not row.get("id"):
+                    continue
+                project = self._data["projects"].get(str(row.get("project_id") or "")) or {}
+                bom = self._data["boms"].get(str(row.get("bom_id") or "")) or {}
+                revision = self._data["revisions"].get(str(row.get("revision_id") or "")) or {}
+                result.append({**row, "analysis_id": str(row["id"]),
+                               "project_label": project.get("name") or row.get("project_name"),
+                               "bom_name": bom.get("name") or row.get("bom_name"),
+                               "revision_created_at": revision.get("created_at"),
+                               "total_parts": int(row.get("total_parts") or 0)})
+            return result
 
     def create_decision_record(
         self, record: dict[str, Any], *, workspace_id: str

@@ -1601,6 +1601,31 @@ def record_refresh(
     return entry
 
 
+def last_analysis_refreshes(workspace_id: str) -> dict[str, str]:
+    """Latest full live supplier check per analysis; part checks do not cover a BOM."""
+    if _use_postgres():
+        with _pg_connect() as conn:
+            rows = conn.execute(
+                """SELECT analysis_id, MAX(ran_at) AS checked_at
+                   FROM migration_monitoring_refresh_history
+                   WHERE workspace_id = %s AND analysis_id IS NOT NULL
+                     AND mode = 'live-authorized-supplier'
+                     AND coalesce(payload->>'scope', 'analysis') = 'analysis'
+                   GROUP BY analysis_id""",
+                (workspace_id,),
+            ).fetchall()
+        return {str(row["analysis_id"]): row["checked_at"].isoformat() for row in rows}
+    with _lock:
+        history = list(_ws(_load_state(), workspace_id)["refresh_history"])
+    latest: dict[str, str] = {}
+    for entry in history:
+        aid = str(entry.get("analysis_id") or "")
+        checked = str(entry.get("ran_at") or "")
+        if aid and checked and entry.get("mode") == "live-authorized-supplier" and entry.get("scope", "analysis") == "analysis":
+            latest[aid] = max(latest.get(aid, ""), checked)
+    return latest
+
+
 def list_refresh_history(workspace_id: str) -> list[dict[str, Any]]:
     if _use_postgres():
         with _pg_connect() as conn:
