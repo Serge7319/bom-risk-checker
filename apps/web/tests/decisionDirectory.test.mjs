@@ -23,7 +23,7 @@ test("metrics use verified comparable evidence and preserve lead and compliance"
     ...side(1.45), total_market_stock: 204892, lead_time_evidence: [{ weeks: 4 }],
     compliance_evidence: { rohs: { reported_value: "Compliant" }, reach: { reported_value: "Compliant" } },
   }));
-  assert.equal(formatDelta(metrics.delta), "−$3.55");
+  assert.equal(formatDelta(metrics.delta), "-$3.55");
   assert.ok(Math.abs(metrics.delta.percent + 71) < 0.001);
   assert.equal(metrics.stock, 204892);
   assert.equal(metrics.lead, 4);
@@ -47,7 +47,7 @@ test("select primary candidate and total approvals separately by currency", () =
   } });
   const result = netDecisionImpact([multi, record(side(5, "EUR"), side(3, "EUR")), record(undefined, undefined, { decision: "hold_for_review" })]);
   assert.equal(result.comparable, 2);
-  assert.deepEqual(result.totals.map(formatDelta), ["−$3.55", "−EUR 2.00"]);
+  assert.deepEqual(result.totals.map(formatDelta), ["-$3.55", "-EUR 2.00"]);
 });
 
 test("hide only the known generated evidence dump and retain reviewer text", () => {
@@ -78,4 +78,12 @@ test("compliance labels are concise and preserve unknown or conflicting evidence
 test("lead time formatter rounds saved week values to one decimal", () => {
   assert.equal(formatLeadWeeks(62.142857142857146), "62.1 weeks");
   assert.equal(formatLeadWeeks(30), "30 weeks");
+});
+
+
+test("currency deltas display two decimal places without negative zero", () => {
+  assert.equal(formatDelta({ amount: 1.01 - 1.02, currency: "USD", percent: null }), "-$0.01");
+  assert.equal(formatDelta({ amount: 0.01, currency: "USD", percent: null }), "+$0.01");
+  assert.equal(formatDelta({ amount: -0.001, currency: "USD", percent: null }), "$0.00");
+  assert.equal(formatDelta({ amount: 0, currency: "USD", percent: null }), "$0.00");
 });
