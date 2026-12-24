@@ -139,10 +139,10 @@ def test_public_pricing_matches_included_business_and_enterprise_entitlements():
     plans = (ROOT / "src" / "plans.py").read_text(encoding="utf-8")
 
     assert "Up to 10 team members" in pricing
-    assert "Unlimited monitored parts" in pricing
+    assert "10,000 monitored parts" in pricing
     assert "2,500 Ask Cadivor credits" in pricing
     assert "10,000 Ask Cadivor credits" in pricing
-    assert "API access included" in (ROOT / "apps" / "web" / "src" / "app" / "settings" / "page.tsx").read_text(encoding="utf-8")
+    assert "api_calls_per_month" in (ROOT / "apps" / "web" / "src" / "app" / "settings" / "page.tsx").read_text(encoding="utf-8")
     assert "Talk to sales" not in pricing
     assert 'data-plan-token="business"' in pricing
     assert 'data-pricing-catalog-url="https://app.cadivor.com/api/public/pricing"' in pricing
