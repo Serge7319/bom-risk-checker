@@ -9,6 +9,7 @@ import { PageHeader, PrimaryLink, SecondaryLink } from "@/components/PageHeader"
 import {
   beginOneTimeReportCheckout,
   fetchOneTimeReportStatus,
+  refundFailedOneTimeReport,
   type OneTimeReportStatus,
 } from "@/lib/api";
 import { PAGE_META } from "@/lib/routes";
@@ -20,6 +21,8 @@ function formatPrice(value: OneTimeReportStatus["price"]): string {
   return new Intl.NumberFormat(undefined, {
     style: "currency",
     currency: value.currency || "USD",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(value.amount / 100);
 }
 
@@ -78,13 +81,13 @@ export default function SingleBomReportPage() {
     return () => { active = false; };
   }, [session]);
 
-  async function onPurchase() {
+  async function onPurchase(tier: "standard" | "large" = "standard") {
     if (!session) return;
     setCheckoutBusy(true);
     setError("");
     trackMarketingEvent("upgrade_clicked", { intent: "one-time-report" }, "/single-bom-report");
     try {
-      const result = await beginOneTimeReportCheckout(session.access_token);
+      const result = await beginOneTimeReportCheckout(session.access_token, tier);
       const checkoutUrl = result.checkout?.url;
       if (result.checkout?.state === "processing") {
         setNotice("Stripe is confirming your checkout. Refresh status in a moment.");
@@ -99,6 +102,19 @@ export default function SingleBomReportPage() {
     } finally {
       setCheckoutBusy(false);
     }
+  }
+
+  async function onRefund(orderId: string) {
+    if (!session || !window.confirm("Request a full refund for this failed report?")) return;
+    setCheckoutBusy(true);
+    setError("");
+    try {
+      await refundFailedOneTimeReport(session.access_token, orderId);
+      setNotice("Your full refund was submitted to Stripe.");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Refund could not be submitted.");
+    } finally { setCheckoutBusy(false); }
   }
 
   if (!session) return null;
@@ -128,17 +144,17 @@ export default function SingleBomReportPage() {
             <div className="cv-section-heading" style={{ marginTop: 0 }}>
               <div>
                 <div className="cv-eyebrow">ONE-TIME PURCHASE</div>
-                <h2 className="cv-card-title">One complete report for one BOM</h2>
+                <h2 className="cv-card-title">One-Time BOM Report</h2>
                 <p className="cv-card-subtitle">
-                  Use Cadivor’s established BOM risk and alternative workflow, save the full report in your workspace, then download PDF, Excel, or CSV exports.
+                  Full supplier lifecycle, stock, lead-time and compliance analysis, side-by-side alternate comparisons, Engineering Decision Records and PDF/Excel exports.
                 </p>
               </div>
               <strong style={{ fontSize: 24, whiteSpace: "nowrap" }}>{formatPrice(status.price)}</strong>
             </div>
             <ul className="cv-bom-checklist" style={{ marginTop: 18 }}>
-              <li><span className="cv-bom-check-icon">✓</span><span><strong>Up to {status.max_components} unique components</strong><small>Duplicates are counted once toward the limit.</small></span></li>
-              <li><span className="cv-bom-check-icon">✓</span><span><strong>One-time payment</strong><small>No monthly subscription is started.</small></span></li>
-              <li><span className="cv-bom-check-icon">✓</span><span><strong>Full saved report and exports</strong><small>Return to your report later from Reports.</small></span></li>
+              <li><span className="cv-bom-check-icon">✓</span><span><strong>Up to {status.max_components} unique manufacturer part numbers</strong><small>Counted by manufacturer and MPN. Duplicate rows and board quantities do not count.</small></span></li>
+              <li><span className="cv-bom-check-icon">✓</span><span><strong>One-time payment</strong><small>Ongoing scheduled monitoring is excluded.</small></span></li>
+              <li><span className="cv-bom-check-icon">✓</span><span><strong>Credit and refund</strong><small>Credit your $49 report fee toward any annual subscription within 30 days. Full refund if your report fails to run.</small></span></li>
             </ul>
 
             <div className="cv-header-actions" style={{ justifyContent: "flex-start", marginTop: 18 }}>
@@ -151,7 +167,7 @@ export default function SingleBomReportPage() {
                   type="button"
                   className="cv-button primary"
                   disabled={!status.enabled || checkoutBusy || status.analysis_in_progress}
-                  onClick={onPurchase}
+                  onClick={() => void onPurchase()}
                 >
                   {checkoutBusy ? "Preparing checkout…" : `Purchase one-time report · ${formatPrice(status.price)}`}
                 </button>
@@ -161,6 +177,19 @@ export default function SingleBomReportPage() {
               </button>
             </div>
 
+            {status.upgrade_available ? (
+              <div style={{ marginTop: 14 }}>
+                {status.large_enabled ? (
+                  <button type="button" className="cv-button" disabled={checkoutBusy} onClick={() => void onPurchase("large")}>
+                    Upgrade to Large BOM · $200 after $49 credit
+                  </button>
+                ) : <p className="cv-small-note">Large BOM reports up to 1,000 unique MPNs are coming soon. Your $49 credit remains available.</p>}
+              </div>
+            ) : null}
+            {status.large_enabled && !status.upgrade_available && !existingCheckout && !status.available_credit ? (
+              <button type="button" className="cv-button" style={{ marginTop: 14 }} disabled={!status.enabled || checkoutBusy}
+                onClick={() => void onPurchase("large")}>Purchase Large BOM Report · {formatPrice(status.large_price)}</button>
+            ) : null}
             {!status.enabled ? (
               <p className="cv-small-note" style={{ marginTop: 12 }}>New one-time purchases are temporarily unavailable. Previously purchased reports remain available below.</p>
             ) : null}
@@ -175,13 +204,14 @@ export default function SingleBomReportPage() {
             {orders.length ? (
               <div className="cv-table-wrap" style={{ marginTop: 12 }}>
                 <table className="cv-table">
-                  <thead><tr><th>Date</th><th>Status</th><th>Report</th></tr></thead>
+                  <thead><tr><th>Date</th><th>Status</th><th>Report</th><th>Actions</th></tr></thead>
                   <tbody>
                     {orders.map((order) => (
                       <tr key={order.id}>
                         <td>{dateLabel(order.created_at)}</td>
                         <td>{order.status.replaceAll("_", " ")}</td>
-                        <td>{order.analysis_id ? <Link href={`/reports/${order.analysis_id}`}>Open saved report</Link> : "—"}</td>
+                        <td>{order.status === "consumed" && order.analysis_id ? <Link href={`/reports/${order.analysis_id}`}>Open saved report</Link> : "—"}</td>
+                        <td>{order.status === "paid" && order.failed ? <button type="button" className="cv-button small" disabled={checkoutBusy} onClick={() => void onRefund(order.id)}>Request full refund</button> : "—"}</td>
                       </tr>
                     ))}
                   </tbody>

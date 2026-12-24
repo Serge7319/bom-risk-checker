@@ -2246,41 +2246,57 @@ serve(async (request) => {
 
     const customerId = String(profile.stripe_customer_id || "").trim();
     const idempotencyKey = `cadivor_subscription_${auth.user.id}_${token}_${supportReference}`;
-    let session: Stripe.Checkout.Session;
-    try {
-      session = await stripe.checkout.sessions.create(
-        checkoutSessionParams(
-          origin,
-          auth.user.id,
-          auth.user.email!,
-          token,
-          priceId,
-          billingInterval,
-          customerId || undefined,
-          marketingAttribution(auth.user),
-        ),
-        { idempotencyKey },
-      );
-    } catch (error) {
-      // A deleted or mode-mismatched Stripe customer must not strand a canceled
-      // user. Retry only that precise failure by asking Checkout to create a
-      // new subscription customer from the verified account email.
-      if (!customerId || !isMissingStripeCustomer(error)) throw error;
-      session = await stripe.checkout.sessions.create(
-        checkoutSessionParams(
-          origin,
-          auth.user.id,
-          auth.user.email!,
-          token,
-          priceId,
-          billingInterval,
-          undefined,
-          marketingAttribution(auth.user),
-        ),
-        { idempotencyKey: `${idempotencyKey}_fresh_customer` },
-      );
+    let creditId: string | null = null;
+    let couponId: string | null = null;
+    if (billingInterval === "year") {
+      const { data: catalog, error: catalogError } = await supabase.from("cadivor_one_time_price_catalog")
+        .select("credit_coupon_id").eq("singleton", true).maybeSingle();
+      if (catalogError) throw new Error("Report credit catalog is unavailable.");
+      if (catalog) {
+        const { data, error } = await supabase.rpc("cadivor_reserve_report_fee_credit", {
+          p_user_id: auth.user.id, p_kind: "annual",
+        });
+        if (error) throw new Error("Could not reserve report credit.");
+        creditId = data;
+        couponId = catalog.credit_coupon_id;
+      }
     }
-    if (!session.url) throw new Error("Stripe did not return a checkout link.");
+    const paramsFor = (customer?: string) => {
+      const params = checkoutSessionParams(origin, auth.user.id, auth.user.email!, token, priceId,
+        billingInterval, customer, marketingAttribution(auth.user));
+      return creditId && couponId ? {
+        ...params, discounts: [{ coupon: couponId }],
+        metadata: { ...params.metadata, cadivor_report_credit_id: creditId },
+      } : params;
+    };
+    let session: Stripe.Checkout.Session | null = null;
+    let attached = false;
+    try {
+      try {
+        session = await stripe.checkout.sessions.create(paramsFor(customerId || undefined), { idempotencyKey });
+      } catch (error) {
+        if (!customerId || !isMissingStripeCustomer(error)) throw error;
+        session = await stripe.checkout.sessions.create(paramsFor(undefined),
+          { idempotencyKey: `${idempotencyKey}_fresh_customer` });
+      }
+      if (!session.url) throw new Error("Stripe did not return a checkout link.");
+      if (creditId) {
+        const { data, error } = await supabase.from("cadivor_report_fee_credits")
+          .update({ checkout_session_id: session.id }).eq("id", creditId).eq("user_id", auth.user.id)
+          .eq("state", "reserved").is("checkout_session_id", null).select("id");
+        if (error || !data?.length) throw new Error("Could not attach report credit.");
+        attached = true;
+      }
+    } catch (error) {
+      let closed = !session;
+      if (session) {
+        try { await stripe.checkout.sessions.expire(session.id); closed = true; } catch { /* webhook will reconcile */ }
+      }
+      if (creditId && closed) await supabase.rpc("cadivor_finish_report_fee_credit", {
+        p_credit_id: creditId, p_user_id: auth.user.id, p_session_id: attached ? session?.id : null, p_redeem: false,
+      });
+      throw error;
+    }
     return response({ ok: true, checkout: { state: "open", url: session.url } }, 200, origin);
   } catch (error) {
     const summary = stripeErrorSummary(error);

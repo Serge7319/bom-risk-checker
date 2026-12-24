@@ -302,6 +302,31 @@ async function subscriptionForEvent(event: Stripe.Event): Promise<Stripe.Subscri
   return null;
 }
 
+async function reconcileReportFeeCredit(event: Stripe.Event) {
+  if (!["checkout.session.completed", "checkout.session.async_payment_succeeded",
+    "checkout.session.async_payment_failed", "checkout.session.expired"].includes(event.type)) return;
+  const session = event.data.object as Stripe.Checkout.Session;
+  const creditId = session.metadata?.cadivor_report_credit_id;
+  const userId = session.metadata?.user_id;
+  if (!creditId || !userId) return;
+  const closed = event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed";
+  if (!closed && session.payment_status !== "paid") return;
+  // A webhook may arrive before the checkout creator attaches the session.
+  const { data: credit, error: readError } = await supabase.from("cadivor_report_fee_credits")
+    .select("checkout_session_id,state").eq("id", creditId).eq("user_id", userId).maybeSingle();
+  if (readError || !credit) throw new Error("Report fee credit was not found.");
+  if (!credit.checkout_session_id && credit.state === "reserved") {
+    const { error } = await supabase.from("cadivor_report_fee_credits")
+      .update({ checkout_session_id: session.id }).eq("id", creditId).eq("user_id", userId)
+      .eq("state", "reserved").is("checkout_session_id", null);
+    if (error) throw new Error("Report fee credit could not be attached.");
+  }
+  const { data, error } = await supabase.rpc("cadivor_finish_report_fee_credit", {
+    p_credit_id: creditId, p_user_id: userId, p_session_id: session.id, p_redeem: !closed,
+  });
+  if (error || data !== true) throw new Error("Report fee credit reconciliation failed.");
+}
+
 async function oneTimeBOMEvent(event: Stripe.Event): Promise<{
   userId: string | null; customerId: string | null; outcome: string;
 } | null> {
@@ -426,6 +451,7 @@ serve(async (req) => {
       return Response.json({ received: true, outcome: usageOverage.outcome });
     }
 
+    await reconcileReportFeeCredit(event);
     const oneTime = await oneTimeBOMEvent(event);
     if (oneTime) {
       await completeEvent(event.id, oneTime.userId, oneTime.customerId, null, oneTime.outcome);

@@ -5,7 +5,7 @@ import { Shell } from "@/components/Shell";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
 import { useRequireSession } from "@/lib/session";
 import {
-  clearAdminSupplierCooldown, fetchAdminSupplierHealth, updateAdminSupplierCap,
+  clearAdminSupplierCooldown, fetchAdminSupplierHealth, updateAdminSupplierCap, provisionReportPrices,
   type SupplierHealth, type SupplierHealthProvider,
 } from "@/lib/api";
 import styles from "./supplier-health.module.css";
@@ -139,6 +139,8 @@ export default function AdminConsole() {
   const isAdmin = session?.platform_role === "admin";
   const [data, setData] = useState<SupplierHealth | null>(null);
   const [error, setError] = useState("");
+  const [pricingMessage, setPricingMessage] = useState("");
+  const [pricingBusy, setPricingBusy] = useState(false);
   const generation = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -166,6 +168,19 @@ export default function AdminConsole() {
     };
   }, [token, isAdmin, refresh]);
 
+  async function provisionPrices() {
+    if (!token) return;
+    setPricingBusy(true);
+    setPricingMessage("");
+    try {
+      const result = await provisionReportPrices(token);
+      if (!result.provisioned) throw new Error("Price provisioning did not complete.");
+      setPricingMessage("Stripe report prices and credit coupon are configured.");
+    } catch (cause) {
+      setPricingMessage(cause instanceof Error ? cause.message : "Price provisioning failed.");
+    } finally { setPricingBusy(false); }
+  }
+
   if (!session) return null;
   return <Shell session={session}>
     <PageHeader meta={{ title: "Super-Admin Console", eyebrow: "Platform", icon: "settings",
@@ -188,6 +203,11 @@ export default function AdminConsole() {
       </section>
       <section className="cv-card pad">
         <h2 className="cv-card-title">Platform administration</h2>
+        <p className={styles.muted}>Configure the $49 report, staged $249 price, and report credit in Stripe. Large-tier sales remain controlled by the feature flag.</p>
+        <button type="button" className="cv-button" disabled={pricingBusy} onClick={() => void provisionPrices()}>
+          {pricingBusy ? "Configuring Stripe…" : "Provision report prices"}
+        </button>
+        {pricingMessage && <p role="status">{pricingMessage}</p>}
         <div className={styles.links}>
           <SecondaryLink href="/admin/users">User accounts</SecondaryLink>
           <SecondaryLink href="/admin/entitlements">Account entitlements</SecondaryLink>

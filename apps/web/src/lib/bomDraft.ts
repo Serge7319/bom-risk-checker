@@ -382,7 +382,7 @@ export function startAnalyzeJob(
     (err) => ({
       message: err instanceof Error ? err.message : "Analyze failed",
       oneTimeReportRequired:
-        err instanceof ApiError && err.payload.code === "one_time_report_required",
+        err instanceof ApiError && ["one_time_report_required", "one_time_report_size_limit"].includes(String(err.payload.code)),
     }),
   );
 }

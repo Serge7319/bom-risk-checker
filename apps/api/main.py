@@ -1390,30 +1390,32 @@ async def _analyze_bom_form(
                 },
                 402,
             )
-        if unique_part_count > 100:
-            return _json(
-                {
-                    "code": "one_time_report_size_limit",
-                    "detail": (
-                        f"This BOM has {unique_part_count} unique components. "
-                        "The existing one-time report covers up to 100."
-                    ),
-                    "limits": exc.limits,
-                    "one_time_report": {"href": "/single-bom-report", "max_components": 100},
-                },
-                402,
-            )
+        if unique_part_count > 1000:
+            return _json({
+                "code": "one_time_report_size_limit",
+                "detail": f"This BOM has {unique_part_count} unique manufacturer/MPN pairs. One-time reports cover at most 1,000.",
+                "limits": exc.limits,
+                "one_time_report": {"href": "/single-bom-report", "max_components": 1000},
+            }, 402)
         try:
             purchase, purchase_status = one_time_report_service.request_action(
                 access_token=request.headers.get("authorization", "").removeprefix("Bearer ").strip(),
                 action="reserve",
-                payload={"analysis_id": analysis_id},
+                payload={"analysis_id": analysis_id, "unique_count": unique_part_count},
             )
         except one_time_report_service.OneTimeReportServiceError:
             purchase, purchase_status = {}, 503
         if purchase_status == 200 and purchase.get("ok") and purchase.get("order_id"):
             reserved_order_id = str(purchase["order_id"])
         else:
+            if unique_part_count > 100:
+                return _json({
+                    "code": "one_time_report_size_limit",
+                    "detail": (f"This BOM has {unique_part_count} unique manufacturer/MPN pairs. "
+                               "The $49 report covers 100. Review large-report upgrade availability before retrying."),
+                    "limits": exc.limits,
+                    "one_time_report": {"href": "/single-bom-report", "max_components": 1000},
+                }, 402)
             status_code = purchase_status if purchase_status in {401, 403} else 402
             detail = (
                 str(purchase.get("detail") or "Verify your email before using a one-time report.")
@@ -6387,9 +6389,48 @@ def one_time_report_checkout_post(request: Request) -> JSONResponse:
         result, status = one_time_report_service.request_action(
             access_token=request.headers.get("authorization", "").removeprefix("Bearer ").strip(),
             action="checkout",
+            payload={"tier": request.query_params.get("tier", "standard")},
         )
     except one_time_report_service.OneTimeReportServiceError as exc:
         return _json({"ok": False, "detail": str(exc)}, 503)
+    return _json(result, status)
+
+
+@offload_sync_handler
+def one_time_report_refund_post(request: Request) -> JSONResponse:
+    ctx, denied = _auth_context(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        result, status = one_time_report_service.request_action(
+            access_token=_bearer_token(request), action="refund",
+            payload={"order_id": str(request.path_params["order_id"])},
+        )
+    except one_time_report_service.OneTimeReportServiceError as exc:
+        return _json({"ok": False, "detail": str(exc)}, 503)
+    return _json(result, status)
+
+
+async def admin_report_pricing_provision_post(request: Request) -> JSONResponse:
+    from apps.api.supplier_admin import _is_super_admin
+    ctx, denied = await _auth_context_async(request, enforce_maintenance=False)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    if not _use_supabase_auth() or ctx.get("platform_role") != "admin":
+        return _json({"detail": "Super-admin access is required."}, 403)
+    try:
+        supabase_auth.require_admin_assurance(_bearer_token(request))
+        if not await run_in_threadpool(_is_super_admin, ctx.get("user_id")):
+            return _json({"detail": "Super-admin access is required."}, 403)
+        result, status = await run_in_threadpool(partial(
+            one_time_report_service.request_action, access_token=_bearer_token(request),
+            action="admin_provision", timeout_seconds=60,
+        ))
+    except AuthError as exc:
+        return _json({"detail": exc.detail}, exc.status_code)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("report_price_provision_failed")
+        return _json({"detail": "Price provisioning could not be completed."}, 503)
     return _json(result, status)
 
 
@@ -9177,6 +9218,8 @@ app = Starlette(
         Route("/billing/checkout-prep", billing_checkout_prep_post, methods=["POST"]),
         Route("/billing/one-time-report", one_time_report_status_get, methods=["GET"]),
         Route("/billing/one-time-report/checkout", one_time_report_checkout_post, methods=["POST"]),
+        Route("/billing/one-time-report/{order_id}/refund", one_time_report_refund_post, methods=["POST"]),
+        Route("/admin/report-pricing/provision", admin_report_pricing_provision_post, methods=["POST"]),
         Route("/plan/usage", plan_usage_get, methods=["GET"]),
         Route("/runtime/maintenance", runtime_maintenance_get, methods=["GET"]),
         Route("/public/service-status", public_service_status_get, methods=["GET"]),
