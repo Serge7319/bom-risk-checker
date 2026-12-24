@@ -483,6 +483,9 @@ serve(async (req) => {
       Deno.env.get("STRIPE_STARTER_ANNUAL_PRICE_ID") || "",
       Deno.env.get("STRIPE_PRO_ANNUAL_PRICE_ID") || "",
       Deno.env.get("STRIPE_BUSINESS_ANNUAL_PRICE_ID") || "",
+      Deno.env.get("STRIPE_STARTER_V2_ANNUAL_PRICE_ID") || "",
+      Deno.env.get("STRIPE_PRO_V2_ANNUAL_PRICE_ID") || "",
+      Deno.env.get("STRIPE_BUSINESS_V2_ANNUAL_PRICE_ID") || "",
     ].filter(Boolean)));
     await completeEvent(
       event.id,
