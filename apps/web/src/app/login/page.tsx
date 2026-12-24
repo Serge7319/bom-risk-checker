@@ -658,7 +658,7 @@ function LoginInner() {
         <p className="cv-page-description" style={{ marginTop: 6 }}>
           {mode === "create"
             ? "Use the email address on your workspace invitation."
-            : "Sign in to your Cadivor workspace. Supplier prices and availability may include sample estimates; check the source label before acting."}
+            : "Sign in to your Cadivor workspace to access your BOM analyses, engineering decisions, and supplier alerts."}
         </p>
 
         <ServiceNotices status={serviceStatus} showUnavailable />
