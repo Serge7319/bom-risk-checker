@@ -168,3 +168,34 @@ def test_skipped_source_cannot_establish_a_stock_shortage(monkeypatch):
     result = risk_engine.calculate_risk(part)
     assert not any("No on-hand stock" in r for r in result["risk_reasons"])
     assert any("partial" in r.lower() for r in result["risk_reasons"])
+
+
+import pandas as pd
+from apps.api import synthetic_analyze as analysis
+from apps.api import legacy_supplier_workflow as workflow
+from integrations import digikey_client
+
+
+def test_unavailable_digikey_stops_before_full_bom(monkeypatch):
+    frame = pd.DataFrame([{"mpn": "ABC", "manufacturer": "Maker"}])
+    intake = SimpleNamespace(dataframe=lambda: frame)
+    monkeypatch.setattr(analysis, "parse_bom_intake", lambda *a, **kw: intake)
+    monkeypatch.setattr(analysis, "_require_analyzable", lambda _: None)
+    monkeypatch.setattr(digikey_client, "search_digikey_by_part_number",
+                        lambda _: (_ for _ in ()).throw(RuntimeError("rate limited")))
+    monkeypatch.setattr(analysis, "analyze_dataframe",
+                        lambda *a, **kw: pytest.fail("Full BOM started during cooldown"))
+    with pytest.raises(analysis.SupplierPreflightUnavailable):
+        analysis.analyze_upload(filename="bom.csv", payload=b"test", workspace_id="test",
+                                persist=False, force_supplier_refresh=True)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_only_explicit_reverification_bypasses_evidence_cache(monkeypatch, fresh):
+    calls = []
+    monkeypatch.setattr(workflow, "_part_data_for_row",
+                        lambda row, **kw: calls.append(kw) or {"supplier_data_verified": False})
+    monkeypatch.setattr(workflow, "_part_analysis", lambda row, **kw: {"MPN": row["mpn"]})
+    frame = pd.DataFrame([{"mpn": "ABC", "manufacturer": "Maker", "quantity": 1}])
+    assert workflow.analyze_rows(frame, deferred_work=[], force_supplier_refresh=fresh)
+    assert calls == ([{"force_refresh": True}] if fresh else [{}])

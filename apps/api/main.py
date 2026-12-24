@@ -1213,6 +1213,9 @@ async def _analyze_bom_form(
     bom_name = str(form.get("bom_name") or "").strip() or None
     revision = str(form.get("revision") or "").strip() or None
     derived_from_analysis_id = str(form.get("source_analysis_id") or "").strip() or None
+    force_supplier_refresh = str(form.get("force_supplier_refresh") or "").lower() == "true"
+    if force_supplier_refresh and not derived_from_analysis_id:
+        return _json({"detail": "Live re-verification requires a saved source report."}, 400)
     applied_decision_ids_raw = str(form.get("applied_decision_ids") or "").strip()
     applied_decision_ids: list[str] = []
     if applied_decision_ids_raw:
@@ -1449,6 +1452,7 @@ async def _analyze_bom_form(
             used_decision_ids=used_decision_ids,
             approved_alternates=approved_alternates,
             progress_callback=progress_callback,
+            **({"force_supplier_refresh": True} if force_supplier_refresh else {}),
             **intake_options,
         )
     except PersistenceNotConfiguredError as exc:
@@ -1490,6 +1494,9 @@ async def _analyze_bom_form(
                 analysis_id=analysis_id,
                 workspace_id=ctx["workspace_id"],
             )
+        from apps.api.synthetic_analyze import SupplierPreflightUnavailable
+        if isinstance(exc, SupplierPreflightUnavailable):
+            return _json({"detail": str(exc), "code": "supplier_preflight_unavailable"}, 503)
         if revision_preflight.is_revision_unique_violation(exc):
             try:
                 check = await run_in_threadpool(
@@ -2065,6 +2072,15 @@ def reports_get(request: Request) -> JSONResponse:
         )
     except PersistenceNotConfiguredError as exc:
         return _json({"detail": str(exc)}, 503)
+    if report.get("supplier_pipeline"):
+        # Live coordination status is separate from the immutable report snapshot.
+        try:
+            from integrations.supplier_request_manager import shared_state
+            enriched["supplier_runtime"] = {
+                "digikey": shared_state().quota_status("digikey"),
+            }
+        except Exception:
+            logging.warning("Supplier quota status unavailable for report")
     return _json(enriched)
 
 

@@ -34,6 +34,10 @@ class PersistenceVerifyError(RuntimeError):
     """Raised when an analysis write cannot be read back from the workspace store."""
 
 
+class SupplierPreflightUnavailable(RuntimeError):
+    """An explicitly requested live re-verification cannot safely start."""
+
+
 def _synthetic_part(mpn: str, manufacturer: str, description: str, quantity: Any) -> dict[str, Any]:
     """Build verified-looking part evidence without calling distributors."""
     digest = int(hashlib.sha256(str(mpn).encode("utf-8")).hexdigest()[:8], 16)
@@ -203,6 +207,7 @@ def analyze_dataframe(
     analysis_id: str | None = None,
     progress_callback: Callable[..., None] | None = None,
     deferred_work: list[dict[str, Any]] | None = None,
+    force_supplier_refresh: bool = False,
 ) -> dict[str, Any]:
     from apps.api.legacy_supplier_workflow import production_analysis_enabled
 
@@ -215,7 +220,8 @@ def analyze_dataframe(
     if use_legacy_engine:
         from apps.api.legacy_supplier_workflow import analyze_rows
 
-        rows = analyze_rows(df, progress_callback=progress_callback, deferred_work=deferred_work)
+        rows = analyze_rows(df, progress_callback=progress_callback, deferred_work=deferred_work,
+                            **({"force_supplier_refresh": True} if force_supplier_refresh else {}))
         for index, (_, row) in enumerate(df.iterrows()):
             if index < len(rows):
                 rows[index].update(attach_hierarchy_fields(row.to_dict()))
@@ -335,6 +341,7 @@ def analyze_upload(
     exclude_invalid_rows: bool = False,
     row_corrections: dict[str, dict[str, str]] | None = None,
     progress_callback: Callable[..., None] | None = None,
+    force_supplier_refresh: bool = False,
 ) -> dict[str, Any]:
     if progress_callback:
         progress_callback(
@@ -369,14 +376,30 @@ def analyze_upload(
         )
     deferred_work = [] if persist else None
     collector = telemetry.SupplierTelemetry()
-    with telemetry.collect(collector), telemetry.stage("primary"):
-        report = analyze_dataframe(
-            df,
-            analysis_mode=analysis_mode,
-            analysis_id=analysis_id,
-            progress_callback=progress_callback,
-            deferred_work=deferred_work,
-        )
+    with telemetry.collect(collector):
+        if force_supplier_refresh:
+            # Check one real DigiKey response before spending a full BOM's quota.
+            # The normal shared pacing and cooldown rules still apply.
+            with telemetry.stage("preflight"):
+                try:
+                    from integrations.digikey_client import search_digikey_by_part_number
+                    first = df.iloc[0]
+                    probe = search_digikey_by_part_number(str(first.get("mpn") or first.get("mpn_normalized") or ""))
+                    if not isinstance(probe, dict) or probe.get("error"):
+                        raise RuntimeError("DigiKey preflight failed")
+                except Exception as exc:
+                    raise SupplierPreflightUnavailable(
+                        "DigiKey is unavailable or cooling down. Wait for the supplier retry window, then re-verify."
+                    ) from exc
+        with telemetry.stage("primary"):
+            report = analyze_dataframe(
+                df,
+                analysis_mode="legacy-supplier" if force_supplier_refresh else analysis_mode,
+                analysis_id=analysis_id,
+                progress_callback=progress_callback,
+                deferred_work=deferred_work,
+                **({"force_supplier_refresh": True} if force_supplier_refresh else {}),
+            )
     report["supplier_pipeline"] = collector.snapshot()
     if deferred_work:
         report["alternate_discovery"] = {

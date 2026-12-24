@@ -34,7 +34,20 @@ class SupplierTelemetry:
 
     def snapshot(self):
         with self.lock:
-            return copy.deepcopy(self.data)
+            result = copy.deepcopy(self.data)
+        result["deferred_requests"] = sum(
+            int(counts.get("locally_deferred") or 0)
+            for stages in result.get("providers", {}).values()
+            for counts in stages.values()
+        )
+        return result
+
+    def quota_reset(self, provider, details):
+        with self.lock:
+            resets = self.data.setdefault("provider_quota_resets", {})
+            previous = resets.get(str(provider))
+            if not previous or details["reset_at"] > previous["reset_at"]:
+                resets[str(provider)] = dict(details)
 
 
 @contextmanager
@@ -63,6 +76,12 @@ def event(provider, name, status=None):
     collector = _COLLECTOR.get()
     if collector:
         collector.event(provider, name, status)
+
+
+def quota_reset(provider, details):
+    collector = _COLLECTOR.get()
+    if collector:
+        collector.quota_reset(provider, details)
 
 
 def submit(executor, function, *args, **kwargs):
