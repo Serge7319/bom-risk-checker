@@ -346,6 +346,36 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertEqual(values["power_dissipation"]["Original PDF value"], "Not found")
         self.assertEqual(values["transition_frequency"]["Original PDF value"], "300 MHz")
 
+    def test_hfe_table_does_not_transfer_a_sibling_part_measurement(self):
+        pdf = {
+            "available": True,
+            "pages": [
+                {"page": 1, "text": "Diotec Semiconductor 2N3904"},
+                {
+                    "page": 2,
+                    "document": "Diotec transistor datasheet",
+                    "text": (
+                        "DC current gain (hFE)\n"
+                        "2N3906\n"
+                        "IC = 0.1 mA, VCE = 1 V\n"
+                        "IC = 1 mA, VCE = 1 V\n"
+                        "hFE\n40\n70"
+                    ),
+                },
+            ],
+        }
+        hfe = next(
+            row for row in build_pdf_field_evidence(
+                pdf,
+                {},
+                "Bipolar transistor",
+                original_mpn="2N3904",
+            )
+            if row["Key"] == "dc_current_gain"
+        )
+        self.assertEqual(hfe["Original PDF value"], "Not found")
+        self.assertEqual(hfe["Original PDF measurements"], [])
+
     def test_hfe_values_with_missing_or_different_conditions_need_verification(self):
         profile = datasheet_comparison.get_family_profile("Bipolar transistor")
         hfe_spec = next(
@@ -1180,6 +1210,151 @@ class DatasheetComparisonTests(unittest.TestCase):
         self.assertLess(assessment["engineering_comparison_confidence"], 55)
         self.assertEqual(assessment["supplier_relationship_confidence"], 95)
         self.assertIn("incomplete", assessment["engineering_evidence_summary"])
+
+
+
+
+    def test_inline_passive_tolerance_ignores_sibling_mpn_rows(self):
+        profile = datasheet_comparison.get_family_profile("Resistor")
+        pdf = {
+            "pages": [{
+                "page": 1,
+                "text": (
+                    "Yageo RC0603FR-0710KL\n"
+                    "Resistance: RC0603FR-0710KM 10k Ohm ±1%"
+                ),
+            }],
+        }
+        value, _citation, _excerpt = datasheet_comparison._find_inline_passive_tolerance(
+            pdf,
+            profile,
+            orderable_part_number="RC0603FR-0710KL",
+        )
+        self.assertEqual(value, "")
+
+    def test_frequency_value_is_bound_to_the_exact_part_row(self):
+        sibling_pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Microchip 24xx256 datasheet",
+                "text": (
+                    "Microchip 24LC256-I/SN\n"
+                    "Maximum Clock Frequency: 24AA256 400 kHz"
+                ),
+            }],
+        }
+        sibling_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                sibling_pdf, {}, "Logic / interface IC",
+                original_mpn="24LC256-I/SN",
+            )
+        }
+        self.assertEqual(sibling_rows["frequency_mhz"]["Original PDF value"], "Not found")
+        self.assertEqual(sibling_rows["frequency_mhz"]["Status"], "Needs data")
+
+        exact_family_row_pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Microchip 24xx256 datasheet",
+                "text": (
+                    "Microchip 24LC256-I/SN\n"
+                    "Maximum Clock Frequency: 24LC256 400 kHz"
+                ),
+            }],
+        }
+        exact_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                exact_family_row_pdf, {}, "Logic / interface IC",
+                original_mpn="24LC256-I/SN",
+            )
+        }
+        self.assertEqual(exact_rows["frequency_mhz"]["Original PDF value"], "400 kHz")
+
+        wrapped_sibling_pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Microchip 24xx256 datasheet",
+                "text": (
+                    "Microchip 24LC256-I/SN\n"
+                    "24AA256\n"
+                    "Maximum Clock Frequency\n"
+                    "400 kHz"
+                ),
+            }],
+        }
+        wrapped_sibling_rows = {
+            row["Key"]: row for row in build_pdf_field_evidence(
+                wrapped_sibling_pdf, {}, "Logic / interface IC",
+                original_mpn="24LC256-I/SN",
+            )
+        }
+        self.assertEqual(
+            wrapped_sibling_rows["frequency_mhz"]["Original PDF value"],
+            "Not found",
+        )
+
+    def test_unextracted_field_is_not_reported_as_absent_from_the_full_datasheet(self):
+        row = {
+            "Attribute": "Key performance limit",
+            "Key": "frequency_mhz",
+            "Original": "400 kHz",
+            "Candidate": "",
+            "Status": "Needs data",
+        }
+        pdf = {
+            "available": True,
+            "pages": [{
+                "page": 1,
+                "document": "Microchip 24LC256-I/SN datasheet",
+                "text": "Microchip 24LC256-I/SN",
+            }],
+        }
+        merged, identity, _warnings = datasheet_comparison.merge_verified_datasheet_rows(
+            [row],
+            family="Logic / interface IC",
+            document_a=pdf,
+            document_b=None,
+            manufacturer_a="Microchip",
+            mpn_a="24LC256-I/SN",
+        )
+
+        self.assertTrue(identity["part_a"]["verified"])
+        self.assertIn("no value for this field was extracted", merged[0]["Evidence"].casefold())
+        self.assertIn("does not establish that the full document omits it", merged[0]["Evidence"].casefold())
+        self.assertNotIn("does not list this field", merged[0]["Evidence"].casefold())
+
+    def test_extraction_summary_reports_page_caps_and_unreadable_pages(self):
+        summary = datasheet_comparison.datasheet_extraction_summary({
+            "available": True,
+            "pages": [{"page": 1, "text": "readable"}, {"page": 2, "text": "readable"}],
+            "text_page_count": 2,
+            "document_page_count": 200,
+            "pages_examined": 150,
+            "page_cap_applied": True,
+            "text_truncated": True,
+            "image_only_page_count": 148,
+            "search_complete": False,
+            "extraction_method": "native_pdf_text",
+            "ocr_supported": False,
+        })
+        self.assertIn("2 of 200 PDF page(s)", summary)
+        self.assertIn("Only the first 150 pages were examined", summary)
+        self.assertIn("not a full-document search", summary)
+        self.assertIn("truncated", summary)
+        self.assertIn("148 examined page(s) had no extractable text", summary)
+        self.assertIn("OCR is not supported", summary)
+
+    def test_extraction_summary_marks_unreported_limits_as_unknown(self):
+        summary = datasheet_comparison.datasheet_extraction_summary({
+            "available": True,
+            "pages": [{"page": 1, "text": "readable"}],
+        })
+        self.assertIn("full-document coverage cannot be confirmed", summary)
+        self.assertIn("text truncation", summary)
+        self.assertIn("image-only pages", summary)
 
 
 if __name__ == "__main__":
