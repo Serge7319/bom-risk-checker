@@ -7,6 +7,7 @@ import {
   billingDecision,
 } from "./billing.ts";
 import { oneTimeBOMAction } from "./one_time_bom_event.ts";
+import { reconcileAnnualInvoiceReportCredit } from "./report_fee_credit.ts";
 
 // Versioned webhook source. JWT verification is disabled in
 // supabase/config.toml because Stripe signs the raw request instead.
@@ -477,6 +478,12 @@ serve(async (req) => {
     }
 
     const outcome = await applySnapshot(event, subscription);
+    // Keep plan entitlements current even if credit-note reconciliation needs a retry.
+    await reconcileAnnualInvoiceReportCredit(event, stripe, supabase, new Set([
+      Deno.env.get("STRIPE_STARTER_ANNUAL_PRICE_ID") || "",
+      Deno.env.get("STRIPE_PRO_ANNUAL_PRICE_ID") || "",
+      Deno.env.get("STRIPE_BUSINESS_ANNUAL_PRICE_ID") || "",
+    ].filter(Boolean)));
     await completeEvent(
       event.id,
       String(subscription.metadata?.user_id || "").trim() || null,
