@@ -44,6 +44,7 @@ function crumbTitle(pathname: string): string {
   if (pathname.startsWith("/reports/")) return "Saved report";
   if (pathname === "/detailed-risk-report") return "Risk evidence detail";
   if (pathname === "/engineering-intelligence") return "Latest report";
+  if (pathname === "/admin") return "Super-Admin Console";
   if (pathname.startsWith("/admin/users")) return "User accounts";
   if (pathname.startsWith("/admin/entitlements")) return "Account entitlements";
   if (pathname.startsWith("/admin/marketing-analytics")) return "Growth analytics";
@@ -429,7 +430,7 @@ export function Shell({
                   })}
                   {group.label === "Portfolio & Admin" && session.platform_role === "admin" ? (
                     <Link
-                      href="/admin/users"
+                      href="/admin"
                       prefetch={pathname === "/" ? false : undefined}
                       className={pathname.startsWith("/admin") ? "active" : undefined}
                       aria-current={pathname.startsWith("/admin") ? "page" : undefined}

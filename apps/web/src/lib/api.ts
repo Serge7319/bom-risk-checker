@@ -2698,3 +2698,46 @@ export async function setMonitoringWatch(token: string, analysisId: string, watc
   return apiJson<{ ok: boolean; watched: boolean }>(`/tools/monitoring/watch/${encodeURIComponent(analysisId)}`,
     { token, method: "PUT", body: JSON.stringify({ watched }) });
 }
+
+export type SupplierHealthProvider = {
+  provider: "digikey" | "mouser" | "newark";
+  daily_cap: number | null;
+  requests_today: number;
+  requests_24h: number;
+  cache_hits: number;
+  cache_misses: number;
+  http_429s: number;
+  deferred_calls: number;
+  retry_at: string | null;
+  protected_until: string | null;
+  local_until: string | null;
+  quota: {
+    limit: number;
+    remaining: number;
+    reset_at: string | null;
+    observed_at: string;
+    stale: boolean;
+  } | null;
+};
+
+export type SupplierHealth = {
+  as_of: string;
+  day_start_utc: string;
+  providers: SupplierHealthProvider[];
+};
+
+export function fetchAdminSupplierHealth(token: string) {
+  return apiJson<SupplierHealth>("/admin/supplier-health", { token, cache: "no-store" });
+}
+
+export function updateAdminSupplierCap(token: string, provider: string, cap: number | null) {
+  return apiJson<{ ok: boolean }>(`/admin/supplier-health/${provider}/cap`, {
+    token, method: "PUT", body: JSON.stringify({ daily_cap: cap }),
+  });
+}
+
+export function clearAdminSupplierCooldown(token: string, provider: string) {
+  return apiJson<{ ok: boolean; cleared: boolean }>(`/admin/supplier-health/${provider}/clear-local-cooldown`, {
+    token, method: "POST", body: JSON.stringify({ confirmation: "CLEAR LOCAL COOLDOWN" }),
+  });
+}
