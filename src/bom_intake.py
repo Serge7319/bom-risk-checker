@@ -26,6 +26,7 @@ from typing import Any, Iterable
 import pandas as pd
 
 from src.normalizer import normalize_part_number
+from apps.api.manufacturer_identity import manufacturer_canonical
 
 # ---------------------------------------------------------------------------
 # Limits
@@ -941,12 +942,13 @@ class IntakeResult:
             return False
         return True
 
-    def _groups(self) -> "dict[tuple[str, str], list[IntakeRow]]":
-        groups: dict[tuple[str, str], list[IntakeRow]] = {}
+    def _groups(self) -> "dict[tuple[str, str, str], list[IntakeRow]]":
+        groups: dict[tuple[str, str, str], list[IntakeRow]] = {}
         for row in self.included_rows:
             mpn = str(row.normalized.get("mpn") or "")
             parent = str(row.normalized.get("parent_mpn") or "") if self.hierarchical else ""
-            groups.setdefault((mpn.casefold(), parent.casefold()), []).append(row)
+            manufacturer = manufacturer_canonical(row.normalized.get("manufacturer"))
+            groups.setdefault((mpn.casefold(), manufacturer, parent.casefold()), []).append(row)
         return groups
 
     def dataframe(self) -> pd.DataFrame:
@@ -982,8 +984,8 @@ class IntakeResult:
             frame = pd.DataFrame(columns=["mpn", "quantity", "mpn_normalized"])
         return frame.reset_index(drop=True)
 
-    def source_rows_by_part(self) -> dict[tuple[str, str], list[dict[str, Any]]]:
-        out: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    def source_rows_by_part(self) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+        out: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for key, rows in self._groups().items():
             out[key] = [
                 {
@@ -1146,7 +1148,8 @@ class IntakeResult:
             if r.normalized.get("mpn") and not r.excluded
         ]
         unique_keys = {
-            normalize_part_number(str(r.normalized.get("mpn") or "")) or str(r.normalized.get("mpn") or "").casefold()
+            (manufacturer_canonical(r.normalized.get("manufacturer")),
+             str(r.normalized.get("mpn") or "").strip().casefold())
             for r in counted
         }
         total_quantity_value = 0.0

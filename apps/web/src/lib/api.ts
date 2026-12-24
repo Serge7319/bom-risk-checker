@@ -174,6 +174,8 @@ export type OneTimeReportOrder = {
   created_at?: string | null;
   paid_at?: string | null;
   analysis_id?: string | null;
+  tier?: "standard" | "large";
+  failed?: boolean;
 };
 
 export type OneTimeReportStatus = {
@@ -185,6 +187,10 @@ export type OneTimeReportStatus = {
   checkout?: { state: string; url?: string } | null;
   orders: OneTimeReportOrder[];
   max_components: number;
+  large_enabled?: boolean;
+  large_price?: { amount: number; currency: string };
+  upgrade_available?: boolean;
+  pricing_ready?: boolean;
 };
 
 export const SESSION_KEY = "cadivor_next_session";
@@ -2161,15 +2167,27 @@ export async function fetchOneTimeReportStatus(token: string) {
   return apiJson<OneTimeReportStatus>("/billing/one-time-report", { token });
 }
 
-export async function beginOneTimeReportCheckout(token: string) {
+export async function beginOneTimeReportCheckout(token: string, tier: "standard" | "large" = "standard") {
   return apiJson<{
     ok: boolean;
     checkout?: { state: string; url?: string };
     detail?: string;
-  }>("/billing/one-time-report/checkout", {
+  }>(`/billing/one-time-report/checkout?tier=${tier}`, {
     method: "POST",
     token,
     body: JSON.stringify({}),
+  });
+}
+
+export function refundFailedOneTimeReport(token: string, orderId: string) {
+  return apiJson<{ ok: boolean }>(`/billing/one-time-report/${encodeURIComponent(orderId)}/refund`, {
+    method: "POST", token, body: JSON.stringify({}),
+  });
+}
+
+export function provisionReportPrices(token: string) {
+  return apiJson<{ ok: boolean; provisioned: boolean }>("/admin/report-pricing/provision", {
+    method: "POST", token, body: JSON.stringify({}),
   });
 }
 

@@ -194,7 +194,12 @@ def _attach_intake(report: dict[str, Any], result: IntakeResult) -> None:
             if result.hierarchical
             else ""
         )
-        rows = by_part.get((mpn, parent))
+        from apps.api.manufacturer_identity import manufacturer_canonical
+        manufacturer = manufacturer_canonical(part.get("manufacturer") or part.get("Manufacturer"))
+        rows = by_part.get((mpn, manufacturer, parent))
+        if not rows:
+            candidates = [value for (number, _, path), value in by_part.items() if number == mpn and path == parent]
+            rows = candidates[0] if len(candidates) == 1 else None
         if rows:
             part["source_rows"] = rows
     report["intake"] = result.intake_record()

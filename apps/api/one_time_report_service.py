@@ -6,13 +6,16 @@ the migration API forwards only the caller's already-verified access token.
 from __future__ import annotations
 
 import json
+import hmac
+import hashlib
+import time
 import os
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-ALLOWED_ACTIONS = frozenset({"status", "checkout", "reserve", "release", "consume"})
+ALLOWED_ACTIONS = frozenset({"status", "checkout", "reserve", "release", "consume", "refund", "admin_provision"})
 
 
 class OneTimeReportServiceError(RuntimeError):
@@ -41,16 +44,20 @@ def request_action(
         raise OneTimeReportServiceError("One-time report service is not configured.")
 
     body = {"action": selected, **(payload or {})}
+    encoded = json.dumps(body, separators=(",", ":")).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {token}", "apikey": public_key,
+        "Content-Type": "application/json", "Accept": "application/json",
+    }
+    if selected in {"reserve", "release", "consume", "refund"}:
+        secret = str(os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+        if not secret:
+            raise OneTimeReportServiceError("Report credit reconciliation is not configured.")
+        timestamp = str(int(time.time()))
+        signature = hmac.new(secret.encode(), timestamp.encode() + b"." + encoded, hashlib.sha256).hexdigest()
+        headers["X-Cadivor-Internal"] = f"{timestamp}.{signature}"
     request = Request(
-        f"{base}/functions/v1/one-time-report",
-        data=json.dumps(body, separators=(",", ":")).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "apikey": public_key,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-        method="POST",
+        f"{base}/functions/v1/one-time-report", data=encoded, headers=headers, method="POST",
     )
     try:
         with urlopen(request, timeout=timeout_seconds) as response:
