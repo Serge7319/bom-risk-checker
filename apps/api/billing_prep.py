@@ -18,6 +18,7 @@ from src.plans import (
     PLAN_STUDENT,
     PLAN_ENTERPRISE,
     get_plan,
+    apply_option_b_capacity,
 )
 
 
@@ -79,7 +80,7 @@ def plan_catalog() -> list[dict[str, Any]]:
     """Customer-facing plans from the same registry used by enforcement."""
     catalog = []
     for name in (PLAN_STUDENT, PLAN_STARTER, PLAN_PROFESSIONAL, PLAN_BUSINESS, PLAN_ENTERPRISE):
-        plan = get_plan(name)
+        plan = apply_option_b_capacity(get_plan(name))
         catalog.append(
             {
                 "name": name,
@@ -89,6 +90,7 @@ def plan_catalog() -> list[dict[str, Any]]:
                 "max_parts_per_bom": plan.get("max_parts_per_bom"),
                 "max_saved_boms": plan.get("max_saved_boms"),
                 "ai_credits": plan.get("ai_credits"),
+                "api_calls_per_month": plan.get("api_calls_per_month"),
                 "included_users": plan.get("included_users"),
                 "monitored_parts_limit": plan.get("monitored_parts_limit"),
                 "team_features": bool(plan.get("team_features")),

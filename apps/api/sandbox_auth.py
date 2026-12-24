@@ -260,6 +260,7 @@ class AuthContext:
     # This is supplied only by verified production billing entitlements. It is
     # not inferred from workspace membership or a browser-visible plan.
     platform_role: str | None = None
+    pricing_version: str | None = None
     api_access_addon_active: bool | None = None
     monitored_parts_addon_capacity: int | None = None
     usage_credits: dict[str, int] | None = None
@@ -295,6 +296,8 @@ class AuthContext:
             payload["planned_maintenance_ends_at"] = self.planned_maintenance_ends_at
         if self.platform_role is not None:
             payload["platform_role"] = self.platform_role
+        if self.pricing_version is not None:
+            payload["pricing_version"] = self.pricing_version
         if self.api_access_addon_active is not None:
             payload["api_access_addon_active"] = self.api_access_addon_active
         if self.monitored_parts_addon_capacity is not None:

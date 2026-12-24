@@ -13,6 +13,8 @@ from src.plans import (
     PLAN_TRIAL,
     PLAN_TRIAL_EXPIRED,
     get_plan,
+    apply_legacy_paid_limits,
+    apply_option_b_capacity,
     normalize_plan_name,
     validate_bom_against_plan,
 )
@@ -93,7 +95,12 @@ def effective_plan_name(ctx: dict[str, Any] | None) -> str:
 def effective_plan(ctx: dict[str, Any] | None) -> dict[str, Any]:
     """Resolve plan defaults, then apply server-side account feature flags."""
     row = ctx or {}
-    plan = get_plan(effective_plan_name(row))
+    name = effective_plan_name(row)
+    plan = get_plan(name)
+    if row.get("pricing_version") != "option_b":
+        plan = apply_legacy_paid_limits(name, plan)
+    else:
+        plan = apply_option_b_capacity(plan)
     if (
         normalize_plan_name(effective_plan_name(row)) == "Professional"
         and row.get("api_access_addon_active") is True

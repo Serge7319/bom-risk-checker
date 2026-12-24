@@ -6019,6 +6019,7 @@ def _developer_api_key_context(request: Request) -> tuple[dict[str, Any] | None,
         "workspace_id": workspace_id,
         "key_id": key_id,
         "plan": str(result.get("plan") or "Subscription inactive"),
+        "pricing_version": "option_b" if result.get("pricing_version") == "option_b" else "legacy",
         "trial_status": result.get("trial_status"),
         "api_access_addon_active": result.get("api_access_addon_active") is True,
         "monitored_parts_addon_capacity": (
@@ -6030,6 +6031,15 @@ def _developer_api_key_context(request: Request) -> tuple[dict[str, Any] | None,
         "usage_credits": credits if isinstance(credits, dict) else {},
     }
     ctx["entitlement_overrides"] = plan_limits.account_feature_overrides(user_id)
+    monthly_limit = plan_limits.effective_plan(ctx).get("api_calls_per_month")
+    if isinstance(monthly_limit, int) and monthly_limit > 0:
+        from apps.api import developer_api_usage
+        try:
+            allowed = developer_api_usage.consume(workspace_id, monthly_limit)
+        except developer_api_usage.UsageUnavailable:
+            return None, _json({"detail": "API usage metering is temporarily unavailable."}, 503)
+        if not allowed:
+            return None, _json({"code": "monthly_api_limit", "detail": "Monthly API request allowance reached. It resets at the start of the next UTC month."}, 429)
     return ctx, None
 
 
@@ -6304,10 +6314,15 @@ def billing_public_catalog_get(request: Request) -> JSONResponse:
         if not isinstance(value, dict):
             continue
         annual = value.get("annual") if isinstance(value.get("annual"), dict) else {}
+        from src.plans import apply_option_b_capacity, get_plan
+        name = str(value.get("name") or "")
+        feature_plan = apply_option_b_capacity(get_plan(name)) if name in {"Starter", "Professional", "Business"} else {}
         plans.append(
             {
                 "name": str(value.get("name") or ""),
                 "token": str(value.get("token") or ""),
+                "max_parts_per_bom": feature_plan.get("max_parts_per_bom"),
+                "monthly_bom_limit": feature_plan.get("monthly_bom_limit"),
                 "enabled": value.get("enabled") is True,
                 "amount": value.get("amount") if isinstance(value.get("amount"), int) else None,
                 "currency": str(value.get("currency") or ""),

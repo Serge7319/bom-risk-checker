@@ -42,9 +42,9 @@ class PricingLaunchAlignmentTests(unittest.TestCase):
         self.assertNotIn("Save 15%", pricing)
         self.assertNotIn("data-annual-price", pricing)
         self.assertNotIn("data-billing=\"annual\"", pricing)
-        self.assertIn("$29<small>/month</small>", pricing)
-        self.assertIn("$99<small>/month</small>", pricing)
-        self.assertIn("$299<small>/month</small>", pricing)
+        self.assertIn("$39<small>/month</small>", pricing)
+        self.assertIn("$149<small>/month</small>", pricing)
+        self.assertIn("$399<small>/month</small>", pricing)
         self.assertNotIn('annual_price": "$296"', self.runtime)
         self.assertNotIn("Save 15%", self.runtime)
         self.assertNotIn("$1,010", self.runtime)
@@ -76,10 +76,10 @@ class PricingLaunchAlignmentTests(unittest.TestCase):
 
     def test_starter_marketing_and_enforcement_match(self):
         starter = self.plans_module.PLANS["Starter"]
-        self.assertEqual(starter["price"], "$29/mo")
-        self.assertEqual(starter["monthly_bom_limit"], 10)
+        self.assertEqual(starter["price"], "$39/mo")
+        self.assertEqual(starter["monthly_bom_limit"], 5)
         self.assertEqual(starter["max_parts_per_bom"], 100)
-        self.assertIn("10 BOM analyses/month", self.marketing)
+        self.assertIn("5 BOM analyses/month", self.marketing)
         self.assertIn("100 components/BOM", self.marketing)
 
     def test_application_escapes_currency_before_markdown_rendering(self):

@@ -15,10 +15,28 @@ const supabase = createClient(supabaseUrl, serviceRoleKey, {
 });
 
 const planPrices = [
-  { name: "Starter", token: "starter", env: "STRIPE_STARTER_PRICE_ID", annualEnv: "STRIPE_STARTER_ANNUAL_PRICE_ID", expected: 2900 },
-  { name: "Professional", token: "professional", env: "STRIPE_PRO_PRICE_ID", annualEnv: "STRIPE_PRO_ANNUAL_PRICE_ID", expected: 9900 },
-  { name: "Business", token: "business", env: "STRIPE_BUSINESS_PRICE_ID", annualEnv: "STRIPE_BUSINESS_ANNUAL_PRICE_ID", expected: 29900 },
+  { name: "Starter", token: "starter", env: "STRIPE_STARTER_V2_PRICE_ID", annualEnv: "STRIPE_STARTER_V2_ANNUAL_PRICE_ID", expected: 3900 },
+  { name: "Professional", token: "professional", env: "STRIPE_PRO_V2_PRICE_ID", annualEnv: "STRIPE_PRO_V2_ANNUAL_PRICE_ID", expected: 14900 },
+  { name: "Business", token: "business", env: "STRIPE_BUSINESS_V2_PRICE_ID", annualEnv: "STRIPE_BUSINESS_V2_ANNUAL_PRICE_ID", expected: 39900 },
 ] as const;
+
+// Existing Stripe prices remain recognized for billing history and add-on alignment.
+const legacyPlanPriceEnvs = [
+  "STRIPE_STARTER_PRICE_ID", "STRIPE_PRO_PRICE_ID", "STRIPE_BUSINESS_PRICE_ID",
+];
+const legacyAnnualPriceEnvs = [
+  "STRIPE_STARTER_ANNUAL_PRICE_ID", "STRIPE_PRO_ANNUAL_PRICE_ID", "STRIPE_BUSINESS_ANNUAL_PRICE_ID",
+];
+
+function configuredIds(names: readonly string[]): string[] {
+  return names.map((name) => String(Deno.env.get(name) || "").trim()).filter(Boolean);
+}
+
+function pricingVersion(profile: Record<string, unknown>): "option_b" | "legacy" {
+  const id = String(profile.stripe_price_id || "").trim();
+  const newIds = configuredIds(planPrices.flatMap((plan) => [plan.env, plan.annualEnv]));
+  return id && newIds.includes(id) ? "option_b" : "legacy";
+}
 
 const askCadivorCreditPacks = [
   { id: "ask_100", credits: 100, amount: 999, title: "100 credits", unitPrice: 0.0999, savingsPercent: 0 },
@@ -562,6 +580,7 @@ type ManualPlanGrant = {
   id: string;
   plan: string;
   billing_interval: string;
+  price_id: string;
   grant_starts_at: string;
   grant_ends_at: string;
 };
@@ -570,7 +589,7 @@ async function manualBillingStateFor(userId: string, now = new Date()) {
   const [grantResult, invoiceResult] = await Promise.all([
     supabase
       .from("cadivor_manual_plan_invoices")
-      .select("id,plan,billing_interval,grant_starts_at,grant_ends_at")
+      .select("id,plan,billing_interval,price_id,grant_starts_at,grant_ends_at")
       .eq("user_id", userId)
       .eq("status", "paid")
       .lte("grant_starts_at", now.toISOString())
@@ -699,6 +718,8 @@ async function resolveDeveloperApiKey(apiKey: string) {
     user_id: data.user_id,
     workspace_id: data.workspace_id,
     plan: effective.plan,
+    pricing_version: pricingVersion(effective.manual_grant
+      ? { stripe_price_id: effective.manual_grant.price_id } : profile),
     trial_status: effective.trial_status,
     api_access_addon_active: apiAddon.active,
     monitored_parts_addon_capacity: monitoredCapacity,
@@ -794,6 +815,8 @@ async function entitlementSnapshot(userId: string, profile: Record<string, unkno
   return {
     ok: true,
     plan: effective.plan,
+    pricing_version: pricingVersion(manualBilling.activeGrant
+      ? { stripe_price_id: manualBilling.activeGrant.price_id } : profile),
     role: String(profile.role || "user"),
     trial_started_at: effective.plan === "Trial" ? profile.trial_started_at || null : null,
     trial_ends_at: effective.plan === "Trial" ? profile.trial_ends_at || null : null,
@@ -832,7 +855,7 @@ async function priceCatalog() {
       const valid = Boolean(
         price.active &&
           price.currency === "usd" &&
-          price.recurring?.interval === "month" &&
+          price.recurring?.interval === "month" && (price.recurring.interval_count || 1) === 1 &&
           typeof price.unit_amount === "number" &&
           price.unit_amount > 0,
       );
@@ -859,12 +882,12 @@ async function priceCatalog() {
       const price = await stripe.prices.retrieve(annualId);
       const valid = Boolean(
         price.active && price.currency === "usd" &&
-          price.recurring?.interval === "year" &&
+          price.recurring?.interval === "year" && (price.recurring.interval_count || 1) === 1 &&
           typeof price.unit_amount === "number" && price.unit_amount > 0,
       );
       const discounted = Boolean(
         valid && expectedMonthly !== null &&
-          price.unit_amount! < expectedMonthly * 12,
+          price.unit_amount === expectedMonthly * 10,
       );
       annual = {
         configured: true,
@@ -1199,7 +1222,7 @@ serve(async (request) => {
           (price.recurring.interval_count || 1) === 1 && price.unit_amount === selectedPlan.expected;
         const annualValid = billingInterval === "year" && price.recurring?.interval === "year" &&
           (price.recurring.interval_count || 1) === 1 && typeof price.unit_amount === "number" &&
-          price.unit_amount > 0 && price.unit_amount < selectedPlan.expected * 12;
+          price.unit_amount === selectedPlan.expected * 10;
         if (!price.active || price.currency !== "usd" || typeof price.unit_amount !== "number" ||
             (!monthlyValid && !annualValid)) {
           return response({ ok: false, detail: "This plan's configured price does not match Cadivor's billing catalog." }, 503, origin);
@@ -1885,9 +1908,11 @@ serve(async (request) => {
           subscription.status !== "active" || subscription.cancel_at_period_end) {
         return response({ ok: false, detail: "Cadivor could not verify an active, non-canceling subscription for this account. Open Manage subscription or contact support before adding capacity." }, 409, origin);
       }
-      const configuredPlanPrices = planPrices.flatMap((item) => [
+      const configuredPlanPrices = planPrices.flatMap((item, index) => [
         { plan: item.name, interval: "month", price_id: String(Deno.env.get(item.env) || "").trim() },
         { plan: item.name, interval: "year", price_id: String(Deno.env.get(item.annualEnv) || "").trim() },
+        { plan: item.name, interval: "month", price_id: String(Deno.env.get(legacyPlanPriceEnvs[index]) || "").trim() },
+        { plan: item.name, interval: "year", price_id: String(Deno.env.get(legacyAnnualPriceEnvs[index]) || "").trim() },
       ]).filter((item) => item.price_id);
       const planItem = subscription.items.data.find((item) => {
         const id = typeof item.price === "string" ? item.price : item.price.id;
@@ -2237,9 +2262,10 @@ serve(async (request) => {
     const priceId = String(Deno.env.get(priceEnv) || "").trim();
     if (!priceId) return response({ ok: false, detail: "This plan is temporarily unavailable for purchase." }, 503, origin);
     const price = await stripe.prices.retrieve(priceId);
-    const monthlyValid = billingInterval === "month" && price.recurring?.interval === "month" && price.unit_amount === plan.expected;
+    const monthlyValid = billingInterval === "month" && price.recurring?.interval === "month" &&
+      (price.recurring.interval_count || 1) === 1 && price.unit_amount === plan.expected;
     const annualDiscounted = billingInterval === "year" && price.recurring?.interval === "year" &&
-      typeof price.unit_amount === "number" && price.unit_amount > 0 && price.unit_amount < plan.expected * 12;
+      (price.recurring.interval_count || 1) === 1 && price.unit_amount === plan.expected * 10;
     if (!price.active || price.currency !== "usd" || (!monthlyValid && !annualDiscounted)) {
       return response({ ok: false, detail: "This plan's billing details need review. Contact Cadivor support." }, 503, origin);
     }
