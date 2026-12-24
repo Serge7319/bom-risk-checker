@@ -1789,7 +1789,7 @@ serve(async (request) => {
         ? monitoredAddon.capacity
         : 0;
       const storedPriceId = String(profile.stripe_price_id || "").trim();
-      const annualPlanPrices = ["STRIPE_STARTER_ANNUAL_PRICE_ID", "STRIPE_PRO_ANNUAL_PRICE_ID", "STRIPE_BUSINESS_ANNUAL_PRICE_ID"]
+      const annualPlanPrices = ["STRIPE_STARTER_ANNUAL_PRICE_ID", "STRIPE_PRO_ANNUAL_PRICE_ID", "STRIPE_BUSINESS_ANNUAL_PRICE_ID", ...planPrices.map((plan) => plan.annualEnv)]
         .map((name) => String(Deno.env.get(name) || "").trim())
         .filter(Boolean);
       return response({
