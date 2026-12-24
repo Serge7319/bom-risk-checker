@@ -82,9 +82,8 @@ export function decisionMetrics(record: DecisionRecord) {
 }
 
 export function formatDelta(delta: MoneyDelta): string {
-  const sign = delta.amount < -0.0000001 ? "−" : delta.amount > 0.0000001 ? "+" : "";
-  const magnitude = Math.abs(delta.amount);
-  const amount = magnitude.toFixed(magnitude > 0 && magnitude < 0.01 ? 4 : 2);
+  const amount = Math.abs(delta.amount).toFixed(2);
+  const sign = Number(amount) === 0 ? "" : delta.amount < 0 ? "-" : "+";
   const symbol = delta.currency === "USD" ? "$" : `${delta.currency} `;
   return `${sign}${symbol}${amount}`;
 }

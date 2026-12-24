@@ -51,8 +51,10 @@ function DecisionCard({ record, onView }: { record: DecisionRecord; onView: () =
     <div className={styles.metadata}>{[projectOf(record) || "Workspace decision", record.bom_name, revision, recordedDate(record.created_at)].filter(Boolean).join(" · ")}</div>
     <div className={styles.cardHeading}>
       <h2><span className={styles.original}>{record.part_a}</span>{record.part_b && record.part_b !== record.part_a ? <> <span className={styles.arrow}>→</span> <span className={appearance.tone === "approved" ? styles.target : ""}>{record.part_b}</span></> : null}</h2>
-      <span className={`cv-decision-pill is-${appearance.tone} ${appearance.tone === "approved" ? styles.approved : ""}`}>{appearance.label}</span>
-      {engineerVerified(record) && <span className={styles.verified}>Engineer Verified</span>}
+      <div className={styles.statusPills}>
+        <span className={`cv-decision-pill is-${appearance.tone} ${appearance.tone === "approved" ? styles.approved : ""}`}>{appearance.label}</span>
+        {engineerVerified(record) && <span className={styles.verified}>Engineer Verified</span>}
+      </div>
     </div>
     <div className={styles.chips} aria-label="Comparison metrics">
       {delta && <span className={`${styles.chip} ${delta.amount < -0.0000001 ? styles.greenChip : ""}`}>
