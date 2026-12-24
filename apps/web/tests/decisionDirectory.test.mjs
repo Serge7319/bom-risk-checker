@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { formatLeadWeeks } from "../src/lib/workbenchEvidence.ts";
 import { decisionBOMSearchHref, decisionMetrics, displayRationale, formatDelta, netDecisionImpact } from "../src/lib/decisionDirectory.ts";
 
 test("unlinked decisions search Reports by the original MPN", () => {
@@ -52,4 +53,29 @@ test("select primary candidate and total approvals separately by currency", () =
 test("hide only the known generated evidence dump and retain reviewer text", () => {
   assert.equal(displayRationale("Compared NEW with original OLD using power parameters. Current evidence reports match; confirm datasheet, footprint, and system compatibility before release."), "");
   assert.equal(displayRationale("Reviewed the footprint. Approved for the next build."), "Reviewed the footprint. Approved for the next build.");
+});
+
+
+test("compliance labels are concise and preserve unknown or conflicting evidence", () => {
+  const metrics = decisionMetrics(record(side(5), {
+    ...side(1), compliance_evidence: {
+      rohs: { reported_value: "Supplier reports RoHS compliant" },
+      reach: { reported_value: "Supplier reports REACH unaffected", partial: true },
+    },
+  }));
+  assert.deepEqual(metrics.compliance, ["RoHS ✓", "REACH Unknown"]);
+  assert.deepEqual(decisionMetrics(record(side(5), {
+    ...side(1), compliance_evidence: {
+      rohs: { reported_value: "Compliant" }, reach: { reported_value: "Supplier reports REACH unaffected" },
+    },
+  })).compliance, ["RoHS ✓", "REACH ✓"]);
+  assert.deepEqual(decisionMetrics(record(side(5), {
+    ...side(1), compliance_evidence: { rohs: { reported_value: "Compliant" } },
+  })).compliance, ["RoHS ✓", "REACH Unknown"]);
+  assert.equal(displayRationale("Review the decision record for comparison evidence."), "");
+});
+
+test("lead time formatter rounds saved week values to one decimal", () => {
+  assert.equal(formatLeadWeeks(62.142857142857146), "62.1 weeks");
+  assert.equal(formatLeadWeeks(30), "30 weeks");
 });
