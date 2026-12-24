@@ -1,6 +1,6 @@
 """Cadivor plan and access source of truth.
 
-Starter is the paid $29 plan only. Beta access is reserved for rows the
+Starter is the paid individual plan. Beta access is reserved for rows the
 grandfather migration marked with a non-null ``plan_grandfather_source``.
 Plan text and Stripe ids do not confer that eligibility. Trial expiry is a
 distinct view-only state, not a downgrade to Starter.
@@ -8,6 +8,7 @@ distinct view-only state, not a downgrade to Starter.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 from typing import Any
 
 UNLIMITED = None
@@ -67,7 +68,7 @@ _CHECKOUT_RANK = {
 
 _PAID_STARTER_LIMITS = {
     "ai_credits": 0,
-    "monthly_bom_limit": 10,
+    "monthly_bom_limit": 5,
     "max_parts_per_bom": 100,
     "max_saved_boms": 100,
     "monitored_parts_limit": 0,
@@ -76,7 +77,7 @@ _PAID_STARTER_LIMITS = {
     "datasheet_comparison": False,
     "student_watermark": False,
     "can_create_analyses": True,
-    "price": "$29/mo",
+    "price": "$39/mo",
     "upgrade_to": "Professional",
     "display_label": "Starter",
     "description": "Paid individual plan for prototype and early production reviews.",
@@ -152,6 +153,7 @@ PLANS = {
     },
     PLAN_GRANDFATHERED_BETA: {
         **_PAID_STARTER_LIMITS,
+        "monthly_bom_limit": 10,
         "price": "Beta access",
         "display_label": "Beta access",
         "description": "Grandfathered beta access. Not a paid Starter subscription.",
@@ -159,8 +161,9 @@ PLANS = {
     PLAN_STARTER: dict(_PAID_STARTER_LIMITS),
     PLAN_PROFESSIONAL: {
         "ai_credits": 500,
-        "monthly_bom_limit": UNLIMITED,
-        "max_parts_per_bom": UNLIMITED,
+        "monthly_bom_limit": 30,
+        "max_parts_per_bom": 500,
+        "api_calls_per_month": 10000,
         "max_saved_boms": UNLIMITED,
         "monitored_parts_limit": 2500,
         "team_features": False,
@@ -168,7 +171,7 @@ PLANS = {
         "datasheet_comparison": True,
         "student_watermark": False,
         "can_create_analyses": True,
-        "price": "$99/mo",
+        "price": "$149/mo",
         "upgrade_to": "Business",
         "display_label": "Professional",
         "description": "For professional engineers and growing hardware teams.",
@@ -176,16 +179,17 @@ PLANS = {
     PLAN_BUSINESS: {
         "ai_credits": 2500,
         "included_users": 10,
-        "monthly_bom_limit": UNLIMITED,
-        "max_parts_per_bom": UNLIMITED,
+        "monthly_bom_limit": 100,
+        "max_parts_per_bom": 1000,
+        "api_calls_per_month": 50000,
         "max_saved_boms": UNLIMITED,
-        "monitored_parts_limit": UNLIMITED,
+        "monitored_parts_limit": 10000,
         "team_features": True,
         "api_access": True,
         "datasheet_comparison": True,
         "student_watermark": False,
         "can_create_analyses": True,
-        "price": "$299/mo",
+        "price": "$399/mo",
         "upgrade_to": "Enterprise",
         "display_label": "Business",
         "description": "For teams standardizing engineering decisions.",
@@ -208,6 +212,33 @@ PLANS = {
         "description": "For secure, integrated, organization-wide deployments.",
     },
 }
+
+# Existing subscriptions retain the limits sold under the previous catalog.
+LEGACY_PAID_LIMITS = {
+    PLAN_STARTER: {"monthly_bom_limit": 10},
+    PLAN_PROFESSIONAL: {"monthly_bom_limit": UNLIMITED, "max_parts_per_bom": UNLIMITED, "api_calls_per_month": None},
+    PLAN_BUSINESS: {"monthly_bom_limit": UNLIMITED, "max_parts_per_bom": UNLIMITED,
+                    "monitored_parts_limit": UNLIMITED, "api_calls_per_month": None},
+}
+
+
+def apply_option_b_capacity(plan: dict) -> dict:
+    """Keep new large-BOM allowances within the validated processing capacity."""
+    try:
+        validated = int(os.environ.get("CADIVOR_OPTION_B_VALIDATED_BOM_PARTS", "300"))
+    except (TypeError, ValueError):
+        validated = 300
+    validated = max(100, min(1000, validated))
+    limit = plan.get("max_parts_per_bom")
+    if isinstance(limit, int):
+        plan["max_parts_per_bom"] = min(limit, validated)
+    return plan
+
+
+def apply_legacy_paid_limits(plan_name: str, plan: dict) -> dict:
+    plan.update(LEGACY_PAID_LIMITS.get(plan_name, {}))
+    return plan
+
 
 _ALIASES = {
     "free": PLAN_GRANDFATHERED_BETA,
@@ -459,12 +490,12 @@ def validate_bom_against_plan(
         return (
             False,
             f"You have used all {monthly:,} BOM analyses included this month. Your data is safe; "
-            "upgrade to Professional for unlimited analyses, or continue when your monthly allowance resets.",
+            "Upgrade your plan or continue when your monthly allowance resets.",
         )
     if parts is not None and count > parts:
         return (
             False,
             f"This BOM contains {count:,} unique components, which is {count - parts:,} over your "
-            f"plan limit of {parts:,}. Reduce the BOM size or upgrade to Professional for unlimited components per BOM.",
+            f"plan limit of {parts:,}. Reduce the BOM size or upgrade your plan.",
         )
     return True, "BOM is within your plan entitlements."

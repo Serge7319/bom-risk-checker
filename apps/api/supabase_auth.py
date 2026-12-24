@@ -197,7 +197,7 @@ def account_entitlements(access_token: str) -> dict[str, Any]:
             plan = str(result.get("plan") or "")
             if plan not in allowed_plans:
                 plan = "Subscription inactive"
-            snapshot = {"plan": plan}
+            snapshot = {"plan": plan, "pricing_version": "option_b" if result.get("pricing_version") == "option_b" else "legacy"}
             platform_role = str(result.get("role") or "").strip().lower()
             if platform_role in {"admin", "user"}:
                 snapshot["platform_role"] = platform_role
@@ -1436,6 +1436,7 @@ def resolve_bearer(
             runtime_access.get("planned_maintenance_ends_at")
         ),
         platform_role=entitlements.get("platform_role"),
+        pricing_version=entitlements.get("pricing_version", "legacy"),
         api_access_addon_active=entitlements.get("api_access_addon_active", False),
         monitored_parts_addon_capacity=entitlements.get("monitored_parts_addon_capacity", 0),
         usage_credits=entitlements.get("usage_credits", {}),

@@ -91,6 +91,10 @@
     for (const card of cards) {
       const plan = plans.get(card.dataset.planToken);
       if (!plan) continue;
+      const parts = card.querySelector("[data-plan-parts]");
+      if (parts && Number.isInteger(plan.max_parts_per_bom) && plan.max_parts_per_bom > 0) {
+        parts.textContent = plan.max_parts_per_bom.toLocaleString("en-US");
+      }
       const amount = card.querySelector("[data-price-amount]");
       const period = card.querySelector("[data-price-period]");
       const note = card.querySelector("[data-annual-note]");

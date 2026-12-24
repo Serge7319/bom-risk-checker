@@ -69,15 +69,15 @@ class BillingPlanEnforcementTests(unittest.TestCase):
 
     def test_non_admin_limits_remain_enforced(self):
         plans = load_plans()
-        allowed, _ = plans.validate_bom_against_plan([object()], plans.get_plan("Starter"), 10)
+        allowed, _ = plans.validate_bom_against_plan([object()], plans.get_plan("Starter"), 5)
         self.assertFalse(allowed)
 
     def test_launch_plan_matrix_is_explicit(self):
         plans = load_plans()
         self.assertEqual(plans.get_plan("Student")["price"], "$0")
-        self.assertEqual(plans.get_plan("Starter")["price"], "$29/mo")
-        self.assertEqual(plans.get_plan("Professional")["price"], "$99/mo")
-        self.assertEqual(plans.get_plan("Business")["price"], "$299/mo")
+        self.assertEqual(plans.get_plan("Starter")["price"], "$39/mo")
+        self.assertEqual(plans.get_plan("Professional")["price"], "$149/mo")
+        self.assertEqual(plans.get_plan("Business")["price"], "$399/mo")
         self.assertIsNone(plans.get_plan("Enterprise")["monthly_bom_limit"])
         self.assertTrue(plans.get_plan("Business")["team_features"])
         self.assertTrue(plans.get_plan("Business")["api_access"])

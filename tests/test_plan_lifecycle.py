@@ -6,7 +6,7 @@ import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,7 +104,7 @@ class PlanLifecycleTests(unittest.TestCase):
             self.assertTrue(plan["can_create_analyses"])
             self.assertEqual(plan["monthly_bom_limit"], 10)
             self.assertEqual(self.plans.plan_display_label(name), "Beta access")
-            self.assertNotEqual(plan["price"], "$29/mo")
+            self.assertNotEqual(plan["price"], "$39/mo")
 
     def test_customer_id_alone_does_not_confirm_paid_starter(self):
         name, _persist = self.plans.resolve_effective_plan(
@@ -124,7 +124,7 @@ class PlanLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(name, "Starter")
         self.assertEqual(self.plans.plan_display_label(name), "Starter")
-        self.assertEqual(self.plans.get_plan(name)["price"], "$29/mo")
+        self.assertEqual(self.plans.get_plan(name)["price"], "$39/mo")
 
     def test_stale_stripe_identifiers_do_not_grant_paid_access(self):
         stale_ids = {
@@ -198,9 +198,9 @@ class PlanLifecycleTests(unittest.TestCase):
     def test_active_and_trialing_status_grant_the_stored_paid_plan(self):
         for status in ("active", "trialing"):
             for stored, price in (
-                ("Starter", "$29/mo"),
-                ("Professional", "$99/mo"),
-                ("Business", "$299/mo"),
+                ("Starter", "$39/mo"),
+                ("Professional", "$149/mo"),
+                ("Business", "$399/mo"),
             ):
                 name, _persist = self.plans.resolve_effective_plan(
                     {"plan": stored, "stripe_subscription_status": status},
@@ -279,6 +279,7 @@ class CheckoutMetadataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checkout_metadata("user-9", "Trial expired")
 
+    @patch.dict("os.environ", {"STRIPE_SECRET_KEY": "sk_test_offline"})
     def test_checkout_session_attaches_metadata_to_session_and_subscription(self):
         _install_stripe_stub()
         sys.modules.pop("src.stripe_helper", None)

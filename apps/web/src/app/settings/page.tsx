@@ -2004,6 +2004,7 @@ export default function Page() {
                     ) : null}
                   </div>
                 ) : null}
+                <p className="cv-small-note">New subscription prices and limits are shown. Existing subscriptions retain their terms.</p>
                 <div className="cv-plan-grid">
                   {planCatalog.map((plan) => {
                     const name = String(plan.name || "");
@@ -2041,7 +2042,8 @@ export default function Page() {
                           ? "Team collaboration · unlimited members"
                           : `Team collaboration · up to ${limit(plan.included_users)} members`
                         : "Individual workspace",
-                      plan.api_access ? "API access included" : "",
+                      plan.api_access ? enterprise ? "API access by agreement" : `API access · ${limit(plan.api_calls_per_month)} calls per month` : "",
+                      name === "Professional" ? "API access available as an add-on" : "",
                     ].filter(Boolean);
                     let actionText = "Choose plan";
                     if (current) actionText = "Current plan";
@@ -2246,7 +2248,7 @@ export default function Page() {
                   </article>
                 </div>
                 {!paidSubscription ? <p className="cv-small-note" style={{ marginTop: 10 }}>Choose an active paid plan before purchasing add-ons.</p> : null}
-                {currentPlan === "business" || currentPlan === "enterprise" ? <p className="cv-small-note" style={{ marginTop: 10 }}>Business and Enterprise already include unlimited monitored parts.</p> : null}
+                {currentPlan === "business" || currentPlan === "enterprise" ? <p className="cv-small-note" style={{ marginTop: 10 }}>New Business plans include 10,000 monitored parts. Enterprise capacity is agreed in your contract.</p> : null}
                 {billingNotice ? <div className="cv-success" role="status" style={{ marginTop: 12 }}>{billingNotice}</div> : null}
                 {billingError ? <div className="cv-error" role="alert" style={{ marginTop: 12 }}>{billingError}</div> : null}
               </section>
