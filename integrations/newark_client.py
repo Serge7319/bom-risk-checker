@@ -6,7 +6,7 @@ from src.parsing.electrical_extractors import (
     extract_current_na,
     extract_current_ma,
 )
-from integrations.supplier_request_manager import supplier_http_request
+from integrations.supplier_request_manager import primary_query_only, supplier_http_request
 import requests
 from dotenv import load_dotenv
 
@@ -88,6 +88,9 @@ def search_newark_by_part_number(part_number: str) -> dict:
             normalized_product["requested_part_number"] = requested_part_number
             normalized_product["retrieved_at"] = _utc_now_iso()
             return normalized_product
+
+    if primary_query_only():
+        return default_newark_result(requested_part_number)
 
     if not requested_part_number.endswith(("*", "?")):
         # Newark may index packaging variants separately. A wildcard result
@@ -547,7 +550,7 @@ def normalize_newark_product(product: dict) -> dict:
     gbw_mhz = extract_gbw_mhz_from_text(description)
 
     currency = NEWARK_STORE_CURRENCY.get(NEWARK_STORE_ID, "")
-    listing = resolve_newark_listing(product)
+    listing = resolve_newark_listing(product, allow_sku_lookup=not primary_query_only())
     normalized = {
         **listing,
         "lifecycle_status": infer_newark_lifecycle(product),

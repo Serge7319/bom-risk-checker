@@ -2005,16 +2005,18 @@ def refresh_suggest_alternatives_v2(
     reuse_original_data: bool = False,
     single_fallback: bool = False,
 ) -> list:
-    """Bypass the normal five-minute cache for a live alternate refresh."""
-    return _suggest_alternatives_v2_uncached(
-        original_part_number,
-        original_manufacturer=original_manufacturer,
-        include_family_search=include_family_search,
-        original_data=original_data,
-        supplier_retry_limit=supplier_retry_limit,
-        reuse_original_data=reuse_original_data,
-        single_fallback=single_fallback,
-    )
+    """Bypass shared evidence reads for a live alternate refresh."""
+    from integrations.supplier_request_manager import supplier_cache_bypass
+    with supplier_cache_bypass():
+        return _suggest_alternatives_v2_uncached(
+            original_part_number,
+            original_manufacturer=original_manufacturer,
+            include_family_search=include_family_search,
+            original_data=original_data,
+            supplier_retry_limit=supplier_retry_limit,
+            reuse_original_data=reuse_original_data,
+            single_fallback=single_fallback,
+        )
 
 def rank_alternatives(alternative_part_numbers: list) -> pd.DataFrame:
     """

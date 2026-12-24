@@ -66,6 +66,9 @@ jobs:
 
       - name: Test buying strategies and EDR eligibility
         run: node --experimental-strip-types --test apps/web/tests/*.test.mjs
+      - name: Test primary supplier evidence policy
+        run: python -m pytest tests/test_supplier_primary_policy.py tests/test_bom_progressive_pipeline.py -q
+
       - name: Test portfolio query and shared supply evidence
         run: python -m pytest tests/test_live_portfolio_and_supply_scenarios.py tests/test_shared_supply_evidence.py tests/test_edr_buying_evidence.py tests/test_supply_diagnostics.py tests/test_supplier_request_manager.py tests/test_newark_packaging_identity.py tests/test_supply_refresh_stages.py tests/test_supply_refresh.py tests/test_qualification_hydration.py tests/test_supply_refresh_jobs.py -q
 
