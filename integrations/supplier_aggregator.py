@@ -1,26 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from integrations import supplier_telemetry as telemetry
-from contextlib import contextmanager
-from contextvars import ContextVar
+from integrations.supplier_request_manager import primary_query_only, supplier_primary_query_only
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import re
 import threading
 import time
 import random
-
-_PRIMARY_QUERY_ONLY: ContextVar[bool] = ContextVar("supplier_primary_query_only", default=False)
-
-
-@contextmanager
-def supplier_primary_query_only():
-    """Bound bulk exact lookups to the submitted MPN; manual search can try variants."""
-    token = _PRIMARY_QUERY_ONLY.set(True)
-    try:
-        yield
-    finally:
-        _PRIMARY_QUERY_ONLY.reset(token)
-
 
 from integrations.pin_count import sanitize_stored_pin_count
 from integrations.stock_coercion import parse_stock_total
@@ -497,7 +483,7 @@ def _safe_supplier_lookup(
 
         result = None
         last_nonmatching_result = None
-        variants = (str(part_number or "").strip(),) if _PRIMARY_QUERY_ONLY.get() else _supplier_query_variants(part_number)
+        variants = (str(part_number or "").strip(),) if primary_query_only() else _supplier_query_variants(part_number)
         for query_variant in variants:
             candidate_result = _invoke_supplier_lookup(
                 lookup_func,
@@ -832,27 +818,66 @@ def get_supplier_results(
         ("Nexar Supply", _supplier_lookup_callable("Nexar Supply")),
     ]
 
-    results = []
+    def run(executor, source_name, lookup):
+        return executor.submit(
+            copy_context().run, _safe_supplier_lookup, source_name, lookup,
+            part_number, resolved_request_id, requested_mfr, retry_limit,
+        )
 
+    if not primary_query_only():
+        with ThreadPoolExecutor(max_workers=len(suppliers)) as executor:
+            futures = [run(executor, name, lookup) for name, lookup in suppliers]
+            return [future.result() for future in as_completed(futures)]
+
+    # Wait for the two preferred distributors before deciding whether Newark
+    # is needed. Other configured sources retain their normal behavior.
+    by_name = dict(suppliers)
     with ThreadPoolExecutor(max_workers=len(suppliers)) as executor:
-        future_to_supplier = {
-            executor.submit(
-                copy_context().run,
-                _safe_supplier_lookup,
-                source_name,
-                lookup_func,
-                part_number,
-                resolved_request_id,
-                requested_mfr,
-                retry_limit,
-            ): source_name
-            for source_name, lookup_func in suppliers
-        }
-
-        for future in as_completed(future_to_supplier):
-            results.append(future.result())
-
+        preferred = {name: run(executor, name, by_name[name])
+                     for name in ("Mouser", "DigiKey")}
+        nexar = run(executor, "Nexar Supply", by_name["Nexar Supply"])
+        results = [future.result() for future in preferred.values()]
+        if by_name["Newark"] is not None and _two_verified_active_offers(
+            results, part_number, requested_mfr
+        ):
+            results.append({"source": "Newark", "provider_status": "SKIPPED_BY_POLICY",
+                            "skip_reason": "Two exact active priced stock records verified",
+                            "stock_total": None, "unit_price": None})
+        else:
+            results.append(run(executor, "Newark", by_name["Newark"]).result())
+        results.append(nexar.result())
     return results
+
+
+def _two_verified_active_offers(results, part_number, requested_manufacturer):
+    """Require independent, exact and commercially usable evidence from both sources."""
+    import math
+    from apps.api.manufacturer_identity import manufacturers_match
+
+    def exact(value):
+        return "".join(str(value or "").split()).casefold()
+
+    wanted = exact(part_number)
+    if not wanted:
+        return False
+    offers = {row.get("source"): row for row in results if isinstance(row, dict)}
+    if set(offers) != {"Mouser", "DigiKey"}:
+        return False
+    makers = []
+    for row in offers.values():
+        maker = str(row.get("manufacturer") or "").strip()
+        price, stock = row.get("unit_price"), parse_stock_total(row.get("stock_total"))
+        if (row.get("provider_status") != PROVIDER_AVAILABLE or row.get("error")
+            or exact(row.get("manufacturer_part_number")) != wanted
+            or _canonical_lifecycle(row.get("lifecycle_status")) != "Active"
+            or not maker or not str(row.get("retrieved_at") or "").strip()
+            or isinstance(price, bool) or not isinstance(price, (int, float))
+            or not math.isfinite(price) or price <= 0 or stock is None):
+            return False
+        if requested_manufacturer and not manufacturers_match(requested_manufacturer, maker, mpn=part_number):
+            return False
+        makers.append(maker)
+    return bool(manufacturers_match(makers[0], makers[1], mpn=part_number))
 
 
 def get_first_exact_supplier_result(part_number: str, request_id: str = "") -> dict:
@@ -1111,7 +1136,9 @@ def _get_best_part_data_uncached(
         aggregated["provider_health"] = provider_health
         from integrations.legacy_mpn_routes import legacy_mpn_route, legacy_route_status
 
-        route = legacy_mpn_route(part_number)
+        # Related order codes and family searches belong to discovery, never
+        # the primary exact verification pass.
+        route = None if primary_query_only() else legacy_mpn_route(part_number)
         if route is not None:
             # Only attribute distributor metrics through a narrow list of
             # manufacturer-documented orderable codes. Family-level searches
@@ -1626,12 +1653,12 @@ def refresh_best_part_data(
     *,
     supplier_retry_limit: int | None = None,
 ) -> dict:
-    """Bypass the normal five-minute cache for an explicit live refresh."""
-    return _get_best_part_data_uncached(
-        part_number,
-        manufacturer,
-        supplier_retry_limit=supplier_retry_limit,
-    )
+    """Bypass shared evidence reads for an explicit live refresh."""
+    from integrations.supplier_request_manager import supplier_cache_bypass
+    with supplier_cache_bypass():
+        return _get_best_part_data_uncached(
+            part_number, manufacturer, supplier_retry_limit=supplier_retry_limit
+        )
 
 
 def _provider_configured(secret_name: str) -> bool:

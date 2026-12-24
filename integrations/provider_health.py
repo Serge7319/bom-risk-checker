@@ -7,6 +7,7 @@ from typing import Any
 from src.configuration_errors import ConfigurationError
 
 PROVIDER_AVAILABLE = "AVAILABLE"
+PROVIDER_SKIPPED = "SKIPPED_BY_POLICY"
 PROVIDER_PART_NOT_FOUND = "PART_NOT_FOUND"
 PROVIDER_NOT_CONFIGURED = "NOT_CONFIGURED"
 PROVIDER_TIMEOUT = "TIMEOUT"
@@ -89,6 +90,7 @@ def sanitize_provider_message(error: Exception | str | None) -> str:
 def provider_status_label(status: str) -> str:
     labels = {
         PROVIDER_AVAILABLE: "available",
+        PROVIDER_SKIPPED: "not checked",
         PROVIDER_PART_NOT_FOUND: "part not found",
         PROVIDER_NOT_CONFIGURED: "not configured",
         PROVIDER_TIMEOUT: "timed out",
@@ -117,6 +119,8 @@ def summarize_provider_health(supplier_results: list[dict[str, Any]]) -> dict[st
         if result.get("provider_status") == PROVIDER_PART_NOT_FOUND
     ]
 
+    skipped_sources = sorted(str(row.get("source") or "Supplier") for row in supplier_results
+                             if row.get("provider_status") == PROVIDER_SKIPPED)
     configured_count = len(configured)
     successful_count = len(available)
     # A no-hit is still a completed supplier response. Keep it separate from
@@ -171,7 +175,11 @@ def summarize_provider_health(supplier_results: list[dict[str, Any]]) -> dict[st
     else:
         summary_message = "Supplier data could not be verified during this analysis."
 
+    if skipped_sources:
+        summary_message += f" Not checked by policy: {', '.join(skipped_sources)}."
+
     return {
+        "skipped_sources": skipped_sources,
         "configured_count": configured_count,
         "successful_count": successful_count,
         "responded_count": responded_count,

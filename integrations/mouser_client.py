@@ -1,6 +1,6 @@
 import re
 
-from integrations.supplier_request_manager import supplier_http_request
+from integrations.supplier_request_manager import primary_query_only, supplier_http_request
 import requests
 
 from integrations.stock_coercion import parse_stock_total
@@ -31,6 +31,11 @@ def search_mouser_by_part_number(part_number: str) -> dict:
         normalized = normalize_mouser_part(exact_part)
         normalized["retrieved_at"] = _utc_now_iso()
         return normalized
+
+    if primary_query_only():
+        if exact_errors:
+            raise RuntimeError("Mouser exact search did not return a usable response.")
+        return default_part_result()
 
     # SearchByPart is useful when the query is already a Mouser order number,
     # but some MPNs (including DHT11) are indexed only by the keyword endpoint.

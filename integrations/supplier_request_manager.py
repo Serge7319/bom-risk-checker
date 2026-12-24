@@ -23,10 +23,38 @@ from email.utils import parsedate_to_datetime
 from integrations import supplier_telemetry as telemetry
 
 _LOG = logging.getLogger(__name__)
-_TTL = 900
+_TTL = 12 * 60 * 60
 _SCHEMA_LOCK = threading.Lock()
 _SCHEMA_READY: set[str] = set()
 _LAST_PRUNE: dict[str, float] = {}
+_PRIMARY_EXACT: ContextVar[bool] = ContextVar("supplier_primary_exact", default=False)
+_CACHE_BYPASS: ContextVar[bool] = ContextVar("supplier_cache_bypass", default=False)
+
+
+@contextmanager
+def supplier_primary_query_only():
+    """Use one exact submitted MPN per provider during the primary BOM stage."""
+    token = _PRIMARY_EXACT.set(True)
+    try:
+        yield
+    finally:
+        _PRIMARY_EXACT.reset(token)
+
+
+def primary_query_only():
+    return _PRIMARY_EXACT.get()
+
+
+@contextmanager
+def supplier_cache_bypass():
+    """Explicit refreshes read the provider again and update successful evidence."""
+    token = _CACHE_BYPASS.set(True)
+    try:
+        yield
+    finally:
+        _CACHE_BYPASS.reset(token)
+
+
 _DEADLINE: ContextVar[float | None] = ContextVar("supplier_deadline", default=None)
 _POOL_LOCK = threading.Lock()
 _QUERY_POOLS: dict[tuple[int, str], tuple[LifoQueue, threading.BoundedSemaphore]] = {}
@@ -311,17 +339,18 @@ def cached_supplier_operation(provider, namespace, arguments, operation, valid):
     """Single-flight successful provider responses without caching failures."""
     state = shared_state()
     key = _key("supplier-v3", provider.casefold(), namespace, arguments)
-    cached = state.get(key)
+    bypass = _CACHE_BYPASS.get()
+    cached = None if bypass else state.get(key)
     if cached is not None:
         telemetry.event(provider, "cache_hit")
         return cached
     remaining = supplier_seconds_remaining()
     with state.flight(key, min(65, remaining) if remaining is not None else 65):
-        cached = state.get(key)
+        cached = None if bypass else state.get(key)
         if cached is not None:
             telemetry.event(provider, "cache_hit")
             return cached
-        telemetry.event(provider, "cache_miss")
+        telemetry.event(provider, "cache_bypass" if bypass else "cache_miss")
         result = operation()
         if valid(result):
             try:
@@ -333,7 +362,8 @@ def cached_supplier_operation(provider, namespace, arguments, operation, valid):
 
 def cached_supplier_lookup(provider, mpn, manufacturer, operation, valid):
     return cached_supplier_operation(
-        provider, "exact", [str(mpn).strip().upper(), str(manufacturer).strip().casefold()],
+        provider, "primary-exact-v1" if primary_query_only() else "exact",
+        [str(mpn).strip().upper(), str(manufacturer).strip().casefold()],
         operation, valid,
     )
 

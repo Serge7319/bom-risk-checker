@@ -224,6 +224,14 @@ def calculate_risk(part_data: dict) -> dict:
     )
     stock_total = _stock_value(part_data, fields=fields)
     quantity = _number(part_data.get("Effective Quantity", part_data.get("effective_quantity", part_data.get("Quantity", part_data.get("quantity")))))
+    # A deliberately skipped distributor could hold additional stock. The
+    # observed total can establish sufficiency, but cannot establish a
+    # shortage when the checked sources fall below demand.
+    health = part_data.get("provider_health")
+    if isinstance(health, dict) and health.get("skipped_sources") and (
+        quantity is None or quantity <= 0 or stock_total is None or stock_total < quantity
+    ):
+        stock_complete = False
     stock_live = stock_field.get("evidence_class") == "live-authorized-supplier"
     stock_sources = {
         "".join(character for character in str(item.get("source") or "").casefold() if character.isalnum())

@@ -466,6 +466,8 @@ def _part_analysis(
             label = "No exact MPN match returned"
         elif status == "NOT_CONFIGURED":
             label = "Not configured"
+        elif status == "SKIPPED_BY_POLICY":
+            label = "Not checked because two authorized distributors verified the part"
         else:
             label = "Supplier unavailable"
         detail = str(provider.get("error") or "").strip()
@@ -700,7 +702,9 @@ def _needs_alternative_search(part: Mapping[str, Any]) -> bool:
     from src.risk_engine import calculate_risk
 
     risk_level = str(calculate_risk(dict(part)).get("risk_level") or "").casefold()
-    return risk_level in {"high", "medium"} or bool(part.get("lifecycle_conflict"))
+    lifecycle = str(part.get("lifecycle_status") or "").casefold()
+    obsolete = any(term in lifecycle for term in ("obsolete", "end of life", "eol", "discontinued"))
+    return risk_level == "high" or obsolete
 
 
 def analyze_rows(
@@ -739,7 +743,9 @@ def analyze_rows(
                 ),
             )
         try:
-            return _part_data_for_row(row)
+            from integrations.supplier_request_manager import supplier_primary_query_only
+            with supplier_primary_query_only():
+                return _part_data_for_row(row)
         except Exception:
             return None
         finally:
