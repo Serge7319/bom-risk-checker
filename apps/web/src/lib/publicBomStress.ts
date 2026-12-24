@@ -227,6 +227,10 @@ export async function requestPublicBomFullReport(input: {
   }>;
 }
 
+export class PublicBomAuditNotFoundError extends Error {
+  constructor() { super("Verified public audit not found."); }
+}
+
 /** Authenticated fetch — ownership comes from the bearer, never a form email. */
 export async function fetchVerifiedPublicBomReport(
   accessToken: string,
@@ -244,12 +248,13 @@ export async function fetchVerifiedPublicBomReport(
     },
     cache: "no-store",
   });
+  if (res.status === 404) throw new PublicBomAuditNotFoundError();
   if (!res.ok) throw new Error(await readError(res));
   const payload = (await res.json()) as {
     ok?: boolean;
     report?: PublicBomVerifiedReport;
   };
-  if (!payload.report) throw new Error("Verified public audit not found.");
+  if (!payload.report) throw new PublicBomAuditNotFoundError();
   return payload.report;
 }
 

@@ -5,7 +5,7 @@ import { LoadingCard } from "@/components/GapBanner";
 import { userFacingLabel } from "@/lib/display";
 import type { Session } from "@/lib/api";
 import { cacheVerifiedPublicBomReport, completePublicBomAudit, fetchVerifiedPublicBomReport,
- normalizeStressReportId, peekStressReportId, readCachedVerifiedPublicBomReport,
+ normalizeStressReportId, peekStressReportId, PublicBomAuditNotFoundError,
  verifiedReportExportHref, type PublicBomVerifiedReport } from "@/lib/publicBomStress";
 export function ReportsPublicAudit({ session }: { session: Session }) {
   const search = useSearchParams();
@@ -16,49 +16,40 @@ export function ReportsPublicAudit({ session }: { session: Session }) {
   const [stressBusy, setStressBusy] = useState(false);
   const [completeBusy, setCompleteBusy] = useState(false);
   useEffect(() => {
-    if (!session || (!stressHandoff && !reportIdFromQuery && !peekStressReportId())) return;
-    const identity = session.user_id || session.email;
-    // Prefer the handoff selector, then the last opened report id (reload).
-    const selectedReportId = reportIdFromQuery || peekStressReportId();
-    const cached = readCachedVerifiedPublicBomReport(
-      identity,
-      selectedReportId,
-    );
-    if (cached) setStressReport(cached);
-
+    if (!session.access_token) return;
     let cancelled = false;
+    const identity = session.user_id || session.email;
+    const selectedReportId = reportIdFromQuery || peekStressReportId();
+    setStressReport(null);
     setStressBusy(true);
     setStressError("");
     setCompleteBusy(false);
 
     (async () => {
       try {
-        let report = await fetchVerifiedPublicBomReport(
-          session.access_token,
-          selectedReportId,
-        );
-        const pending = (report.results || []).some(
-          (row) => row.enrichment_pending,
-        );
-        if (!report.full_enriched || pending) {
-          setCompleteBusy(true);
-          report = await completePublicBomAudit(
-            session.access_token,
-            report.id || selectedReportId,
-          );
+        let report: PublicBomVerifiedReport;
+        try {
+          report = await fetchVerifiedPublicBomReport(session.access_token, selectedReportId);
+        } catch (err) {
+          // A browser's last-opened ID may belong to a different account.
+          if (!(err instanceof PublicBomAuditNotFoundError) || reportIdFromQuery || stressHandoff || !selectedReportId) throw err;
+          report = await fetchVerifiedPublicBomReport(session.access_token);
         }
         if (cancelled) return;
         setStressReport(report);
         cacheVerifiedPublicBomReport(identity, report);
+        const pending = (report.results || []).some(row => row.enrichment_pending);
+        if (!report.full_enriched || pending) {
+          setCompleteBusy(true);
+          report = await completePublicBomAudit(session.access_token, report.id);
+          if (cancelled) return;
+          setStressReport(report);
+          cacheVerifiedPublicBomReport(identity, report);
+        }
       } catch (err) {
         if (cancelled) return;
-        if (!cached) setStressReport(null);
-        if (stressHandoff || selectedReportId) {
-          setStressError(
-            err instanceof Error
-              ? err.message
-              : "Your verified public audit is not available yet.",
-          );
+        if (!(err instanceof PublicBomAuditNotFoundError) && stressHandoff) {
+          setStressError(err instanceof Error ? err.message : "Your verified public audit is not available yet.");
         }
       } finally {
         if (!cancelled) {
@@ -67,14 +58,13 @@ export function ReportsPublicAudit({ session }: { session: Session }) {
         }
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [session, stressHandoff, reportIdFromQuery]);
 
   return <>
-      {stressHandoff || stressReport || stressBusy || stressError ? (
+      {stressBusy && !stressReport && stressHandoff ? <LoadingCard label="Loading your verified public audit…" /> : null}
+      {stressError ? <div className="cv-error" role="alert">{stressError}</div> : null}
+      {stressReport ? (
         <section
           className="cv-card pad"
           data-testid="public-bom-verified-report"
@@ -89,20 +79,6 @@ export function ReportsPublicAudit({ session }: { session: Session }) {
               </p>
             </div>
           </div>
-          {stressBusy && !stressReport ? (
-            <LoadingCard
-              label={
-                completeBusy
-                  ? "Finishing supplier lookups for remaining components…"
-                  : "Loading your verified public audit…"
-              }
-            />
-          ) : null}
-          {stressError && !stressReport ? (
-            <div className="cv-error" role="alert">
-              {stressError}
-            </div>
-          ) : null}
           {stressReport ? (
             <>
               <p className="cv-small-note" style={{ marginTop: 0 }}>

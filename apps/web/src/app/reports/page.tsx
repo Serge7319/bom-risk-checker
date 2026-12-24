@@ -15,7 +15,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
 import { deleteProject, deleteReport, fetchReportDirectory, moveBom, renameBom, renameProject,
   renameReportDisplay, type DirectoryRun } from "@/lib/api";
-import { formatDirectoryCost, groupDirectory, currentExportableRunIds, matchesDirectory, riskStatus, runTitle } from "@/lib/reportDirectory";
+import { formatDirectoryCost, formatDirectoryDate, reportUpdatedAt, groupDirectory, currentExportableRunIds, matchesDirectory, riskStatus, runTitle } from "@/lib/reportDirectory";
 
 type Save = (name: string) => Promise<void>;
 
@@ -66,6 +66,12 @@ function RiskBar({ run }: { run: DirectoryRun }) {
       {high ? `${high} High Risk` : status === "Medium risk" ? `${medium} Medium Risk` : status}
     </span>
     {!total && <span className="rd-muted">No risk data</span>}
+  </div>;
+}
+
+function UpdatedDate({ timestamp }: { timestamp: number | null }) {
+  return <div className="rd-updated">
+    {timestamp === null ? "—" : <time dateTime={new Date(timestamp).toISOString()}>{formatDirectoryDate(timestamp)}</time>}
   </div>;
 }
 
@@ -180,7 +186,7 @@ function Directory() {
   const visibleRuns = useMemo(() => filteredRuns.filter(r => matchesDirectory(r, query)).sort((a, b) =>
     sort === "name" ? a.project_name.localeCompare(b.project_name) :
     sort === "risk" ? (b.high_risk_count || 0) - (a.high_risk_count || 0) :
-    Date.parse(b.created_at) - Date.parse(a.created_at)), [filteredRuns, query, sort]);
+    (reportUpdatedAt(b) ?? 0) - (reportUpdatedAt(a) ?? 0)), [filteredRuns, query, sort]);
   async function mutate(action: () => Promise<unknown>, message: string) {
     try { await action(); setMenu(""); notify(message); await load(true).catch(() => undefined); }
     catch (e) { notify(e instanceof Error ? e.message : "The change could not be saved."); throw e; }
@@ -281,7 +287,7 @@ function Directory() {
         </div>
         {error && <p className="rd-error" role="alert">{error}</p>}
         {busy ? <LoadingCard label="Loading project directory…" /> : <>
-          <div className="rd-table-head"><span>{mode === "projects" ? "Project" : "Saved run"}</span><span>{mode === "projects" ? "Latest revision" : "Revision"}</span><span>Total cost</span><span>Health & Risk</span><span>Actions</span></div>
+          <div className="rd-table-head"><span>{mode === "projects" ? "Project" : "Saved run"}</span><span>{mode === "projects" ? "Latest revision" : "Revision"}</span><span>Total cost</span><span>Health & Risk</span><span>Updated</span><span>Actions</span></div>
           {mode === "projects" ? visibleProjects.map(project => {
             const run = project.latest, open = expanded.has(project.id);
             const bomGroups = new Map<string, DirectoryRun[]>();
@@ -297,7 +303,7 @@ function Directory() {
                 <div><button className="rd-revision" onClick={e => { e.stopPropagation(); toggle(project.id); }}><i />Rev {run.revision || "—"} · Latest</button></div>
                 <div className="rd-cost" title={`${run.priced_lines}/${run.total_parts ?? run.projected_lines} parts priced in USD`}>{formatDirectoryCost(run)}
                   {run.priced_lines < (run.total_parts || run.projected_lines) && <small>Partial · {run.priced_lines}/{run.total_parts || run.projected_lines} priced</small>}</div>
-                <RiskBar run={run} />{actions(run, project.id, true)}
+                <RiskBar run={run} /><UpdatedDate timestamp={project.modifiedAt || null} />{actions(run, project.id, true)}
               </div>
               {open && <div className="rd-history">
                 {[...bomGroups.entries()].map(([bomId, entries]) => <div className="rd-bom-group" key={bomId}>
@@ -319,7 +325,7 @@ function Directory() {
               <small>{run.project_name} · {new Date(run.created_at).toLocaleDateString()}</small></div>
             <div><span className="rd-revision">Rev {run.revision || "—"}</span></div>
             <div className="rd-cost" title={`${run.priced_lines} parts priced`}>{formatDirectoryCost(run)}</div>
-            <RiskBar run={run} />{actions(run, run.project_id, false)}
+            <RiskBar run={run} /><UpdatedDate timestamp={reportUpdatedAt(run)} />{actions(run, run.project_id, false)}
           </div>)}
           {(mode === "projects" ? visibleProjects.length : visibleRuns.length) === 0 && <div className="rd-empty">
             <strong>{latestBoms ? "No matching reports" : "No saved reports yet"}</strong>
@@ -328,7 +334,7 @@ function Directory() {
           </div>}
         </>}
       </section>
-      <div className="rd-public-audit"><ReportsPublicAudit session={session} /></div>
+      <div className="rd-public-audit"><ReportsPublicAudit key={session.user_id || session.email} session={session} /></div>
       {toast && <div className="rd-toast" role="status">{toast}</div>}
     </div>
   </Shell>;
