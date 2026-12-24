@@ -2261,23 +2261,25 @@ serve(async (request) => {
         couponId = catalog.credit_coupon_id;
       }
     }
-    const paramsFor = (customer?: string) => {
-      const params = checkoutSessionParams(origin, auth.user.id, auth.user.email!, token, priceId,
-        billingInterval, customer, marketingAttribution(auth.user));
-      return creditId && couponId ? {
+    const withReportCredit = (params: ReturnType<typeof checkoutSessionParams>) =>
+      creditId && couponId ? {
         ...params, discounts: [{ coupon: couponId }],
         metadata: { ...params.metadata, cadivor_report_credit_id: creditId },
       } : params;
-    };
     let session: Stripe.Checkout.Session | null = null;
     let attached = false;
     try {
       try {
-        session = await stripe.checkout.sessions.create(paramsFor(customerId || undefined), { idempotencyKey });
+        session = await stripe.checkout.sessions.create(withReportCredit(checkoutSessionParams(
+          origin, auth.user.id, auth.user.email!, token, priceId, billingInterval,
+          customerId || undefined, marketingAttribution(auth.user),
+        )), { idempotencyKey });
       } catch (error) {
         if (!customerId || !isMissingStripeCustomer(error)) throw error;
-        session = await stripe.checkout.sessions.create(paramsFor(undefined),
-          { idempotencyKey: `${idempotencyKey}_fresh_customer` });
+        session = await stripe.checkout.sessions.create(withReportCredit(checkoutSessionParams(
+          origin, auth.user.id, auth.user.email!, token, priceId, billingInterval,
+          undefined, marketingAttribution(auth.user),
+        )), { idempotencyKey: `${idempotencyKey}_fresh_customer` });
       }
       if (!session.url) throw new Error("Stripe did not return a checkout link.");
       if (creditId) {
