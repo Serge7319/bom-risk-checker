@@ -61,6 +61,7 @@ class MonitoringLiveSchedulerTests(unittest.TestCase):
         report = {
             "id": "analysis-monitor-test",
             "mode": "synthetic-preview",
+            "total_parts": 1,
             "parts": [{
                 "MPN": mpn,
                 "Manufacturer": manufacturer,
