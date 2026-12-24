@@ -178,7 +178,7 @@ class PublicBomNextWiringTests(unittest.TestCase):
         self.assertIn("reportsHandoffHref", login)
         self.assertIn("stressReportIdFromSearch", login)
         self.assertIn('import { ReportsPublicAudit }', reports)
-        self.assertIn("<ReportsPublicAudit session={session}", reports)
+        self.assertRegex(reports, r"<ReportsPublicAudit\b[^>]*\bsession=\{session\}")
         audit = (ROOT / "apps/web/src/components/ReportsPublicAudit.tsx").read_text()
         self.assertIn("public-bom-verified-report", audit)
         self.assertIn("fetchVerifiedPublicBomReport", audit)
