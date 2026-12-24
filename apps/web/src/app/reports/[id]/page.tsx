@@ -1042,7 +1042,8 @@ function ReportPageInner() {
             <div key={provider} className="cv-card-subtitle" style={{ marginTop: 6 }}>
               <strong>{provider}</strong>{" · "}
               {Object.entries(stages).map(([stage, counts]) =>
-                `${stage}: ${counts.http_requests || 0} requests, ${counts.cache_hit || 0} cache hits, ${counts.rate_limited || 0} HTTP 429s`
+                `${stage}: ${counts.http_requests || 0} requests, ${counts.cache_hit || 0} cache hits, ${counts.rate_limited || 0} HTTP 429s` +
+                (counts.locally_deferred ? `, ${counts.locally_deferred} locally deferred` : "")
               ).join(" | ")}
             </div>
           ))}

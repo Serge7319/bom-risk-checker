@@ -111,6 +111,25 @@ def test_ttl_and_manual_bypass_update_cache():
     assert get()["version"] == 2
 
 
+@pytest.mark.parametrize("provider", ["DigiKey", "Mouser"])
+def test_local_pacing_deferral_is_distinct_from_http_429(monkeypatch, provider):
+    from integrations import supplier_telemetry as telemetry
+
+    state = SimpleNamespace(cooldown=lambda _: 60, reserve=lambda *_: 60)
+    monkeypatch.setattr(manager, "shared_state", lambda: state)
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("A locally deferred request must not reach the provider")
+
+    collector = telemetry.SupplierTelemetry()
+    with telemetry.collect(collector), telemetry.stage("primary"):
+        with pytest.raises(RuntimeError, match="rate limited"):
+            manager.supplier_http_request(provider, unexpected_request)
+    counts = collector.snapshot()["providers"][provider]["primary"]
+    assert counts["locally_deferred"] == 1
+    assert counts.get("http_requests", 0) == 0
+    assert counts.get("rate_limited", 0) == 0
+
+
 def test_primary_and_manual_cache_namespaces_are_separate():
     calls = []
     def get():
