@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from integrations import supplier_telemetry as telemetry
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -795,7 +796,7 @@ def _legacy_mpn_review_leads(
     leads = []
     with ThreadPoolExecutor(max_workers=min(3, len(tasks))) as executor:
         futures = [
-            executor.submit(search_review_candidate, source_name, lookup, query_mpn)
+            telemetry.submit(executor, search_review_candidate, source_name, lookup, query_mpn)
             for source_name, lookup, query_mpn in tasks
         ]
         for future in as_completed(futures):
@@ -881,8 +882,8 @@ def get_first_exact_supplier_result(part_number: str, request_id: str = "") -> d
     ]
     executor = ThreadPoolExecutor(max_workers=len(suppliers))
     futures = {
-        executor.submit(
-            _safe_supplier_lookup,
+        telemetry.submit(
+            executor, _safe_supplier_lookup,
             source_name,
             lookup_func,
             part_number,

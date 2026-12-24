@@ -15,6 +15,7 @@ import {
   deleteReportPreset,
   downloadGuidedReport,
   fetchReport,
+  fetchDiscoveryStatus,
   fetchReportRevisions,
   getDecisionCandidates,
   listProjects,
@@ -302,6 +303,32 @@ function ReportPageInner() {
       });
     return () => { active = false; };
   }, [params.id, session]);
+
+  const discoveryId = String(report?.analysis_id || report?.id || "");
+  const discoveryState = report?.alternate_discovery?.status;
+  const discoveryProcessed = report?.alternate_discovery?.processed ?? 0;
+  useEffect(() => {
+    if (!session || !discoveryId || !["pending", "running"].includes(discoveryState || "")) return;
+    let active = true;
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const status = await fetchDiscoveryStatus(discoveryId, session.access_token);
+        if (active && (status.status !== discoveryState || status.processed !== discoveryProcessed)) {
+          const updated = await fetchReport(discoveryId, session.access_token);
+          if (active) setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current);
+        }
+      } catch {
+        // Retain the saved report and retry on the next poll.
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 15000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [session, discoveryId, discoveryState, discoveryProcessed]);
 
   useEffect(() => () => {
     if (decisionToastTimer.current !== null) window.clearTimeout(decisionToastTimer.current);
@@ -993,6 +1020,35 @@ function ReportPageInner() {
         }
       />
 
+      {report?.alternate_discovery && report.alternate_discovery.status !== "complete" ? (
+        <section className="cv-card pad" role="status" style={{ marginBottom: 14 }}>
+          <strong>Alternate discovery</strong>
+          <p className="cv-card-subtitle">
+            {report.alternate_discovery.status === "pending" || report.alternate_discovery.status === "running"
+              ? `The report is ready. Searching alternates in the background · ${report.alternate_discovery.processed}/${report.alternate_discovery.total} unique parts.`
+              : "Alternate discovery is incomplete. Review the saved evidence before relying on candidate coverage."}
+          </p>
+        </section>
+      ) : null}
+
+      {report?.supplier_pipeline ? (
+        <details className="cv-card pad" style={{ marginBottom: 14 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 600 }}>Supplier analysis telemetry</summary>
+          <p className="cv-card-subtitle" style={{ marginTop: 8 }}>
+            {Object.entries(report.supplier_pipeline.stage_ms || {}).map(([stage, ms]) =>
+              `${stage}: ${(ms / 1000).toFixed(1)}s`).join(" · ")}
+          </p>
+          {Object.entries(report.supplier_pipeline.providers || {}).map(([provider, stages]) => (
+            <div key={provider} className="cv-card-subtitle" style={{ marginTop: 6 }}>
+              <strong>{provider}</strong>{" · "}
+              {Object.entries(stages).map(([stage, counts]) =>
+                `${stage}: ${counts.http_requests || 0} requests, ${counts.cache_hit || 0} cache hits, ${counts.rate_limited || 0} HTTP 429s`
+              ).join(" | ")}
+            </div>
+          ))}
+        </details>
+      ) : null}
+
       {decisionToast ? <div className="cv-decision-toast" role="status" aria-live="polite">{decisionToast}</div> : null}
 
       {error ? (
@@ -1494,5 +1550,3 @@ export default function ReportPage() {
     </Suspense>
   );
 }
-
-
