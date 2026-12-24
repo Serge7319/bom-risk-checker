@@ -1,5 +1,23 @@
 import type { DirectoryRun } from "./api";
 
+const usdFormatter = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const dateFormatter = new Intl.DateTimeFormat("en-US", {
+  month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
+});
+
+export function reportUpdatedAt(run: Pick<DirectoryRun, "updated_at" | "created_at">): number | null {
+  for (const value of [run.updated_at, run.created_at]) {
+    if (!value) continue;
+    const timestamp = Date.parse(value);
+    if (Number.isFinite(timestamp)) return timestamp;
+  }
+  return null;
+}
+
+export function formatDirectoryDate(timestamp: number | null): string {
+  return timestamp === null || !Number.isFinite(timestamp) ? "—" : dateFormatter.format(timestamp);
+}
+
 export type DirectoryProject = { id: string; name: string; runs: DirectoryRun[]; latest: DirectoryRun; modifiedAt: number };
 export function groupDirectory(runs: DirectoryRun[]): DirectoryProject[] {
   const groups = new Map<string, DirectoryProject>();
@@ -13,7 +31,7 @@ export function groupDirectory(runs: DirectoryRun[]): DirectoryProject[] {
       groups.set(run.project_id, group);
     }
     group.runs.push(run);
-    group.modifiedAt = Math.max(group.modifiedAt, Date.parse(run.updated_at || run.created_at) || 0);
+    group.modifiedAt = Math.max(group.modifiedAt, reportUpdatedAt(run) ?? 0);
   }
   return [...groups.values()];
 }
@@ -32,7 +50,7 @@ export function matchesDirectory(run: DirectoryRun, query: string) {
     .some(value => String(value || "").toLowerCase().includes(q));
 }
 export function formatDirectoryCost(run: DirectoryRun) {
-  return run.total_cost == null ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(run.total_cost);
+  return run.total_cost == null || !Number.isFinite(run.total_cost) ? "—" : usdFormatter.format(run.total_cost);
 }
 
 export function isExportableReport(run: Pick<DirectoryRun, "exportable">) {

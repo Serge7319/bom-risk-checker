@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { groupDirectory, matchesDirectory, riskStatus, formatDirectoryCost, runTitle } from "../src/lib/reportDirectory.ts";
+import { fetchVerifiedPublicBomReport, PublicBomAuditNotFoundError } from "../src/lib/publicBomStress.ts";
+import { groupDirectory, matchesDirectory, riskStatus, formatDirectoryCost, runTitle, reportUpdatedAt, formatDirectoryDate } from "../src/lib/reportDirectory.ts";
 
 const run = (extra = {}) => ({ id: "a", project_id: "p", project_name: "Project", bom_id: "b",
   bom_name: "Board", revision: "A", created_at: "2026-01-01", total_parts: 2,
@@ -44,4 +45,31 @@ test("ready summary and filter use the same latest exportable run per BOM", asyn
   const ids = currentExportableRunIds(runs);
   assert.deepEqual([...ids], ["new"]);
   assert.equal(runs.filter(r => ids.has(r.id)).length, ids.size);
+});
+
+test("costs use US thousands separators and two decimal places", () => {
+  assert.equal(formatDirectoryCost(run({ total_cost: 1234567.8 })), "$1,234,567.80");
+  assert.equal(formatDirectoryCost(run({ total_cost: 0 })), "$0.00");
+  assert.equal(formatDirectoryCost(run({ total_cost: NaN })), "—");
+});
+
+test("updated dates prefer modification time and fall back to creation", () => {
+  const modified = reportUpdatedAt(run({ updated_at: "2026-12-19T15:00:00Z" }));
+  assert.equal(formatDirectoryDate(modified), "Dec 19, 2026");
+  assert.equal(reportUpdatedAt(run({ updated_at: "invalid" })), Date.parse("2026-01-01"));
+  assert.equal(formatDirectoryDate(null), "—");
+  const groups = groupDirectory([
+    run({ id: "a", updated_at: "2026-12-19T15:00:00Z" }),
+    run({ id: "b", updated_at: "2026-12-20T15:00:00Z" }),
+  ]);
+  assert.equal(groups[0].modifiedAt, Date.parse("2026-12-20T15:00:00Z"));
+});
+
+test("missing public audits are distinguishable from service errors", async (t) => {
+  const fetchMock = t.mock.method(globalThis, "fetch");
+  fetchMock.mock.mockImplementationOnce(async () => Response.json({ detail: "Verified public audit not found." }, { status: 404 }));
+  await assert.rejects(fetchVerifiedPublicBomReport("token"), PublicBomAuditNotFoundError);
+  fetchMock.mock.mockImplementationOnce(async () => Response.json({ detail: "Service unavailable" }, { status: 503 }));
+  await assert.rejects(fetchVerifiedPublicBomReport("token"), err =>
+    err instanceof Error && !(err instanceof PublicBomAuditNotFoundError) && err.message === "Service unavailable");
 });
