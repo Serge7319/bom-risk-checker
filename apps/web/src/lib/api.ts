@@ -107,6 +107,23 @@ export type Report = AnalyzeSummary & {
     parameters?: Record<string, unknown>;
     summary?: Record<string, unknown>;
   }>;
+  supplier_pipeline?: {
+    stage_ms: Record<string, number>;
+    providers: Record<string, Record<string, {
+      http_requests?: number;
+      cache_hit?: number;
+      cache_miss?: number;
+      rate_limited?: number;
+      transport_errors?: number;
+      responses?: number;
+      http_status?: Record<string, number>;
+    }>>;
+  };
+  alternate_discovery?: {
+    status: "pending" | "running" | "complete" | "partial" | "unavailable";
+    total: number;
+    processed: number;
+  };
   evidence_summary?: {
     live_count?: number;
     synthetic_count?: number;
@@ -924,6 +941,10 @@ export async function deleteReport(token: string, analysisId: string) {
     `/reports/${encodeURIComponent(analysisId)}`,
     { method: "DELETE", token },
   );
+}
+
+export async function fetchDiscoveryStatus(analysisId: string, token: string): Promise<NonNullable<Report["alternate_discovery"]> | Record<string, never>> {
+  return apiJson(`/reports/${encodeURIComponent(analysisId)}/discovery-status`, { token });
 }
 
 export async function fetchReport(analysisId: string, token: string): Promise<Report> {

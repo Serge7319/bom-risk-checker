@@ -385,6 +385,32 @@ class WorkspaceStore:
             self.save()
             return dict(saved)
 
+    def get_alternate_discovery_status(self, analysis_id, *, workspace_id):
+        wid = self._require_workspace(workspace_id)
+        with _LOCK:
+            self.load()
+            report = self._data["reports"].get(analysis_id)
+            if not report:
+                return None
+            if report.get("workspace_id") != wid:
+                raise WorkspaceAccessError("Report belongs to another workspace")
+            return dict(report.get("alternate_discovery") or {})
+
+    def patch_alternate_discovery(self, analysis_id, *, workspace_id, patches, metadata):
+        from apps.api.bom_discovery_store import apply_patches
+        wid = self._require_workspace(workspace_id)
+        with _LOCK:
+            self.load()
+            report = self._data["reports"].get(analysis_id)
+            if not report:
+                raise LookupError("Report not found")
+            if report.get("workspace_id") != wid:
+                raise WorkspaceAccessError("Report belongs to another workspace")
+            apply_patches(report, json_safe(patches), json_safe(metadata))
+            if analysis_id in self._data["analyses"]:
+                self._data["analyses"][analysis_id]["updated_at"] = _now()
+            self.save()
+
     def update_analysis_health(
         self,
         analysis_id: str,

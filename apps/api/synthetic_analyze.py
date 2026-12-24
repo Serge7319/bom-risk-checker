@@ -24,6 +24,7 @@ from apps.api.workspace_store import PersistenceNotConfiguredError, get_store
 from src.bom_intake import BomIntakeError, IntakeResult, parse_intake
 from src.health_score import calculate_bom_health_score, summarize_risk_assessments
 from src.risk_engine import calculate_risk
+from integrations import supplier_telemetry as telemetry
 
 # Process-local mirror kept for backward compatibility with in-flight callers.
 _REPORTS: dict[str, dict[str, Any]] = {}
@@ -201,6 +202,7 @@ def analyze_dataframe(
     analysis_mode: str | None = None,
     analysis_id: str | None = None,
     progress_callback: Callable[..., None] | None = None,
+    deferred_work: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     from apps.api.legacy_supplier_workflow import production_analysis_enabled
 
@@ -213,7 +215,7 @@ def analyze_dataframe(
     if use_legacy_engine:
         from apps.api.legacy_supplier_workflow import analyze_rows
 
-        rows = analyze_rows(df, progress_callback=progress_callback)
+        rows = analyze_rows(df, progress_callback=progress_callback, deferred_work=deferred_work)
         for index, (_, row) in enumerate(df.iterrows()):
             if index < len(rows):
                 rows[index].update(attach_hierarchy_fields(row.to_dict()))
@@ -365,12 +367,21 @@ def analyze_upload(
             total=len(df),
             status_message=f"Querying supplier evidence for {len(df)} components.",
         )
-    report = analyze_dataframe(
-        df,
-        analysis_mode=analysis_mode,
-        analysis_id=analysis_id,
-        progress_callback=progress_callback,
-    )
+    deferred_work = [] if persist else None
+    collector = telemetry.SupplierTelemetry()
+    with telemetry.collect(collector), telemetry.stage("primary"):
+        report = analyze_dataframe(
+            df,
+            analysis_mode=analysis_mode,
+            analysis_id=analysis_id,
+            progress_callback=progress_callback,
+            deferred_work=deferred_work,
+        )
+    report["supplier_pipeline"] = collector.snapshot()
+    if deferred_work:
+        report["alternate_discovery"] = {
+            "status": "pending", "total": len(deferred_work), "processed": 0
+        }
     _attach_intake(report, intake)
     report["filename"] = filename or "bom.csv"
     report["workspace_id"] = workspace_id
@@ -394,6 +405,16 @@ def analyze_upload(
     assert isinstance(report, dict)
     _REPORTS[report["id"]] = report
     if persist:
+        # Enqueue before the report write so a process crash cannot strand a
+        # saved pending report. Workers retry until the report is visible.
+        if deferred_work:
+            from apps.api import bom_discovery_jobs
+            try:
+                bom_discovery_jobs.enqueue(workspace_id, str(report["id"]), json_safe(deferred_work))
+            except Exception:
+                import logging
+                logging.exception("Could not enqueue alternate discovery for %s", report["id"])
+                report["alternate_discovery"]["status"] = "unavailable"
         store = get_store()
         report = store.upsert_analysis_report(
             report,

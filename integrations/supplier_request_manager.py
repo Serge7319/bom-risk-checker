@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from integrations import supplier_telemetry as telemetry
 
 _LOG = logging.getLogger(__name__)
 _TTL = 900
@@ -312,12 +313,15 @@ def cached_supplier_operation(provider, namespace, arguments, operation, valid):
     key = _key("supplier-v3", provider.casefold(), namespace, arguments)
     cached = state.get(key)
     if cached is not None:
+        telemetry.event(provider, "cache_hit")
         return cached
     remaining = supplier_seconds_remaining()
     with state.flight(key, min(65, remaining) if remaining is not None else 65):
         cached = state.get(key)
         if cached is not None:
+            telemetry.event(provider, "cache_hit")
             return cached
+        telemetry.event(provider, "cache_miss")
         result = operation()
         if valid(result):
             try:
@@ -368,13 +372,16 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
         timeout = kwargs.get("timeout")
         if isinstance(timeout, (int, float)) or timeout is None:
             kwargs["timeout"] = min(timeout, remaining) if timeout else remaining
+    telemetry.event(provider, "http_requests")
     try:
         response = request(*args, **kwargs)
     except (TimeoutError, OSError):
+        telemetry.event(provider, "transport_errors")
         failures = state.failure_count(provider.casefold(), True)
         state.defer(provider.casefold(), min(60, 2 ** min(failures, 6)))
         raise
     except Exception as exc:
+        telemetry.event(provider, "transport_errors")
         # requests timeouts do not always inherit the built-in TimeoutError.
         if type(exc).__name__ in {"Timeout", "ReadTimeout", "ConnectTimeout"}:
             failures = state.failure_count(provider.casefold(), True)
@@ -382,6 +389,10 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
         raise
     headers = getattr(response, "headers", None) or {}
     status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        telemetry.event(provider, "responses", status)
+        if status == 429:
+            telemetry.event(provider, "rate_limited")
     if status in (429, 500, 502, 503, 504):
         failures = state.failure_count(provider.casefold(), True)
         delay = retry_after_seconds(headers, default=min(60, 2 ** min(failures, 6)))

@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Mapping
 
 import pandas as pd
+from integrations import supplier_telemetry as telemetry
+from apps.api.bom_discovery_identity import identity as discovery_identity, priority as discovery_priority
 
 
 def production_analysis_enabled() -> bool:
@@ -705,8 +707,9 @@ def analyze_rows(
     frame: pd.DataFrame,
     *,
     progress_callback: Callable[..., None] | None = None,
+    deferred_work: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Check all exact supplier records, then search alternates for flagged parts."""
+    """Check exact evidence once per identity and optionally defer alternate discovery."""
     records = [row.to_dict() for _, row in frame.iterrows()]
     total = len(records)
     if not records:
@@ -743,37 +746,46 @@ def analyze_rows(
             with progress_lock:
                 active_supplier_checks.discard(index)
 
-    workers = min(5, total)
+    groups: dict[str, list[int]] = {}
+    for index, row in enumerate(records):
+        key = discovery_identity(row)
+        # Blank identities must never share a lookup.
+        if not str(row.get("mpn") or row.get("mpn_normalized") or "").strip():
+            key = f"missing:{index}"
+        groups.setdefault(key, []).append(index)
+
+    workers = min(5, len(groups))
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {
-            executor.submit(load_supplier_evidence, index, row): index
-            for index, row in enumerate(records)
+            telemetry.submit(executor, load_supplier_evidence, indices[0], records[indices[0]]): indices
+            for indices in groups.values()
         }
         for future in as_completed(futures):
-            index = futures[future]
+            indices = futures[future]
             try:
-                supplier_parts[index] = future.result()
+                part = future.result()
             except Exception:
-                supplier_parts[index] = None
+                part = None
+            for index in indices:
+                if part is not None:
+                    # Keep line-specific quantities, descriptions and hierarchy intact.
+                    row = records[index]
+                    item = dict(part)
+                    mpn = str(row.get("mpn") or row.get("mpn_normalized") or "").strip()
+                    item.update(mpn=mpn, searched_part_number=mpn, quantity=row.get("quantity", 0))
+                    if row.get("description"):
+                        item["description"] = row["description"]
+                    supplier_parts[index] = item
             with progress_lock:
-                completed_supplier_checks += 1
+                completed_supplier_checks += len(indices)
                 completed_snapshot = completed_supplier_checks
                 active_snapshot = len(active_supplier_checks)
-            label = str(
-                records[index].get("mpn")
-                or records[index].get("mpn_normalized")
-                or f"component {index + 1}"
-            ).strip()[:64]
+            label = str(records[indices[0]].get("mpn") or f"component {indices[0] + 1}")[:64]
             if progress_callback:
                 progress_callback(
-                    stage="suppliers",
-                    processed=completed_snapshot,
-                    total=total,
+                    stage="suppliers", processed=completed_snapshot, total=total,
                     active_count=active_snapshot,
-                    status_message=(
-                        f"Supplier evidence checked for {completed_snapshot}/{total} components "
-                        f"(latest: {label}); {active_snapshot} checks remain active."
-                    ),
+                    status_message=f"Supplier evidence checked for {completed_snapshot}/{total} components (latest: {label}).",
                 )
 
     results: list[dict[str, Any] | None] = [None] * total
@@ -789,6 +801,24 @@ def analyze_rows(
                 part_data=part,
                 search_alternatives=False,
             )
+
+    if deferred_work is not None:
+        unique: dict[str, dict[str, Any]] = {}
+        for index in alternate_indices:
+            row, part = records[index], supplier_parts[index] or {}
+            result = _part_analysis(row, part_data=part, search_alternatives=False)
+            result["Alternate Search Status"] = "Queued for background discovery"
+            result["discovery_status"] = "Queued for background discovery"
+            results[index] = result
+            key = discovery_identity(row)
+            if key not in unique:
+                unique[key] = {"key": key, "row": dict(row), "part": dict(part),
+                               "priority": discovery_priority(part)}
+        deferred_work.extend(sorted(unique.values(), key=lambda item: item["priority"]))
+        if progress_callback:
+            progress_callback(stage="finalizing", processed=total, total=total,
+                              status_message="Saving the report. Alternate discovery will continue in the background.")
+        return [row for row in results if row is not None]
 
     if progress_callback:
         if alternate_indices:
@@ -849,7 +879,7 @@ def analyze_rows(
 
         with ThreadPoolExecutor(max_workers=min(5, len(alternate_indices))) as executor:
             futures = {
-                executor.submit(build_flagged_part, index): index
+                telemetry.submit(executor, build_flagged_part, index): index
                 for index in alternate_indices
             }
             completed_alternates = 0

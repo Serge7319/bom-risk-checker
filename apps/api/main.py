@@ -2026,6 +2026,21 @@ def reports_csv_get(request: Request) -> Response:
 
 
 @offload_sync_handler
+def report_discovery_status_get(request: Request) -> JSONResponse:
+    ctx, denied = _auth_context(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        status = get_store().get_alternate_discovery_status(
+            str(request.path_params["analysis_id"]), workspace_id=str(ctx["workspace_id"]))
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found"}, 404)
+    if status is None:
+        return _json({"detail": "Report not found"}, 404)
+    return _json(status)
+
+
+@offload_sync_handler
 def reports_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
     if denied or not ctx:
@@ -8972,10 +8987,13 @@ async def api_lifespan(app):
             logging.warning("Home read pool warm-up failed; using on-demand connections.")
 
     warm_task = asyncio.create_task(warm_home_connections())
+    from apps.api import bom_discovery_jobs
     await start_supply_refresh_worker()
+    bom_discovery_jobs.start_worker()
     try:
         yield
     finally:
+        bom_discovery_jobs.stop_worker()
         await stop_supply_refresh_worker()
         await warm_task
         await asyncio.to_thread(close_home_read_pools)
@@ -9053,6 +9071,7 @@ app = Starlette(
         Route("/report-presets/{preset_id}", report_preset_delete, methods=["DELETE"]),
         Route("/reports/{analysis_id}/export.csv", reports_csv_get, methods=["GET"]),
         Route("/reports/{analysis_id}/revisions", reports_revisions_get, methods=["GET"]),
+        Route("/reports/{analysis_id}/discovery-status", report_discovery_status_get, methods=["GET"]),
         Route("/reports/{analysis_id}/build", reports_build_post, methods=["POST"]),
         Route("/reports/{analysis_id}/export/{file_format}", reports_export, methods=["GET"]),
         Route("/reports/{analysis_id}", reports_get, methods=["GET"]),

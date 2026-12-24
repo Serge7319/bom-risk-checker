@@ -582,6 +582,39 @@ class PostgresWorkspaceStore:
                 saved = json.loads(saved)
             return dict(saved)
 
+    def get_alternate_discovery_status(self, analysis_id, *, workspace_id):
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload->'alternate_discovery' AS discovery FROM migration_reports WHERE id=%s AND workspace_id=%s",
+                (analysis_id, wid),
+            ).fetchone()
+            return dict(row["discovery"] or {}) if row else None
+
+    def patch_alternate_discovery(self, analysis_id, *, workspace_id, patches, metadata):
+        from apps.api.bom_discovery_store import apply_patches
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload FROM migration_reports WHERE id=%s AND workspace_id=%s FOR UPDATE",
+                (analysis_id, wid),
+            ).fetchone()
+            if not row:
+                raise LookupError("Report not found in workspace")
+            payload = row["payload"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            updated = json_safe(apply_patches(payload, patches, metadata))
+            conn.execute(
+                "UPDATE migration_reports SET payload=%s::jsonb, updated_at=NOW() WHERE id=%s AND workspace_id=%s",
+                (json.dumps(updated, allow_nan=False), analysis_id, wid),
+            )
+            conn.execute(
+                "UPDATE migration_analyses SET updated_at=NOW() WHERE id=%s AND workspace_id=%s",
+                (analysis_id, wid),
+            )
+            conn.commit()
+
     def update_analysis_health(
         self,
         analysis_id: str,
@@ -2309,4 +2342,3 @@ class PostgresWorkspaceStore:
                 )
                 conn.commit()
                 return True
-
