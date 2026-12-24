@@ -2632,6 +2632,7 @@ export async function fetchPortfolioCandidates(token: string, analysisId: string
 export type MonitoringWatch = {
   analysis_id: string; bom_id: string; project_name: string; bom_name: string;
   revision?: string | null; total_parts: number; watched: boolean;
+  is_current: boolean; last_checked_at: string | null;
 };
 export type MonitoringChange = {
   analysis_id: string; part_number: string; alert_type: string;

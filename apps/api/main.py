@@ -94,6 +94,7 @@ from apps.api import connectors  # noqa: E402
 from apps.api import bom_validation  # noqa: E402
 from apps.api import legal_acceptance  # noqa: E402
 from apps.api import monitoring_store  # noqa: E402
+from apps.api.monitoring_watchlist import grouped_watch_analyses  # noqa: E402
 from apps.api import monitoring_scheduler  # noqa: E402
 from apps.api import slack_notifications  # noqa: E402
 from apps.api import marketing_leads  # noqa: E402
@@ -2275,15 +2276,19 @@ def _monitoring_command_center_get(request: Request) -> JSONResponse:
         rows = list_reports(workspace_id=wid)
         rows = customer_visible_analyses(rows, production=is_production_runtime())
         excluded = monitoring_store.unwatched_analysis_ids(wid)
+        checked_at = monitoring_store.last_analysis_refreshes(wid)
         watchlist = [{
             "analysis_id": str(row.get("id") or row.get("analysis_id") or ""),
-            "project_name": row.get("project_name") or row.get("project_label") or "Project",
+            "project_name": row.get("project_label") or row.get("project_name") or "Project",
             "bom_id": str(row.get("bom_id") or row.get("id") or row.get("analysis_id")),
             "bom_name": row.get("bom_name") or row.get("filename") or "BOM",
             "revision": row.get("revision"), "total_parts": row.get("total_parts") or 0,
-            "watched": str(row.get("id") or row.get("analysis_id") or "") not in excluded,
-        } for row in rows if row.get("id") or row.get("analysis_id")]
+            "is_current": row["is_current"],
+            "watched": row["is_current"] and str(row.get("id") or row.get("analysis_id") or "") not in excluded,
+            "last_checked_at": checked_at.get(str(row.get("id") or row.get("analysis_id") or "")),
+        } for row in grouped_watch_analyses(rows)]
         visible = {row["analysis_id"] for row in watchlist if row["watched"]}
+        authorized = {str(row.get("id") or row.get("analysis_id") or "") for row in rows} - excluded
         changes = [event for event in monitoring_store.workspace_signal_changes(wid)
                    if event.get("analysis_id") in visible]
         active_alerts = {}
@@ -2293,7 +2298,7 @@ def _monitoring_command_center_get(request: Request) -> JSONResponse:
         requested_part = str(request.query_params.get("part_number") or "").strip().casefold()
         for alert in monitoring_store.list_alerts(wid):
             if (requested_alert and str(alert.get("id") or "") == requested_alert
-                    and str(alert.get("analysis_id") or "") in visible
+                    and str(alert.get("analysis_id") or "") in authorized
                     and (not requested_analysis or str(alert.get("analysis_id")) == requested_analysis)
                     and (not requested_part or str(alert.get("part_number") or "").casefold() == requested_part)):
                 linked_alert = {key: alert.get(key) for key in
@@ -5297,10 +5302,16 @@ async def monitoring_preferences_put(request: Request) -> JSONResponse:
     if body.get("supplier_checks") is True:
         plan = plan_limits.effective_plan(ctx)
         base_limit = plan.get("monitored_parts_limit")
+        workspace_scopes = [
+            row for row in get_store().list_monitoring_analyses()
+            if str(row.get("workspace_id") or "") == str(ctx["workspace_id"])
+        ]
+        workspace_scopes = customer_visible_analyses(workspace_scopes, production=is_production_runtime())
+        excluded = monitoring_store.unwatched_analysis_ids(ctx["workspace_id"])
         desired_parts = sum(
             max(0, int(row.get("total_parts") or 0))
-            for row in get_store().list_monitoring_analyses()
-            if str(row.get("workspace_id") or "") == str(ctx["workspace_id"])
+            for row in grouped_watch_analyses(workspace_scopes)
+            if row["is_current"] and str(row.get("analysis_id") or "") not in excluded
         )
         if base_limit is None:
             monitoring_store.set_workspace_monitoring_capacity(ctx["workspace_id"], None)

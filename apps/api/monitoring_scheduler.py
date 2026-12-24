@@ -16,6 +16,9 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from apps.api import migration_tools, monitoring_store, slack_notifications
+from apps.api.monitoring_watchlist import grouped_watch_analyses
+from apps.api.report_visibility import customer_visible_analyses
+from apps.api.sandbox_auth import is_production_runtime
 from apps.api import developer_webhooks
 from apps.api.workspace_store import get_store
 from src.normalizer import normalize_part_number
@@ -726,7 +729,8 @@ def run_scheduled_cycle(
             pass
 
     try:
-        scopes = get_store().list_monitoring_analyses()
+        scopes = customer_visible_analyses(get_store().list_monitoring_analyses(), production=is_production_runtime())
+        scopes = [row for row in grouped_watch_analyses(scopes) if row["is_current"] and int(row.get("total_parts") or 0) > 0]
     except Exception:  # noqa: BLE001
         return {"ok": False, "status": "blocked", "reason": "workspace_store_unavailable", "supplier_calls": 0}
     opted_in = monitoring_store.list_user_preferences(supplier_checks=True)

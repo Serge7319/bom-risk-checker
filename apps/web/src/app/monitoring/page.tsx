@@ -13,6 +13,8 @@ import { useRequireSession } from "@/lib/session";
 import { fetchMonitoringCommandCenter, fetchReport, refreshLiveMonitoring, setMonitoringWatch, notifyMonitoringAlert,
   type MonitoringCommandCenter, type MonitoringWatch, type MonitoringChange } from "@/lib/api";
 import { useReleaseTiming } from "@/lib/releaseTiming";
+import { formatLastChecked } from "@/lib/monitoringWatchlist";
+import styles from "./monitoring.module.css";
 
 function Metric({ label, value, detail, icon, tone, children }: {
   label: string; value: string; detail: string; icon: IconName; tone: "blue" | "green" | "amber"; children?: React.ReactNode;
@@ -37,6 +39,12 @@ function MonitoringWorkspace() {
   const [working, setWorking] = useState("");
   const [progress, setProgress] = useState("");
   const [notifying, setNotifying] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [selectedChange, setSelectedChange] = useState<MonitoringChange | null>(null);
   const [resolution, setResolution] = useState<{ part?: Record<string, unknown>; bomId?: string; error?: string } | null>(null);
   useEffect(() => {
@@ -97,8 +105,10 @@ function MonitoringWorkspace() {
     finally { setWorking(""); setProgress(""); }
   }
   if (!session) return <WorkspacePageSkeleton title="Monitoring" />;
-  const watched = data?.watchlist.filter(row => row.watched) || [];
-  const bomCount = new Set(watched.map(row => row.bom_id)).size;
+  const current = data?.watchlist.filter(row => row.is_current) || [];
+  const watched = current.filter(row => row.watched);
+  const bomCount = watched.length;
+  const visibleWatchlist = data?.watchlist.filter(row => showHistory || row.is_current) || [];
   const parts = watched.reduce((sum, row) => sum + Number(row.total_parts || 0), 0);
   const changes = data?.changes || [];
   const scheduleActive = Boolean(data?.preferences.supplier_checks && data?.scheduler.status === "ready");
@@ -146,17 +156,20 @@ function MonitoringWorkspace() {
           </tr>)}</tbody></table></div> : <p className="cv-evidence-context">No recorded changes yet. A first refresh establishes the baseline.</p>}
       </section>
       <section className="cv-card pad cv-command-section">
-        <h2 className="cv-command-heading">Monitored Watchlist</h2><p>Saved BOM analyses are watched by default. Unwatching stops scheduled checks for that analysis.</p>
-        {data.watchlist.length ? <div className="cv-table-wrap"><table className="cv-table"><thead><tr><th>BOM / Project</th><th>Parts</th><th>Watch status</th><th>Actions</th></tr></thead>
-          <tbody>{data.watchlist.map(row => <tr key={row.analysis_id}>
-            <td><Link className="cv-command-link" href={reportHref(row.analysis_id)}>{row.bom_name}</Link><br /><small>{row.project_name}{row.revision ? ` · ${row.revision}` : ""}</small></td>
-            <td>{row.total_parts}</td><td><span className={`cv-watch-pill ${row.watched ? "active" : "inactive"}`}>
-              {row.watched && <span className="cv-watch-dot" aria-hidden="true" />}{row.watched ? "Active Watch" : "Unwatched"}
+        <h2 className="cv-command-heading">Monitored Watchlist</h2><p>Latest revisions are watched by default. Historical revisions are available for review.</p>
+        <label className={styles.historyToggle}><input type="checkbox" checked={showHistory} onChange={event => setShowHistory(event.target.checked)} /> Show All Historical Revisions</label>
+        {visibleWatchlist.length ? <div className="cv-table-wrap"><table className="cv-table"><thead><tr><th>BOM / Project</th><th>Parts</th><th>Watch status</th><th>Last checked</th><th>Actions</th></tr></thead>
+          <tbody>{visibleWatchlist.map(row => <tr key={row.analysis_id}>
+            <td><div className={styles.titleLine}><Link className="cv-command-link" href={reportHref(row.analysis_id)}>{row.bom_name}</Link>
+              {row.revision && <span className={styles.revision}>Rev {row.revision.replace(/^rev(?:ision)?\s+/i, "")}</span>}</div><small>{row.project_name}</small></td>
+            <td>{row.total_parts}</td><td><span className={`cv-watch-pill ${row.is_current && row.watched ? "active" : "inactive"}`}>
+              {row.is_current && row.watched && <span className="cv-watch-dot" aria-hidden="true" />}{!row.is_current ? "Historical" : row.watched ? "Active Watch" : "Unwatched"}
             </span></td>
-            <td><div className="cv-command-actions">
+            <td className={styles.checked} title={row.last_checked_at || undefined}>{formatLastChecked(row.last_checked_at, now)}</td>
+            <td>{row.is_current && <div className="cv-command-actions">
               {row.watched && <button type="button" className="cv-button small" disabled={!!working} onClick={() => void refresh(row)}>Refresh Now</button>}
               <button type="button" className="cv-button small" disabled={!!working} aria-pressed={row.watched} onClick={() => void toggle(row)}>{row.watched ? "Unwatch" : "Watch"}</button>
-            </div></td>
+            </div>}</td>
           </tr>)}</tbody></table></div> : <p className="cv-evidence-context">No saved BOM analyses yet. <Link href="/bom-analyzer">Open BOM Analyzer</Link></p>}
       </section>
     </>}
