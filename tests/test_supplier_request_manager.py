@@ -152,6 +152,14 @@ def test_shared_postgres_single_flight_and_pacing(monkeypatch):
     assert second.reserve(unique, 2) > 0
     first.defer(unique, 5)
     assert second.reserve(unique, 2) > 4
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    reset = {"reset_at": (now + timedelta(seconds=5)).isoformat(),
+             "observed_at": now.isoformat(), "window": "daily", "source": "reset_time_header"}
+    first.record_quota_reset(unique, reset)
+    status = second.quota_status(unique)
+    assert status["retry_at"] and status["reset_at"] == reset["reset_at"]
+    assert status["window"] == "daily" and status["source"] == "reset_time_header"
 
 
 def _process_lookup(dsn, key, calls, output):
@@ -209,6 +217,27 @@ def test_digikey_quota_headers_pause_future_requests():
     manager.supplier_http_request("DigiKey", lambda: response)
     with pytest.raises(RuntimeError, match="rate limited"):
         manager.supplier_http_request("DigiKey", lambda: response)
+
+
+def test_quota_reset_is_persisted_and_reported_without_counting_http_429():
+    from integrations import supplier_telemetry as telemetry
+
+    response = SimpleNamespace(status_code=200, headers={
+        "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "3600",
+        "X-RateLimit-ResetTime": "Thu, 31 Dec 2099 12:00:00 GMT",
+    })
+    collector = telemetry.SupplierTelemetry()
+    with telemetry.collect(collector), telemetry.stage("primary"):
+        manager.supplier_http_request("DigiKey", lambda: response)
+        with pytest.raises(RuntimeError, match="rate limited"):
+            manager.supplier_http_request("DigiKey", lambda: pytest.fail("quota exhausted"))
+    snapshot = collector.snapshot()
+    reset = snapshot["provider_quota_resets"]["DigiKey"]
+    assert reset["reset_at"] == "2099-12-31T12:00:00+00:00"
+    assert reset["source"] == "reset_time_header" and reset["window"] == "daily"
+    assert snapshot["deferred_requests"] == 1
+    assert snapshot["providers"]["DigiKey"]["primary"].get("rate_limited", 0) == 0
+    assert manager.shared_state().quota_status("digikey")["reset_at"] == reset["reset_at"]
 
 
 def test_non_mapping_response_headers_do_not_break_lookup():

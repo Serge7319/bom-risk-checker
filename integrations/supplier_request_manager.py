@@ -18,7 +18,7 @@ from queue import Empty, LifoQueue
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from integrations import supplier_telemetry as telemetry
 
@@ -137,6 +137,7 @@ class LocalState:
         self.next_at = {}
         self.locks = {}
         self.failures = {}
+        self.quota_resets = {}
 
     def get(self, key):
         with self.guard:
@@ -191,6 +192,19 @@ class LocalState:
     def defer(self, provider, seconds):
         with self.guard:
             self.next_at[provider] = max(self.next_at.get(provider, 0), time.monotonic() + seconds)
+
+    def record_quota_reset(self, provider, details):
+        with self.guard:
+            previous = self.quota_resets.get(provider)
+            if not previous or details["reset_at"] > previous["reset_at"]:
+                self.quota_resets[provider] = dict(details)
+
+    def quota_status(self, provider):
+        with self.guard:
+            delay = max(0, self.next_at.get(provider, 0) - time.monotonic())
+            retry_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
+            return {"retry_at": retry_at.isoformat() if delay > 2 else None,
+                    **self.quota_resets.get(provider, {})}
 
     def failure_count(self, provider, failed):
         with self.guard:
@@ -255,6 +269,11 @@ class PostgresState:
                 conn.execute("""CREATE TABLE IF NOT EXISTS cadivor_supplier_pacing (
                     provider text PRIMARY KEY, next_at timestamptz NOT NULL)""")
                 conn.execute("ALTER TABLE cadivor_supplier_pacing ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0")
+                conn.execute("""ALTER TABLE cadivor_supplier_pacing
+                    ADD COLUMN IF NOT EXISTS quota_reset_at timestamptz,
+                    ADD COLUMN IF NOT EXISTS quota_observed_at timestamptz,
+                    ADD COLUMN IF NOT EXISTS quota_window text,
+                    ADD COLUMN IF NOT EXISTS quota_source text""")
             _SCHEMA_READY.add(self.dsn)
 
     def get(self, key):
@@ -309,6 +328,26 @@ class PostgresState:
         with self.query_connection() as conn:
             conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at) VALUES (%s, clock_timestamp() + %s * interval '1 second')
                 ON CONFLICT (provider) DO UPDATE SET next_at=greatest(cadivor_supplier_pacing.next_at, EXCLUDED.next_at)""", (provider, seconds))
+
+    def record_quota_reset(self, provider, details):
+        with self.query_connection() as conn:
+            conn.execute("""UPDATE cadivor_supplier_pacing
+                SET quota_reset_at=%s, quota_observed_at=%s, quota_window=%s, quota_source=%s
+                WHERE provider=%s AND (quota_reset_at IS NULL OR quota_reset_at < %s)""",
+                (details["reset_at"], details["observed_at"], details["window"],
+                 details["source"], provider, details["reset_at"]))
+
+    def quota_status(self, provider):
+        with self.query_connection() as conn:
+            row = conn.execute("""SELECT CASE WHEN next_at > clock_timestamp() + interval '2 seconds'
+                    THEN next_at END, quota_reset_at, quota_observed_at, quota_window, quota_source
+                FROM cadivor_supplier_pacing WHERE provider=%s""", (provider,)).fetchone()
+        if not row:
+            return {}
+        return {"retry_at": row[0].isoformat() if row[0] else None,
+                "reset_at": row[1].isoformat() if row[1] else None,
+                "observed_at": row[2].isoformat() if row[2] else None,
+                "window": row[3], "source": row[4]}
 
     def failure_count(self, provider, failed):
         with self.query_connection() as conn:
@@ -442,6 +481,28 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
                     seconds = float(normalized[reset])
                     if math.isfinite(seconds) and seconds > 0:
                         state.defer(provider.casefold(), min(seconds, 604800.0))
+                        now = datetime.now(timezone.utc)
+                        reset_at = now + timedelta(seconds=min(seconds, 604800.0))
+                        source = "reset_seconds"
+                        raw_time = normalized.get(reset + "time")
+                        if raw_time:
+                            try:
+                                parsed = parsedate_to_datetime(str(raw_time))
+                                if parsed.tzinfo is None:
+                                    parsed = parsed.replace(tzinfo=timezone.utc)
+                                if parsed > now:
+                                    reset_at, source = parsed.astimezone(timezone.utc), "reset_time_header"
+                            except (TypeError, ValueError, OverflowError):
+                                pass
+                        details = {
+                            "reset_at": reset_at.isoformat(), "observed_at": now.isoformat(),
+                            "window": "burst" if "burst" in remaining else "daily", "source": source,
+                        }
+                        try:
+                            state.record_quota_reset(provider.casefold(), details)
+                        except Exception:
+                            _LOG.warning("Could not persist supplier quota reset metadata")
+                        telemetry.quota_reset(provider, details)
             except (KeyError, TypeError, ValueError, OverflowError):
                 pass
     return response

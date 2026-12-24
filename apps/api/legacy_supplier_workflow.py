@@ -712,6 +712,7 @@ def analyze_rows(
     *,
     progress_callback: Callable[..., None] | None = None,
     deferred_work: list[dict[str, Any]] | None = None,
+    force_supplier_refresh: bool = False,
 ) -> list[dict[str, Any]]:
     """Check exact evidence once per identity and optionally defer alternate discovery."""
     records = [row.to_dict() for _, row in frame.iterrows()]
@@ -745,7 +746,7 @@ def analyze_rows(
         try:
             from integrations.supplier_request_manager import supplier_primary_query_only
             with supplier_primary_query_only():
-                return _part_data_for_row(row)
+                return _part_data_for_row(row, force_refresh=True) if force_supplier_refresh else _part_data_for_row(row)
         except Exception:
             return None
         finally:

@@ -193,6 +193,7 @@ function ReportPageInner() {
   const [decisionCandidateSelection, setDecisionCandidateSelection] = useState<Record<string, string>>({});
   const [decisionAppliedCandidates, setDecisionAppliedCandidates] = useState<Record<string, string>>({});
   const [revisionBusy, setRevisionBusy] = useState(false);
+  const [forceSupplierRefresh, setForceSupplierRefresh] = useState(false);
   const [revisionError, setRevisionError] = useState("");
   const [revisionNotice, setRevisionNotice] = useState("");
   const [revisionProgress, setRevisionProgress] = useState<BomAnalyzeProgress | null>(null);
@@ -532,8 +533,9 @@ function ReportPageInner() {
     }
   }
 
-  const openBomEditor = useCallback(async (applyDecisionIds?: string | string[], costDecisionIds?: string[]) => {
+  const openBomEditor = useCallback(async (applyDecisionIds?: string | string[], costDecisionIds?: string[], freshSuppliers = false) => {
     if (!session || !report) return;
+    setForceSupplierRefresh(freshSuppliers);
     setRevisionError("");
     setRevisionNotice("");
     setRevisionProgress(null);
@@ -930,6 +932,7 @@ function ReportPageInner() {
         bomName: bomNameDraft.trim(),
         revision: revisionDraft.trim(),
         sourceAnalysisId: String(report.analysis_id || report.id),
+        forceSupplierRefresh,
         usedDecisionIds: validUsedDecisionIds,
       }, jobId, setRevisionProgress);
       await new Promise((resolve) => window.setTimeout(resolve, 400));
@@ -943,6 +946,18 @@ function ReportPageInner() {
   }
 
   const currentAnalysisId = String(report?.analysis_id || report?.id || "");
+  const deferredProviders = Object.entries(report?.supplier_pipeline?.providers || {})
+    .filter(([, stages]) => Object.values(stages).some((counts) => (counts.locally_deferred || 0) > 0))
+    .map(([provider]) => provider);
+  const deferredRequests = report?.supplier_pipeline?.deferred_requests ?? Object.values(report?.supplier_pipeline?.providers || {})
+    .flatMap((stages) => Object.values(stages))
+    .reduce((total, counts) => total + (counts.locally_deferred || 0), 0);
+  const digikeyRuntime = report?.supplier_runtime?.digikey;
+  const digikeyRetryAt = digikeyRuntime?.retry_at && Date.parse(digikeyRuntime.retry_at) > Date.now()
+    ? digikeyRuntime.retry_at : null;
+  const recordedReset = Object.entries(report?.supplier_pipeline?.provider_quota_resets || {})
+    .find(([provider]) => provider.toLowerCase() === "digikey")?.[1];
+  const digikeyDeferred = deferredProviders.some((provider) => provider.toLowerCase() === "digikey");
   const currentDecisionIds = new Set(decisions.map((decision) => String(decision.id || decision.decision_id || "")).filter(Boolean));
   const approvedCurrentAlternates = revisionDecisionRecords.filter((decision) =>
     decision.decision === "approve_alternate"
@@ -1005,6 +1020,10 @@ function ReportPageInner() {
             >
               Edit BOM / new revision
             </button>
+            <button type="button" className="cv-button secondary"
+              onClick={() => void openBomEditor(undefined, undefined, true)} disabled={!report}>
+              Re-verify
+            </button>
             <button
               type="button"
               className="cv-button secondary"
@@ -1019,6 +1038,23 @@ function ReportPageInner() {
           </>
         }
       />
+
+      {deferredRequests > 0 || digikeyRetryAt ? (
+        <section className="cv-card pad" role="status" style={{ marginBottom: 14, background: "#fffbeb", borderColor: "#fde68a" }}>
+          <strong>{digikeyDeferred || digikeyRetryAt
+            ? "DigiKey API quota cooling down — click Re-verify after quota reset for complete 3-distributor coverage"
+            : "Supplier checks were deferred — click Re-verify to refresh the evidence"}</strong>
+          <p className="cv-card-subtitle">
+            {deferredRequests > 0 ? `${deferredRequests} supplier checks were locally deferred in this saved run. Coverage may be incomplete. ` : ""}
+            {digikeyRetryAt ? `Current local retry time: ${new Date(digikeyRetryAt).toLocaleString()}. ` : ""}
+            {recordedReset ? `DigiKey ${recordedReset.window} reset ${recordedReset.source === "reset_time_header" ? "reported" : "estimated"} for ${new Date(recordedReset.reset_at).toLocaleString()}. ` : ""}
+            Supplier availability and exact matches determine final coverage.
+          </p>
+          <button type="button" className="cv-button secondary" onClick={() => void openBomEditor(undefined, undefined, true)}>
+            Re-verify
+          </button>
+        </section>
+      ) : null}
 
       {report?.alternate_discovery && report.alternate_discovery.status !== "complete" ? (
         <section className="cv-card pad" role="status" style={{ marginBottom: 14 }}>
@@ -1037,6 +1073,12 @@ function ReportPageInner() {
           <p className="cv-card-subtitle" style={{ marginTop: 8 }}>
             {Object.entries(report.supplier_pipeline.stage_ms || {}).map(([stage, ms]) =>
               `${stage}: ${(ms / 1000).toFixed(1)}s`).join(" · ")}
+          </p>
+          <p className="cv-card-subtitle">
+            {digikeyRuntime?.reset_at
+              ? `Last recorded DigiKey ${digikeyRuntime.window || "quota"} reset: ${new Date(digikeyRuntime.reset_at).toISOString()} (${digikeyRuntime.source === "reset_time_header" ? "provider timestamp" : "estimated from provider seconds"}).`
+              : "No DigiKey provider reset timestamp has been recorded."}
+            {digikeyRetryAt ? ` Local retry allowed after ${new Date(digikeyRetryAt).toISOString()}.` : ""}
           </p>
           {Object.entries(report.supplier_pipeline.providers || {}).map(([provider, stages]) => (
             <div key={provider} className="cv-card-subtitle" style={{ marginTop: 6 }}>
@@ -1110,6 +1152,11 @@ function ReportPageInner() {
               <p className="cv-small-note" style={{ margin: "8px 0 12px" }}>
                 Rename or move this BOM from Manage saved BOMs. New revisions stay attached to the same project and BOM history.
               </p>
+              {forceSupplierRefresh ? (
+                <p className="cv-small-note" role="status">
+                  Re-verification checks DigiKey availability first and requests fresh supplier evidence for the new revision. This uses live API quota.
+                </p>
+              ) : null}
 
               {carriedDecisionLabels.length ? (
                 <div className="cv-success-note" role="status" style={{ margin: "10px 0 14px" }}>

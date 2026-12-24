@@ -109,6 +109,13 @@ export type Report = AnalyzeSummary & {
   }>;
   supplier_pipeline?: {
     stage_ms: Record<string, number>;
+    deferred_requests?: number;
+    provider_quota_resets?: Record<string, {
+      reset_at: string;
+      observed_at: string;
+      window: string;
+      source: string;
+    }>;
     providers: Record<string, Record<string, {
       http_requests?: number;
       cache_hit?: number;
@@ -119,6 +126,15 @@ export type Report = AnalyzeSummary & {
       responses?: number;
       http_status?: Record<string, number>;
     }>>;
+  };
+  supplier_runtime?: {
+    digikey?: {
+      retry_at?: string | null;
+      reset_at?: string | null;
+      observed_at?: string | null;
+      window?: string | null;
+      source?: string | null;
+    };
   };
   alternate_discovery?: {
     status: "pending" | "running" | "complete" | "partial" | "unavailable";
@@ -735,6 +751,7 @@ export async function analyzeBom(
     bomName?: string;
     revision?: string;
     sourceAnalysisId?: string;
+    forceSupplierRefresh?: boolean;
     appliedDecisionIds?: string[];
     usedDecisionIds?: string[];
     intake?: BomIntakeOptions;
@@ -748,6 +765,7 @@ export async function analyzeBom(
   if (meta?.bomName) body.append("bom_name", meta.bomName);
   if (meta?.revision) body.append("revision", meta.revision);
   if (meta?.sourceAnalysisId) body.append("source_analysis_id", meta.sourceAnalysisId);
+  if (meta?.forceSupplierRefresh) body.append("force_supplier_refresh", "true");
   if (meta?.appliedDecisionIds?.length) {
     body.append("applied_decision_ids", JSON.stringify(meta.appliedDecisionIds));
   }
