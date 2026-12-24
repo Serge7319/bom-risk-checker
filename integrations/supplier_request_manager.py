@@ -377,6 +377,7 @@ def supplier_http_request(provider, request, *args, **kwargs):
     if provider.casefold() == "digikey":
         cooldown = state.cooldown("digikey")
         if cooldown > 2:
+            telemetry.event(provider, "locally_deferred")
             raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(cooldown)} seconds")
     slot = (state.flight(_key("supplier-http-slot", "digikey"), remaining if remaining is not None else 2)
             if provider.casefold() == "digikey" else nullcontext())
@@ -395,6 +396,7 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
         if not delay:
             break
         if time.monotonic() + delay > deadline:
+            telemetry.event(provider, "locally_deferred")
             raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
         time.sleep(max(0.001, min(delay, 1.0, remaining if remaining is not None else 1.0)))
     remaining = supplier_seconds_remaining()

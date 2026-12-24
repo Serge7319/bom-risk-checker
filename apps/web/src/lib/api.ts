@@ -114,6 +114,7 @@ export type Report = AnalyzeSummary & {
       cache_hit?: number;
       cache_miss?: number;
       rate_limited?: number;
+      locally_deferred?: number;
       transport_errors?: number;
       responses?: number;
       http_status?: Record<string, number>;
