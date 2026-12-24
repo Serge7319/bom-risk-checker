@@ -138,6 +138,7 @@ class LocalState:
         self.locks = {}
         self.failures = {}
         self.quota_resets = {}
+        self.local_until = {}
 
     def get(self, key):
         with self.guard:
@@ -179,7 +180,7 @@ class LocalState:
     def reserve(self, provider, interval):
         with self.guard:
             now = time.monotonic()
-            delay = self.next_at.get(provider, 0) - now
+            delay = max(self.next_at.get(provider, 0), self.local_until.get(provider, 0)) - now
             if delay <= 0:
                 self.next_at[provider] = now + interval
                 return 0.0
@@ -187,11 +188,15 @@ class LocalState:
 
     def cooldown(self, provider):
         with self.guard:
-            return max(0, self.next_at.get(provider, 0) - time.monotonic())
+            return max(0, max(self.next_at.get(provider, 0), self.local_until.get(provider, 0)) - time.monotonic())
 
     def defer(self, provider, seconds):
         with self.guard:
             self.next_at[provider] = max(self.next_at.get(provider, 0), time.monotonic() + seconds)
+
+    def defer_local(self, provider, seconds):
+        with self.guard:
+            self.local_until[provider] = max(self.local_until.get(provider, 0), time.monotonic() + seconds)
 
     def record_quota_reset(self, provider, details):
         with self.guard:
@@ -201,7 +206,7 @@ class LocalState:
 
     def quota_status(self, provider):
         with self.guard:
-            delay = max(0, self.next_at.get(provider, 0) - time.monotonic())
+            delay = max(0, max(self.next_at.get(provider, 0), self.local_until.get(provider, 0)) - time.monotonic())
             retry_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
             return {"retry_at": retry_at.isoformat() if delay > 2 else None,
                     **self.quota_resets.get(provider, {})}
@@ -273,7 +278,11 @@ class PostgresState:
                     ADD COLUMN IF NOT EXISTS quota_reset_at timestamptz,
                     ADD COLUMN IF NOT EXISTS quota_observed_at timestamptz,
                     ADD COLUMN IF NOT EXISTS quota_window text,
-                    ADD COLUMN IF NOT EXISTS quota_source text""")
+                    ADD COLUMN IF NOT EXISTS quota_source text,
+                    ADD COLUMN IF NOT EXISTS local_until timestamptz,
+                    ADD COLUMN IF NOT EXISTS provider_until timestamptz""")
+                from integrations.supplier_health import ensure_tables
+                ensure_tables(conn)
             _SCHEMA_READY.add(self.dsn)
 
     def get(self, key):
@@ -312,22 +321,32 @@ class PostgresState:
         with self.query_connection() as conn:
             row = conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at) VALUES (%s, clock_timestamp() + %s * interval '1 second')
                 ON CONFLICT (provider) DO UPDATE SET next_at=EXCLUDED.next_at
-                WHERE cadivor_supplier_pacing.next_at <= clock_timestamp() RETURNING next_at""", (provider, interval)).fetchone()
+                WHERE cadivor_supplier_pacing.next_at <= clock_timestamp()
+                AND (cadivor_supplier_pacing.local_until IS NULL OR cadivor_supplier_pacing.local_until <= clock_timestamp()) RETURNING next_at""", (provider, interval)).fetchone()
             if row:
                 return 0.0
-            row = conn.execute("SELECT greatest(0, extract(epoch FROM next_at - clock_timestamp())) FROM cadivor_supplier_pacing WHERE provider=%s", (provider,)).fetchone()
+            row = conn.execute("SELECT greatest(0, extract(epoch FROM (greatest(next_at, local_until) - clock_timestamp()))) FROM cadivor_supplier_pacing WHERE provider=%s", (provider,)).fetchone()
             return float(row[0]) if row else 0.01
 
     def cooldown(self, provider):
         with self.query_connection() as conn:
-            row = conn.execute("""SELECT greatest(0, extract(epoch FROM (next_at - clock_timestamp())))
+            row = conn.execute("""SELECT greatest(0, extract(epoch FROM (greatest(next_at, local_until) - clock_timestamp())))
                 FROM cadivor_supplier_pacing WHERE provider=%s""", (provider,)).fetchone()
             return float(row[0]) if row else 0
 
     def defer(self, provider, seconds):
         with self.query_connection() as conn:
-            conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at) VALUES (%s, clock_timestamp() + %s * interval '1 second')
-                ON CONFLICT (provider) DO UPDATE SET next_at=greatest(cadivor_supplier_pacing.next_at, EXCLUDED.next_at)""", (provider, seconds))
+            conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at, provider_until)
+                VALUES (%s, clock_timestamp() + %s * interval '1 second', clock_timestamp() + %s * interval '1 second')
+                ON CONFLICT (provider) DO UPDATE SET next_at=greatest(cadivor_supplier_pacing.next_at, EXCLUDED.next_at),
+                provider_until=greatest(cadivor_supplier_pacing.provider_until, EXCLUDED.provider_until)""", (provider, seconds, seconds))
+
+    def defer_local(self, provider, seconds):
+        with self.query_connection() as conn:
+            conn.execute("""INSERT INTO cadivor_supplier_pacing (provider, next_at, local_until)
+                VALUES (%s, clock_timestamp(), clock_timestamp() + %s * interval '1 second')
+                ON CONFLICT (provider) DO UPDATE SET local_until=greatest(cadivor_supplier_pacing.local_until, EXCLUDED.local_until)""",
+                (provider, seconds))
 
     def record_quota_reset(self, provider, details):
         with self.query_connection() as conn:
@@ -339,8 +358,8 @@ class PostgresState:
 
     def quota_status(self, provider):
         with self.query_connection() as conn:
-            row = conn.execute("""SELECT CASE WHEN next_at > clock_timestamp() + interval '2 seconds'
-                    THEN next_at END, quota_reset_at, quota_observed_at, quota_window, quota_source
+            row = conn.execute("""SELECT CASE WHEN greatest(next_at, local_until) > clock_timestamp() + interval '2 seconds'
+                    THEN greatest(next_at, local_until) END, quota_reset_at, quota_observed_at, quota_window, quota_source
                 FROM cadivor_supplier_pacing WHERE provider=%s""", (provider,)).fetchone()
         if not row:
             return {}
@@ -374,6 +393,13 @@ def shared_state():
     return state
 
 
+def _event(state, provider, name, status=None):
+    telemetry.event(provider, name, status)
+    if name in {"http_requests", "cache_hit", "cache_miss", "cache_bypass", "rate_limited", "locally_deferred"}:
+        from integrations.supplier_health import record_event
+        record_event(state, provider, name)
+
+
 def cached_supplier_operation(provider, namespace, arguments, operation, valid):
     """Single-flight successful provider responses without caching failures."""
     state = shared_state()
@@ -381,15 +407,15 @@ def cached_supplier_operation(provider, namespace, arguments, operation, valid):
     bypass = _CACHE_BYPASS.get()
     cached = None if bypass else state.get(key)
     if cached is not None:
-        telemetry.event(provider, "cache_hit")
+        _event(state, provider, "cache_hit")
         return cached
     remaining = supplier_seconds_remaining()
     with state.flight(key, min(65, remaining) if remaining is not None else 65):
         cached = None if bypass else state.get(key)
         if cached is not None:
-            telemetry.event(provider, "cache_hit")
+            _event(state, provider, "cache_hit")
             return cached
-        telemetry.event(provider, "cache_bypass" if bypass else "cache_miss")
+        _event(state, provider, "cache_bypass" if bypass else "cache_miss")
         result = operation()
         if valid(result):
             try:
@@ -416,7 +442,7 @@ def supplier_http_request(provider, request, *args, **kwargs):
     if provider.casefold() == "digikey":
         cooldown = state.cooldown("digikey")
         if cooldown > 2:
-            telemetry.event(provider, "locally_deferred")
+            _event(state, provider, "locally_deferred")
             raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(cooldown)} seconds")
     slot = (state.flight(_key("supplier-http-slot", "digikey"), remaining if remaining is not None else 2)
             if provider.casefold() == "digikey" else nullcontext())
@@ -435,7 +461,7 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
         if not delay:
             break
         if time.monotonic() + delay > deadline:
-            telemetry.event(provider, "locally_deferred")
+            _event(state, provider, "locally_deferred")
             raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
         time.sleep(max(0.001, min(delay, 1.0, remaining if remaining is not None else 1.0)))
     remaining = supplier_seconds_remaining()
@@ -443,33 +469,36 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
         timeout = kwargs.get("timeout")
         if isinstance(timeout, (int, float)) or timeout is None:
             kwargs["timeout"] = min(timeout, remaining) if timeout else remaining
-    telemetry.event(provider, "http_requests")
+    _event(state, provider, "http_requests")
     try:
         response = request(*args, **kwargs)
     except (TimeoutError, OSError):
-        telemetry.event(provider, "transport_errors")
+        _event(state, provider, "transport_errors")
         failures = state.failure_count(provider.casefold(), True)
-        state.defer(provider.casefold(), min(60, 2 ** min(failures, 6)))
+        state.defer_local(provider.casefold(), min(60, 2 ** min(failures, 6)))
         raise
     except Exception as exc:
-        telemetry.event(provider, "transport_errors")
+        _event(state, provider, "transport_errors")
         # requests timeouts do not always inherit the built-in TimeoutError.
         if type(exc).__name__ in {"Timeout", "ReadTimeout", "ConnectTimeout"}:
             failures = state.failure_count(provider.casefold(), True)
-            state.defer(provider.casefold(), min(60, 2 ** min(failures, 6)))
+            state.defer_local(provider.casefold(), min(60, 2 ** min(failures, 6)))
         raise
     headers = getattr(response, "headers", None) or {}
     status = getattr(response, "status_code", None)
     if isinstance(status, int):
-        telemetry.event(provider, "responses", status)
+        _event(state, provider, "responses", status)
         if status == 429:
-            telemetry.event(provider, "rate_limited")
+            _event(state, provider, "rate_limited")
     if status in (429, 500, 502, 503, 504):
         failures = state.failure_count(provider.casefold(), True)
         delay = retry_after_seconds(headers, default=min(60, 2 ** min(failures, 6)))
         state.defer(provider.casefold(), delay)
     elif isinstance(status, int) and 200 <= status < 300:
         state.failure_count(provider.casefold(), False)
+    if isinstance(headers, Mapping):
+        from integrations.supplier_health import record_headers
+        record_headers(state, provider, headers)
     # DigiKey publishes separate minute and daily quota windows in seconds.
     # Stop issuing calls when a successful response consumes the last slot.
     if provider.casefold() == "digikey" and isinstance(headers, Mapping):

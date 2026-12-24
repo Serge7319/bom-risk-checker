@@ -76,6 +76,7 @@ from apps.api.sandbox_auth import (  # noqa: E402
 )
 from apps.api import supabase_auth, security_limits  # noqa: E402
 from apps.api import admin_intelligence  # noqa: E402
+from apps.api.supplier_admin import supplier_admin_routes  # noqa: E402
 from apps.api import revision_preflight  # noqa: E402
 from apps.api.workspace_store import (  # noqa: E402
     PersistenceNotConfiguredError,
@@ -9190,6 +9191,7 @@ app = Starlette(
         Route("/public/bom-stress/share/{token}", public_bom_stress_share_get, methods=["GET"]),
         Route("/public/contact", public_contact_post, methods=["POST"]),
         Route("/public/analytics", public_marketing_analytics_post, methods=["POST"]),
+        *supplier_admin_routes(_auth_context_async, _use_supabase_auth, _read_json_object),
         Route("/admin/marketing-analytics", marketing_analytics_admin_get, methods=["GET"]),
         Route("/admin/public-bom-audit-completions", public_bom_audit_completions_admin_get, methods=["GET"]),
         Route("/admin/platform-settings", admin_platform_settings_get, methods=["GET"]),
