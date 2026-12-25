@@ -137,9 +137,10 @@ export type Report = AnalyzeSummary & {
     };
   };
   alternate_discovery?: {
-    status: "pending" | "running" | "complete" | "partial" | "unavailable";
+    status: "pending" | "running" | "waiting" | "complete" | "partial" | "unavailable";
     total: number;
     processed: number;
+    retry_at?: string;
   };
   evidence_summary?: {
     live_count?: number;
