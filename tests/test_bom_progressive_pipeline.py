@@ -72,7 +72,7 @@ def test_telemetry_counts_actual_requests_cache_and_429(local):
     assert data["stage_ms"]["primary"] >= 0
 
 
-@pytest.mark.parametrize("size", [600, 1000])
+@pytest.mark.parametrize("size", [300, 600, 1000])
 def test_mocked_large_bom_saved_before_discovery_and_resumes(size, local, monkeypatch):
     store, queue = local
     calls = []
@@ -153,3 +153,51 @@ def test_priority_and_interrupted_batch_recovery(local, monkeypatch):
     jobs.run_job(queue, job, "worker", store=store, discover=discover)
     assert len(seen) == len(set(seen)) == 14
     assert priority({"lifecycle_status": "Obsolete"}) == 0
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_interrupted_discovery_retries_only_unfinished_parts(local, monkeypatch, recovers):
+    store, _ = local
+    queue = MemoryQueue()
+    parts = [{"mpn": f"P-{i}", "bom_manufacturer": "Maker"} for i in range(2)]
+    store.upsert_analysis_report(
+        {"id": "retry-report", "parts": parts}, workspace_id="ws",
+        project_name="P", bom_name="B", revision="A",
+    )
+    tasks = [{"key": identity(p), "row": p, "part": p, "priority": 0} for p in parts]
+    queue.enqueue("ws", {"analysis_id": "retry-report", "tasks": tasks})
+    calls = []
+
+    def discover(task):
+        calls.append(task["key"])
+        if task["key"] == tasks[1]["key"] and (not recovers or calls.count(task["key"]) == 1):
+            return {"discovery_status": "Search unavailable; supplier coverage is incomplete"}
+        return {"discovery_status": "Candidates returned"}
+
+    for attempt in range(jobs.MAX_DISCOVERY_ATTEMPTS):
+        job = queue.claim("worker")
+        assert job
+        jobs.run_job(queue, job, "worker", store=store, discover=discover)
+        current = queue.get(job["id"], "ws")
+        if current["status"] == "succeeded":
+            break
+        assert current["status"] == "queued"
+        assert store.get_report("retry-report", workspace_id="ws")["alternate_discovery"]["status"] == "waiting"
+        assert queue.claim("worker") is None
+        # Advance the in-memory queue's scheduled time without sleeping.
+        queue.jobs[job["id"]]["available_at"] = 0
+    assert current["status"] == "succeeded"
+    assert calls.count(tasks[0]["key"]) == 1
+    assert calls.count(tasks[1]["key"]) == (2 if recovers else jobs.MAX_DISCOVERY_ATTEMPTS)
+    report = store.get_report("retry-report", workspace_id="ws")
+    assert report["alternate_discovery"]["status"] == ("complete" if recovers else "partial")
+
+
+def test_discovery_retry_respects_supplier_cooldown(monkeypatch):
+    from integrations import supplier_request_manager
+    collector = telemetry.SupplierTelemetry()
+    with telemetry.collect(collector), telemetry.stage("alternates"):
+        telemetry.event("DigiKey", "locally_deferred")
+    monkeypatch.setattr(supplier_request_manager, "shared_state",
+                        lambda: SimpleNamespace(cooldown=lambda provider: 7200 if provider == "digikey" else 0))
+    assert jobs._retry_delay(collector, 1) == 7200

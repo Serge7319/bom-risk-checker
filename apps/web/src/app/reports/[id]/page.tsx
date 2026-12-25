@@ -309,7 +309,7 @@ function ReportPageInner() {
   const discoveryState = report?.alternate_discovery?.status;
   const discoveryProcessed = report?.alternate_discovery?.processed ?? 0;
   useEffect(() => {
-    if (!session || !discoveryId || !["pending", "running"].includes(discoveryState || "")) return;
+    if (!session || !discoveryId || !["pending", "running", "waiting"].includes(discoveryState || "")) return;
     let active = true;
     let inFlight = false;
     const poll = async () => {
@@ -1060,7 +1060,9 @@ function ReportPageInner() {
         <section className="cv-card pad" role="status" style={{ marginBottom: 14 }}>
           <strong>Alternate discovery</strong>
           <p className="cv-card-subtitle">
-            {report.alternate_discovery.status === "pending" || report.alternate_discovery.status === "running"
+            {report.alternate_discovery.status === "waiting"
+              ? `The report is ready. Interrupted alternate searches are waiting for a supplier retry · ${report.alternate_discovery.processed}/${report.alternate_discovery.total} unique parts.`
+              : report.alternate_discovery.status === "pending" || report.alternate_discovery.status === "running"
               ? `The report is ready. Searching alternates in the background · ${report.alternate_discovery.processed}/${report.alternate_discovery.total} unique parts.`
               : "Alternate discovery is incomplete. Review the saved evidence before relying on candidate coverage."}
           </p>
