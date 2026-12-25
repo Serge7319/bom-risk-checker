@@ -9,12 +9,14 @@ import time
 import uuid
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
 
 from apps.api.supply_refresh_jobs import MemoryQueue, request_key, LEASE_SECONDS
 from integrations import supplier_telemetry as telemetry
 
 LOG = logging.getLogger(__name__)
 BATCH_SIZE = 25
+MAX_DISCOVERY_ATTEMPTS = 3
 _queue = None
 _lock = threading.Lock()
 _stop = threading.Event()
@@ -134,6 +136,29 @@ def enqueue(workspace, analysis_id, tasks):
     return get_queue().enqueue(workspace, {"analysis_id": analysis_id, "tasks": tasks})
 
 
+def _retryable_discovery(patch):
+    """Only retry interrupted searches, never a completed search with no candidates."""
+    status = str(patch.get("discovery_status") or patch.get("Alternate Search Status") or "").casefold()
+    return any(term in status for term in (
+        "unavailable", "time budget reached", "rate limited", "cooling down",
+    ))
+
+
+def _retry_delay(collector, attempts):
+    """Honor shared provider backoff when an interrupted search is rescheduled."""
+    delay = min(300, 30 * 2 ** max(0, attempts - 1))
+    try:
+        from integrations.supplier_request_manager import shared_state
+        state = shared_state()
+        for provider, stages in collector.snapshot().get("providers", {}).items():
+            counts = stages.get("alternates") or {}
+            if counts.get("locally_deferred") or counts.get("rate_limited"):
+                delay = max(delay, state.cooldown(provider.casefold()))
+    except Exception:
+        LOG.warning("Could not read supplier cooldown for discovery retry", exc_info=True)
+    return delay
+
+
 def run_job(queue, job, owner, *, store=None, discover=None):
     """Checkpoint every batch. Saved row markers make a replay idempotent."""
     from apps.api.workspace_store import get_store
@@ -152,6 +177,8 @@ def run_job(queue, job, owner, *, store=None, discover=None):
     }
     collector = telemetry.SupplierTelemetry(report.get("supplier_pipeline"))
     data = dict(job.get("data") or {})
+    attempts = dict(data.get("discovery_attempts") or {})
+    interrupted = set()
 
     def metadata(status):
         return {"status": status, "total": len(tasks),
@@ -181,26 +208,49 @@ def run_job(queue, job, owner, *, store=None, discover=None):
                     for future in as_completed(futures):
                         task = futures[future]
                         try:
-                            patches[task["key"]] = future.result()
+                            result = future.result()
+                            if not isinstance(result, dict) or not result:
+                                raise ValueError("Alternate discovery returned no result")
+                            patches[task["key"]] = result
                         except Exception:
                             LOG.exception("Alternate discovery failed for a BOM identity")
                             patches[task["key"]] = {
                                 "Alternate Search Status": "Search unavailable; supplier coverage is incomplete",
                                 "discovery_status": "Search unavailable; supplier coverage is incomplete",
                             }
-                done.update(patches)
+                completed = {}
+                for key, patch in patches.items():
+                    attempts[key] = int(attempts.get(key, 0)) + 1
+                    if _retryable_discovery(patch) and attempts[key] < MAX_DISCOVERY_ATTEMPTS:
+                        interrupted.add(key)
+                    else:
+                        completed[key] = patch
+                done.update(completed)
+                data["discovery_attempts"] = attempts
                 store.patch_alternate_discovery(analysis_id, workspace_id=workspace,
-                                                patches=patches, metadata=metadata("running"))
+                                                patches=completed, metadata=metadata("running"))
                 checkpoint()
+    if interrupted:
+        delay = _retry_delay(collector, max(attempts[key] for key in interrupted))
+        retry_at = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()
+        data.update(stage="alternates", retry_at=retry_at, discovery_attempts=attempts)
+        waiting = {**metadata("waiting"), "retry_at": retry_at}
+        store.patch_alternate_discovery(analysis_id, workspace_id=workspace, patches={}, metadata=waiting)
+        if not queue.schedule(job["id"], owner, data, delay):
+            raise RuntimeError("BOM discovery lease lost")
+        return
     # A crash between report write and checkpoint replays only unmarked identities.
     report = store.get_report(analysis_id, workspace_id=workspace)
     partial = any(
         "unavailable" in str(part.get("discovery_status") or "").casefold()
         or "budget reached" in str(part.get("discovery_status") or "").casefold()
+        or "rate limited" in str(part.get("discovery_status") or "").casefold()
+        or "cooling down" in str(part.get("discovery_status") or "").casefold()
         for part in report.get("parts", []) if part.get("alternate_discovery_state") == "checked"
     )
     store.patch_alternate_discovery(analysis_id, workspace_id=workspace, patches={},
                                     metadata=metadata("partial" if partial else "complete"))
+    data.pop("retry_at", None)
     checkpoint("succeeded")
 
 
