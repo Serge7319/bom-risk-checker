@@ -17,10 +17,11 @@ def identity(row):
     return json.dumps([mpn, _manufacturer(str(manufacturer or ""))], separators=(",", ":"))
 
 
-def priority(part):
+def priority(part, *, risk_result=None):
     lifecycle = str(part.get("lifecycle_status") or "").casefold()
     if any(value in lifecycle for value in ("obsolete", "end of life", "eol", "discontinued")):
         return 0
     from src.risk_engine import calculate_risk
-    level = str(calculate_risk(dict(part)).get("risk_level") or "").casefold()
+    risk = risk_result if risk_result is not None else calculate_risk(dict(part))
+    level = str(risk.get("risk_level") or "").casefold()
     return 1 if level == "high" else 2 if part.get("lifecycle_conflict") else 3

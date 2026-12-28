@@ -174,6 +174,47 @@ def _product_manufacturer_name(product: dict) -> str:
     return str(manufacturer or "").strip()
 
 
+def _best_exact_listing(matches: list[dict], part_number: str) -> dict:
+    """Prefer a richer listing only within the same literal MPN and maker.
+
+    Do not merge fields across records or select across manufacturers. If
+    lifecycle labels disagree, preserve the original result for review.
+    """
+    from src.supplier_source_identity import supplier_listing_url_is_valid
+
+    def literal(value):
+        return "".join(str(value or "").split()).casefold()
+
+    first = matches[0]
+    maker = literal(_product_manufacturer_name(first))
+    requested = literal(part_number)
+    if not maker or literal(first.get("ManufacturerProductNumber")) != requested:
+        return first
+    candidates = [
+        item for item in matches
+        if literal(item.get("ManufacturerProductNumber")) == requested
+        and literal(_product_manufacturer_name(item)) == maker
+    ]
+    statuses = {
+        infer_digikey_lifecycle(item).casefold()
+        for item in candidates
+    } - {"unknown", ""}
+    if len(statuses) > 1:
+        return first
+
+    def completeness(item):
+        return (
+            supplier_listing_url_is_valid("DigiKey", item.get("ProductUrl"))
+            and infer_digikey_lifecycle(item).casefold() not in {"unknown", ""},
+            supplier_listing_url_is_valid("DigiKey", item.get("ProductUrl")),
+            infer_digikey_lifecycle(item).casefold() not in {"unknown", ""},
+            parse_stock_total(item.get("QuantityAvailable")) is not None,
+            (extract_digikey_price(item) or 0) > 0,
+        )
+
+    return max(candidates, key=completeness)
+
+
 def _exact_keyword_product(
     products: list,
     part_number: str,
@@ -211,7 +252,7 @@ def _exact_keyword_product(
             ):
                 preferred.append(product)
         if preferred:
-            return preferred[0]
+            return _best_exact_listing(preferred, part_number)
         # Exact MPN exists only under other brands. Lookup callers may retain
         # the candidate so the aggregator can report the identity mismatch;
         # it will still withhold the listing's stock, price, and lifecycle data.
@@ -219,7 +260,7 @@ def _exact_keyword_product(
             return matches[0]
         # Other callers (for example, substitution discovery) must not use it.
         return None
-    return matches[0]
+    return _best_exact_listing(matches, part_number)
 
 
 def _select_exact_digikey_product(
