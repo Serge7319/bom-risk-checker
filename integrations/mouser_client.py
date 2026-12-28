@@ -1,6 +1,13 @@
 import re
+import os
+import threading
+import time
+from concurrent.futures import Future
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from integrations.supplier_request_manager import primary_query_only, supplier_http_request
+from integrations import supplier_telemetry as telemetry
 from integrations.lifecycle_labels import lifecycle_label
 import requests
 
@@ -12,7 +19,93 @@ from src.saved_bom_cost import price_breaks_from_payload, price_number
 from src.normalizer import normalize_part_number
 
 
+_BATCHER = ContextVar("mouser_primary_batcher", default=None)
+
+
+@contextmanager
+def mouser_primary_batches():
+    """Coalesce concurrent primary exact searches within one BOM only."""
+    enabled = os.getenv("CADIVOR_MOUSER_BATCH_ENABLED", "1") == "1"
+    token = _BATCHER.set(MouserPrimaryBatcher() if enabled else None)
+    try:
+        yield
+    finally:
+        _BATCHER.reset(token)
+
+
+class MouserPrimaryBatcher:
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.pending = []
+
+    def lookup(self, mpn, manufacturer):
+        # Pipe is the API delimiter. Keep invalid/unsupported inputs on the
+        # existing single-part path without altering the submitted identity.
+        if not 3 <= len(mpn) <= 40 or "|" in mpn:
+            return _search_mouser_single(mpn, manufacturer=manufacturer)
+        future = Future()
+        with self.condition:
+            while len(self.pending) >= 10:
+                self.condition.wait()
+            self.pending.append((mpn, manufacturer, future))
+            leader = len(self.pending) == 1
+            self.condition.notify_all()
+            if leader:
+                deadline = time.monotonic() + 0.08
+                while len(self.pending) < 10 and time.monotonic() < deadline:
+                    self.condition.wait(max(0, deadline - time.monotonic()))
+                batch, self.pending = self.pending, []
+                self.condition.notify_all()
+        if leader:
+            try:
+                payload = {"SearchByPartRequest": {
+                    "mouserPartNumber": "|".join(item[0] for item in batch),
+                    "partSearchOptions": "Exact",
+                }}
+                parts, failed = _mouser_search_parts("partnumber", payload, get_secret("MOUSER_API_KEY", required=True))
+                if failed:
+                    raise RuntimeError("Mouser batch search did not return a usable response.")
+                for number, maker, pending in batch:
+                    key = normalize_part_number(number)
+                    exact_rows = [p for p in parts if any(
+                        str(p.get(field) or "").strip().casefold() == number.casefold()
+                        for field in ("ManufacturerPartNumber", "MouserPartNumber")
+                    )]
+                    makers = {str(p.get("Manufacturer") or "").strip().casefold() for p in exact_rows}
+                    match = _exact_mouser_part(exact_rows, key, manufacturer=maker)
+                    if not maker and len(makers) > 1:
+                        match = None
+                    # A full response may be truncated. Only an individual
+                    # exact query can establish a missing match in that case.
+                    if not match and len(parts) >= 50:
+                        pending.set_result(_search_mouser_single(number, manufacturer=maker))
+                    elif match:
+                        pending.set_result({**normalize_mouser_part(match), "retrieved_at": _utc_now_iso()})
+                    else:
+                        pending.set_result(default_part_result())
+            except Exception as exc:
+                for _, _, pending in batch:
+                    if not pending.done():
+                        pending.set_exception(exc)
+        try:
+            return future.result()
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            if int(getattr(response, "status_code", 0) or 0) in {429, 503}:
+                # Every member of a failed batch must be eligible for recovery.
+                telemetry.event("Mouser", "lookup_local_queue")
+            raise
+
+
 def search_mouser_by_part_number(part_number: str, *, manufacturer: str = "") -> dict:
+    number = str(part_number or "").strip()
+    batcher = _BATCHER.get()
+    if batcher is not None and primary_query_only() and number:
+        return batcher.lookup(number, manufacturer)
+    return _search_mouser_single(number, manufacturer=manufacturer)
+
+
+def _search_mouser_single(part_number: str, *, manufacturer: str = "") -> dict:
     requested_key = normalize_part_number(str(part_number or "").strip())
     if not requested_key:
         return default_part_result()
@@ -170,10 +263,18 @@ def _mouser_search_parts(
         response.raise_for_status()
         data = response.json()
     except Exception as exc:
+        from integrations.supplier_request_manager import SupplierLocalDeferred
+        if isinstance(exc, SupplierLocalDeferred):
+            if primary_query_only() or telemetry.capturing_deferrals():
+                raise
+            return [], True
         # The shared supplier lookup layer owns 429/503 backoff. Preserve those
         # HTTP failures so it can retry instead of treating them as empty search.
         response = getattr(exc, "response", None)
         if int(getattr(response, "status_code", 0) or 0) in {429, 503}:
+            # The shared HTTP layer has already set the provider backoff.
+            # Mark this identity for recovery, including the last batch.
+            telemetry.event("Mouser", "locally_deferred")
             raise
         # A rejected part-number mode should not prevent the keyword lookup.
         return [], True

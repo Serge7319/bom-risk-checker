@@ -269,6 +269,7 @@ class PostgresWorkspaceStore:
         project_name: str | None = None,
         bom_name: str | None = None,
         revision: str | None = None,
+        make_latest: bool = True,
     ) -> dict[str, Any]:
         wid = self._require_workspace(workspace_id)
         with _LOCK:
@@ -396,14 +397,15 @@ class PostgresWorkspaceStore:
                     """,
                     (analysis_id, now, revision_id, wid),
                 )
-                conn.execute(
-                    """
-                    UPDATE migration_boms
-                    SET latest_analysis_id = %s, updated_at = %s
-                    WHERE id = %s AND workspace_id = %s
-                    """,
-                    (analysis_id, now, bom_id, wid),
-                )
+                if make_latest:
+                    conn.execute(
+                        """
+                        UPDATE migration_boms
+                        SET latest_analysis_id = %s, updated_at = %s
+                        WHERE id = %s AND workspace_id = %s
+                        """,
+                        (analysis_id, now, bom_id, wid),
+                    )
                 conn.execute(
                     """
                     UPDATE migration_projects
@@ -590,6 +592,17 @@ class PostgresWorkspaceStore:
                 (analysis_id, wid),
             ).fetchone()
             return dict(row["discovery"] or {}) if row else None
+
+    def patch_primary_recovery(self, analysis_id, *, workspace_id, metadata):
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute("""UPDATE migration_reports SET
+                payload=jsonb_set(payload, '{primary_recovery}', %s::jsonb, true), updated_at=NOW()
+                WHERE id=%s AND workspace_id=%s RETURNING id""",
+                (json.dumps(json_safe(metadata), allow_nan=False), analysis_id, wid)).fetchone()
+            if not row:
+                raise WorkspaceAccessError("Report not found in workspace")
+            conn.commit()
 
     def patch_alternate_discovery(self, analysis_id, *, workspace_id, patches, metadata):
         from apps.api.bom_discovery_store import apply_patches

@@ -213,6 +213,8 @@ def analyze_dataframe(
     progress_callback: Callable[..., None] | None = None,
     deferred_work: list[dict[str, Any]] | None = None,
     force_supplier_refresh: bool = False,
+    resume_work: list[dict[str, Any]] | None = None,
+    resume_snapshot: dict | None = None,
 ) -> dict[str, Any]:
     from apps.api.legacy_supplier_workflow import production_analysis_enabled
 
@@ -226,7 +228,9 @@ def analyze_dataframe(
         from apps.api.legacy_supplier_workflow import analyze_rows
 
         rows = analyze_rows(df, progress_callback=progress_callback, deferred_work=deferred_work,
-                            **({"force_supplier_refresh": True} if force_supplier_refresh else {}))
+                            **({"force_supplier_refresh": True} if force_supplier_refresh else {}),
+                            **({"resume_work": resume_work, "resume_snapshot": resume_snapshot}
+                               if resume_work is not None or resume_snapshot is not None else {}))
         for index, (_, row) in enumerate(df.iterrows()):
             if index < len(rows):
                 rows[index].update(attach_hierarchy_fields(row.to_dict()))
@@ -380,6 +384,7 @@ def analyze_upload(
             status_message=f"Querying supplier evidence for {len(df)} components.",
         )
     deferred_work = [] if persist else None
+    resume_work = [] if persist else None
     collector = telemetry.SupplierTelemetry()
     from integrations.supplier_capacity import workspace_scope
     with telemetry.collect(collector), workspace_scope(workspace_id):
@@ -404,9 +409,12 @@ def analyze_upload(
                 analysis_id=analysis_id,
                 progress_callback=progress_callback,
                 deferred_work=deferred_work,
+                **({"resume_work": resume_work} if resume_work is not None else {}),
                 **({"force_supplier_refresh": True} if force_supplier_refresh else {}),
             )
     report["supplier_pipeline"] = collector.snapshot()
+    if resume_work:
+        report["primary_recovery"] = {"status": "queued", "pending_identities": len(resume_work[0]["deferred"])}
     if deferred_work:
         report["alternate_discovery"] = {
             "status": "pending", "total": len(deferred_work), "processed": 0
@@ -444,6 +452,19 @@ def analyze_upload(
                 import logging
                 logging.exception("Could not enqueue alternate discovery for %s", report["id"])
                 report["alternate_discovery"]["status"] = "unavailable"
+        if resume_work:
+            from apps.api import bom_discovery_jobs
+            try:
+                from apps.api.bom_primary_recovery import enqueue_primary
+                enqueue_primary(
+                    workspace_id, str(report["id"]), json_safe(resume_work[0]),
+                    project_name=project_name, bom_name=bom_name, revision=revision,
+                    pipeline=report.get("supplier_pipeline"),
+                )
+            except Exception:
+                import logging
+                logging.exception("Could not enqueue primary recovery for %s", report["id"])
+                report["primary_recovery"]["status"] = "unavailable"
         store = get_store()
         report = store.upsert_analysis_report(
             report,

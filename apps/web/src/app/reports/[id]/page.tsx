@@ -308,6 +308,24 @@ function ReportPageInner() {
   const discoveryId = String(report?.analysis_id || report?.id || "");
   const discoveryState = report?.alternate_discovery?.status;
   const discoveryProcessed = report?.alternate_discovery?.processed ?? 0;
+  const recoveryState = report?.primary_recovery?.status;
+  useEffect(() => {
+    if (!session || !discoveryId || !["queued", "waiting"].includes(recoveryState || "")) return;
+    let active = true;
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
+      try {
+        const updated = await fetchReport(discoveryId, session.access_token);
+        if (active) setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current);
+      } catch {
+        // Keep the saved report and retry on the next poll.
+      } finally { inFlight = false; }
+    };
+    const timer = window.setInterval(() => void poll(), 60000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [session, discoveryId, recoveryState]);
   useEffect(() => {
     if (!session || !discoveryId || !["pending", "running", "waiting"].includes(discoveryState || "")) return;
     let active = true;
@@ -1042,6 +1060,21 @@ function ReportPageInner() {
         }
       />
 
+      {report?.primary_recovery && !report.primary_recovery.source_report_id ? (
+        <section className="cv-card pad" role="status" style={{ marginBottom: 14 }}>
+          <strong>Deferred supplier checks</strong>
+          <p className="cv-card-subtitle">
+            {recoveryState === "complete" ? "A recovered revision is ready."
+              : recoveryState === "unavailable" ? "Automatic recovery is unavailable. Re-verify when capacity is available."
+              : `${report.primary_recovery.pending_identities ?? ""} unique parts are queued for background recovery.`}
+            {report.primary_recovery.retry_at ? ` Next retry after ${new Date(report.primary_recovery.retry_at).toLocaleString()}.` : ""}
+          </p>
+          {report.primary_recovery.report_id && (
+            <SecondaryLink href={`/reports/${encodeURIComponent(report.primary_recovery.report_id)}`}>Open recovered revision</SecondaryLink>
+          )}
+        </section>
+      ) : null}
+
       {deferredRequests > 0 || digikeyRetryAt ? (
         <section className="cv-card pad" role="status" style={{ marginBottom: 14, background: "#fffbeb", borderColor: "#fde68a" }}>
           <strong>{capacityDeferred
@@ -1055,9 +1088,11 @@ function ReportPageInner() {
             {recordedReset ? `DigiKey ${recordedReset.window} reset ${recordedReset.source === "reset_time_header" ? "reported" : "estimated"} for ${new Date(recordedReset.reset_at).toLocaleString()}. ` : ""}
             Supplier availability and exact matches determine final coverage.
           </p>
-          <button type="button" className="cv-button secondary" onClick={() => void openBomEditor(undefined, undefined, true)}>
-            Re-verify
-          </button>
+          {!["queued", "waiting"].includes(recoveryState || "") && (
+            <button type="button" className="cv-button secondary" onClick={() => void openBomEditor(undefined, undefined, true)}>
+              Re-verify
+            </button>
+          )}
         </section>
       ) : null}
 

@@ -63,15 +63,15 @@ class PostgresQueue:
                 "body": row["body"], "data": row["data"], "status": row["status"],
                 "owner": row["owner"], "created": row["created_at"].timestamp()}
 
-    def enqueue(self, workspace: str, body: dict) -> dict:
+    def enqueue(self, workspace: str, body: dict, *, delay_seconds: float = 0) -> dict:
         from psycopg.types.json import Jsonb
         self.ensure()
         key = request_key(body)
         with self.connection() as conn:
             row = conn.execute("""INSERT INTO cadivor_bom_discovery_jobs
-                (id,workspace,request_key,analysis_id,body,status) VALUES (%s,%s,%s,%s,%s,'queued')
+                (id,workspace,request_key,analysis_id,body,status,available_at) VALUES (%s,%s,%s,%s,%s,'queued',clock_timestamp() + %s * interval '1 second')
                 ON CONFLICT (workspace,request_key) WHERE status IN ('queued','running') DO NOTHING
-                RETURNING *""", (str(uuid.uuid4()), workspace, key, body["analysis_id"], Jsonb(body))).fetchone()
+                RETURNING *""", (str(uuid.uuid4()), workspace, key, body["analysis_id"], Jsonb(body), max(0, delay_seconds))).fetchone()
             if not row:
                 row = conn.execute("""SELECT * FROM cadivor_bom_discovery_jobs WHERE workspace=%s
                     AND request_key=%s AND status IN ('queued','running')""", (workspace, key)).fetchone()
@@ -161,6 +161,9 @@ def _retry_delay(collector, attempts):
 
 def run_job(queue, job, owner, *, store=None, discover=None):
     """Checkpoint every batch. Saved row markers make a replay idempotent."""
+    if job["body"].get("kind") == "primary_resume":
+        from apps.api.bom_primary_recovery import run_primary
+        return run_primary(queue, job, owner, store=store)
     from apps.api.workspace_store import get_store
     from apps.api.bom_discovery_identity import identity
     from apps.api.legacy_supplier_workflow import _part_analysis
@@ -179,6 +182,7 @@ def run_job(queue, job, owner, *, store=None, discover=None):
     data = dict(job.get("data") or {})
     attempts = dict(data.get("discovery_attempts") or {})
     interrupted = set()
+    capacity_blocked = set()
 
     def metadata(status):
         return {"status": status, "total": len(tasks),
@@ -192,10 +196,13 @@ def run_job(queue, job, owner, *, store=None, discover=None):
             raise RuntimeError("BOM discovery lease lost")
 
     def search(task):
-        if discover:
-            return discover(task)
-        return _part_analysis(task["row"], part_data=task["part"],
-                              search_alternatives=True, discovery_budget_seconds=30)
+        with telemetry.capture_deferrals() as reasons:
+            if discover:
+                result = discover(task)
+            else:
+                result = _part_analysis(task["row"], part_data=task["part"],
+                                        search_alternatives=True, discovery_budget_seconds=30)
+        return result, bool(reasons)
 
     from integrations.supplier_capacity import workspace_scope
     with telemetry.collect(collector), workspace_scope(workspace, "background"):
@@ -209,7 +216,9 @@ def run_job(queue, job, owner, *, store=None, discover=None):
                     for future in as_completed(futures):
                         task = futures[future]
                         try:
-                            result = future.result()
+                            result, deferred = future.result()
+                            if deferred:
+                                capacity_blocked.add(task["key"])
                             if not isinstance(result, dict) or not result:
                                 raise ValueError("Alternate discovery returned no result")
                             patches[task["key"]] = result
@@ -221,6 +230,9 @@ def run_job(queue, job, owner, *, store=None, discover=None):
                             }
                 completed = {}
                 for key, patch in patches.items():
+                    if key in capacity_blocked:
+                        interrupted.add(key)
+                        continue
                     attempts[key] = int(attempts.get(key, 0)) + 1
                     if _retryable_discovery(patch) and attempts[key] < MAX_DISCOVERY_ATTEMPTS:
                         interrupted.add(key)
@@ -232,7 +244,10 @@ def run_job(queue, job, owner, *, store=None, discover=None):
                                                 patches=completed, metadata=metadata("running"))
                 checkpoint()
     if interrupted:
-        delay = _retry_delay(collector, max(attempts[key] for key in interrupted))
+        delay = _retry_delay(collector, max(attempts.get(key, 0) for key in interrupted))
+        if capacity_blocked:
+            from apps.api.bom_primary_recovery import retry_delay
+            delay = max(delay, retry_delay(collector, stage="alternates"))
         retry_at = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()
         data.update(stage="alternates", retry_at=retry_at, discovery_attempts=attempts)
         waiting = {**metadata("waiting"), "retry_at": retry_at}
@@ -289,6 +304,10 @@ def _loop():
                     queue.update(job["id"], owner, data, "failed")
                     try:
                         from apps.api.workspace_store import get_store
+                        if job["body"].get("kind") == "primary_resume":
+                            get_store().patch_primary_recovery(job["body"]["analysis_id"],
+                                workspace_id=job["workspace"], metadata={"status": "unavailable"})
+                            continue
                         get_store().patch_alternate_discovery(job["body"]["analysis_id"],
                             workspace_id=job["workspace"], patches={},
                             metadata={"status": "unavailable", "total": len(job["body"]["tasks"]),
