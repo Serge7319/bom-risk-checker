@@ -41,7 +41,10 @@ def test_transport_timeout_uses_local_backoff(monkeypatch):
     with pytest.raises(TimeoutError):
         manager.supplier_http_request("Mouser", timeout)
     assert state.local_until["mouser"] > 0
-    assert "mouser" not in state.next_at or state.next_at["mouser"] < state.local_until["mouser"]
+    # The regular paced slot can be later than the transport backoff for
+    # slower providers. Remove that slot to test the local backoff alone.
+    state.next_at.pop("mouser", None)
+    assert state.cooldown("mouser") > 0
     with pytest.raises(RuntimeError, match="rate limited"):
         # A short budget cannot wait out the local backoff.
         with manager.supplier_time_budget(0.01):

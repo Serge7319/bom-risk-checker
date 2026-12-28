@@ -23,6 +23,26 @@ def local_state(monkeypatch):
     manager.clear_local_cache()
 
 
+def test_mouser_pacing_respects_published_limit(monkeypatch):
+    monkeypatch.setenv("CADIVOR_MOUSER_REQUESTS_PER_SECOND", "2")
+    assert manager.provider_interval("Mouser") >= 60 / 30
+    monkeypatch.setenv("CADIVOR_MOUSER_REQUESTS_PER_SECOND", "0.25")
+    assert manager.provider_interval("Mouser") == 4
+
+
+def test_mouser_access_denial_stops_shared_requests():
+    collector = telemetry.SupplierTelemetry()
+    with telemetry.collect(collector), telemetry.stage("primary"), manager.supplier_primary_query_only():
+        response = manager.supplier_http_request("Mouser", lambda: SimpleNamespace(status_code=403, headers={}))
+        assert response.status_code == 403
+        with pytest.raises(manager.SupplierLocalDeferred):
+            manager.supplier_http_request("Mouser", lambda: pytest.fail("access denial bypassed"))
+    counts = collector.snapshot()["providers"]["Mouser"]["primary"]
+    assert counts["http_status"] == {"403": 1}
+    assert counts["access_denied"] == 1
+    assert counts["locally_deferred"] == 1
+
+
 @pytest.mark.parametrize("provider", ["DigiKey", "Mouser", "Newark"])
 def test_primary_workers_wait_for_normal_pacing_without_dropping_calls(monkeypatch, provider):
     monkeypatch.setattr(manager, "provider_interval", lambda _: 0.025)
