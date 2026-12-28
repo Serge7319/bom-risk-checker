@@ -197,7 +197,8 @@ def run_job(queue, job, owner, *, store=None, discover=None):
         return _part_analysis(task["row"], part_data=task["part"],
                               search_alternatives=True, discovery_budget_seconds=30)
 
-    with telemetry.collect(collector):
+    from integrations.supplier_capacity import workspace_scope
+    with telemetry.collect(collector), workspace_scope(workspace, "background"):
         for priority in sorted({task["priority"] for task in tasks}):
             pending = [task for task in tasks if task["priority"] == priority and task["key"] not in done]
             for offset in range(0, len(pending), BATCH_SIZE):
