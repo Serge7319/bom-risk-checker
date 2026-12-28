@@ -143,8 +143,12 @@ def test_shared_postgres_single_flight_and_pacing(monkeypatch):
         calls.append(1)
         time.sleep(0.05)
         return {"stock": 42}
+    from integrations.supplier_capacity import workspace_scope
+    def lookup(_):
+        with workspace_scope("postgres-test-workspace"):
+            return manager.cached_supplier_lookup("DigiKey", unique, "", operation, valid)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda _: manager.cached_supplier_lookup("DigiKey", unique, "", operation, valid), range(16)))
+        results = list(pool.map(lookup, range(16)))
     assert results == [{"stock": 42}] * 16
     assert len(calls) == 1
     first, second = manager.PostgresState(dsn), manager.PostgresState(dsn)
@@ -169,7 +173,9 @@ def _process_lookup(dsn, key, calls, output):
             calls.value += 1
         time.sleep(0.1)
         return {"stock": 17}
-    output.put(manager.cached_supplier_lookup("DigiKey", key, "", operation, valid))
+    from integrations.supplier_capacity import workspace_scope
+    with workspace_scope("postgres-test-workspace"):
+        output.put(manager.cached_supplier_lookup("DigiKey", key, "", operation, valid))
 
 
 def test_postgres_deduplicates_across_processes():
