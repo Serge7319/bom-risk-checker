@@ -381,7 +381,8 @@ def analyze_upload(
         )
     deferred_work = [] if persist else None
     collector = telemetry.SupplierTelemetry()
-    with telemetry.collect(collector):
+    from integrations.supplier_capacity import workspace_scope
+    with telemetry.collect(collector), workspace_scope(workspace_id):
         if force_supplier_refresh:
             # Check one real DigiKey response before spending a full BOM's quota.
             # The normal shared pacing and cooldown rules still apply.
