@@ -23,6 +23,10 @@ def capture_deferrals():
         _DEFERRALS.reset(token)
 
 
+def capturing_deferrals():
+    return _DEFERRALS.get() is not None
+
+
 class SupplierTelemetry:
     def __init__(self, previous=None):
         self.lock = threading.Lock()
