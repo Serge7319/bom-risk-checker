@@ -85,7 +85,8 @@ def _primary_provider_gate(state, provider):
     with _GATE_LOCK:
         gate = _PRIMARY_GATES.setdefault(key, threading.Lock())
     remaining = supplier_seconds_remaining()
-    timeout = min(30.0, remaining) if remaining is not None else 30.0
+    queue_timeout = min(65.0, max(30.0, provider_interval(provider) * 24 + 5))
+    timeout = min(queue_timeout, remaining) if remaining is not None else queue_timeout
     if not gate.acquire(timeout=timeout):
         _event(state, provider, "locally_deferred")
         _event(state, provider, "deferred_queue_timeout")
@@ -154,7 +155,8 @@ def retry_after_seconds(headers, default: float = 2.0) -> float:
 
 def provider_interval(provider: str) -> float:
     name = "".join(c for c in provider.upper() if c.isalnum())
-    raw = os.getenv(f"CADIVOR_{name}_REQUESTS_PER_SECOND", "1.8" if name == "DIGIKEY" else "2")
+    default = "1.8" if name == "DIGIKEY" else "0.48" if name == "MOUSER" else "2"
+    raw = os.getenv(f"CADIVOR_{name}_REQUESTS_PER_SECOND", default)
     try:
         rate = float(raw)
         if not 0 < rate <= 100:
@@ -163,7 +165,10 @@ def provider_interval(provider: str) -> float:
         raise ValueError(f"Invalid rate configuration for {name}") from None
     # DigiKey Product Information publishes 120 requests/minute. Leave
     # headroom below that quota; response headers can still defer requests.
-    return 1.0 / min(rate, 1.8) if name == "DIGIKEY" else 1.0 / rate
+    # Mouser publishes 30 Search API calls/minute. Leave a small margin
+    # and enforce the ceiling even if an older deployment sets a higher rate.
+    ceiling = {"DIGIKEY": 1.8, "MOUSER": 0.48}.get(name, rate)
+    return 1.0 / min(rate, ceiling)
 
 
 class LocalState:
@@ -500,13 +505,14 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
         # A long shared delay may be a provider cooldown. Never wait it out
         # or clear it here. Short pacing delays are safe to wait for.
         remaining_budget = supplier_seconds_remaining()
-        deadline = time.monotonic() + (remaining_budget if remaining_budget is not None else 2)
+        normal_wait = max(2.0, interval + 0.5)
+        deadline = time.monotonic() + (remaining_budget if remaining_budget is not None else normal_wait)
         while True:
             remaining = supplier_seconds_remaining()
             delay = state.reserve(provider.casefold(), interval)
             if not delay:
                 break
-            if (remaining_budget is None and delay > 2) or time.monotonic() + delay > deadline:
+            if (remaining_budget is None and delay > normal_wait) or time.monotonic() + delay > deadline:
                 _event(state, provider, "locally_deferred")
                 _event(state, provider, "deferred_shared_wait")
                 raise SupplierLocalDeferred("shared_wait", f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
@@ -540,6 +546,12 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
         _event(state, provider, "responses", status)
         if status == 429:
             _event(state, provider, "rate_limited")
+    # A 403 is an access denial, not proof of rate limiting or a missing
+    # part. Protect the shared provider for an hour and surface the status
+    # for investigation rather than continuing a batch of rejected calls.
+    if provider.casefold() == "mouser" and status in (401, 403):
+        _event(state, provider, "access_denied")
+        state.defer(provider.casefold(), 3600)
     if status in (429, 500, 502, 503, 504):
         failures = state.failure_count(provider.casefold(), True)
         delay = retry_after_seconds(headers, default=min(60, 2 ** min(failures, 6)))
