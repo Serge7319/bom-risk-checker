@@ -386,11 +386,13 @@ def run_live_analysis_refresh(
                 )
             except (TypeError, ValueError):
                 supports_manufacturer = lookup is _supplier_lookup
-            fresh = (
-                lookup(mpn, manufacturer=requested_manufacturer)
-                if supports_manufacturer
-                else lookup(mpn)
-            ) or {}
+            from integrations.supplier_capacity import workspace_scope
+            with workspace_scope(wid, "monitoring" if scheduled else "interactive"):
+                fresh = (
+                    lookup(mpn, manufacturer=requested_manufacturer)
+                    if supports_manufacturer
+                    else lookup(mpn)
+                ) or {}
         except Exception:  # noqa: BLE001
             return {"part_number": mpn, "status": "supplier_unavailable"}, []
         returned = str(fresh.get("manufacturer_part_number") or "").strip()

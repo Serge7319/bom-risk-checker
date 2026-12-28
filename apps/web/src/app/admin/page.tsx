@@ -47,8 +47,11 @@ function SupplierCard({ item, token, refresh, available }: {
   const [error, setError] = useState("");
   const active = Boolean(item.retry_at && Date.parse(item.retry_at) > now);
   const localActive = Boolean(item.local_until && Date.parse(item.local_until) > now);
-  const cap = item.daily_cap;
-  const pct = cap ? item.requests_today / cap * 100 : null;
+  const cap = item.budget_daily ?? item.daily_cap;
+  const admitted = item.budget_admitted ?? item.requests_today;
+  const limited = cap != null && admitted >= cap;
+  const reserved = !limited && item.budget_interactive != null && admitted >= item.budget_interactive;
+  const pct = cap ? admitted / cap * 100 : null;
   const color = pct !== null && pct >= 90 ? "#dc2626" : pct !== null && pct >= 75 ? "#d97706" : "#2563eb";
   const totalLookups = item.cache_hits + item.cache_misses;
   const hitRate = totalLookups ? Math.round(item.cache_hits / totalLookups * 100) : null;
@@ -85,21 +88,21 @@ function SupplierCard({ item, token, refresh, available }: {
   return <article className={`cv-card pad ${styles.card}`}>
     <div className={styles.cardHead}>
       <h3>{names[item.provider]}</h3>
-      <span className={`${styles.badge} ${active ? styles.cooldown : styles.healthy}`}>
-        ● {active ? "Cooldown Active" : "Healthy"}
+      <span className={`${styles.badge} ${active || limited || reserved ? styles.cooldown : styles.healthy}`}>
+        ● {active ? "Cooldown Active" : limited ? "Daily budget reached" : reserved ? "Monitoring reserve" : "Healthy"}
       </span>
     </div>
     {active && item.retry_at && <p className={styles.metric}>
       Resets at {timeLabel(item.retry_at)} · {remainingLabel(item.retry_at, now)}
     </p>}
     <div>
-      <p className={styles.metric}><strong>Requests Today</strong> · {number.format(item.requests_today)} / {cap ? number.format(cap) : "Not configured"}</p>
+      <p className={styles.metric}><strong>Requests Today</strong> · {number.format(item.requests_today)}</p>
       {pct !== null && <>
         <div className={styles.track} role="progressbar" aria-label="Daily request cap usage"
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(pct))}>
           <div className={styles.fill} style={{ width: `${Math.min(100, pct)}%`, background: color }} />
         </div>
-        <p className={styles.muted}>{pct.toFixed(1)}% of configured cap</p>
+        <p className={styles.muted}>{number.format(admitted)} / {number.format(cap!)} admitted · {pct.toFixed(1)}% of internal budget</p>
       </>}
       <p className={styles.muted}>{number.format(item.requests_24h)} requests in the last 24h · day starts at 00:00 UTC</p>
     </div>
@@ -116,6 +119,7 @@ function SupplierCard({ item, token, refresh, available }: {
     <div className={styles.controls}>
       {editing ? <form className={styles.form} onSubmit={save}>
         <div className="cv-field"><label htmlFor={`cap-${item.provider}`}>Daily cap</label>
+          <p className={styles.muted}>Overrides can lower the server budget. Leave blank to use the server default.</p>
           <input id={`cap-${item.provider}`} type="number" min="1" step="1" value={draft}
             onChange={event => setDraft(event.target.value)} placeholder="Unconfigured" /></div>
         <button type="submit" className="cv-button primary" disabled={busy || !available}>Save</button>
@@ -191,7 +195,7 @@ export default function AdminConsole() {
           <h2>Supplier API Quota &amp; Health</h2>
           <button type="button" className="cv-button" onClick={() => void refresh()}>Refresh</button>
         </div>
-        <p className={styles.muted}>Updates every 30 seconds while this page is visible. Counters begin when tracking is enabled. Caps set the dashboard threshold only.</p>
+        <p className={styles.muted}>Updates every 30 seconds while this page is visible. Counters begin when tracking is enabled. Internal budgets reserve 10% for monitoring. Overrides can only lower the server budget.</p>
         {error && <p className="cv-error" role="alert">{error}{data ? " Showing the last successful snapshot." : ""}</p>}
         {!data && !error && <p role="status">Loading supplier health…</p>}
         {data && <>

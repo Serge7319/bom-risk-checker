@@ -133,6 +133,8 @@ def snapshot(state):
         caps = dict(conn.execute("SELECT provider, daily_cap FROM cadivor_supplier_limits").fetchall())
         headers = {r[0]: r[1:] for r in conn.execute(
             "SELECT provider, quota_limit, remaining, reset_at, observed_at FROM cadivor_supplier_headers").fetchall()}
+        budgets = {r[0]: r[1:] for r in conn.execute("""SELECT provider, admitted FROM cadivor_supplier_capacity
+            WHERE day = (clock_timestamp() AT TIME ZONE 'UTC')::date""").fetchall()}
         pacing = {r[0]: r[1:] for r in conn.execute("""SELECT provider, next_at, local_until, provider_until
             FROM cadivor_supplier_pacing""").fetchall()}
     result = []
@@ -153,7 +155,11 @@ def snapshot(state):
             quota = {"limit": int(limit), "remaining": int(remaining),
                      "reset_at": reset.isoformat() if reset else None, "observed_at": observed.isoformat(),
                      "stale": bool((reset and reset <= now) or observed < now - timedelta(hours=24))}
+        from integrations.supplier_capacity import daily_budget, interactive_limit
+        budget = daily_budget(provider, caps.get(provider))
         result.append({"provider": provider, "daily_cap": int(caps[provider]) if provider in caps else None,
+                       "budget_daily": budget, "budget_interactive": interactive_limit(budget),
+                       "budget_admitted": int(budgets.get(provider, (today_requests,))[0]),
                        "requests_today": today_requests, "requests_24h": requests, "cache_hits": hits, "cache_misses": misses,
                        "http_429s": limited, "deferred_calls": deferred,
                        "retry_at": retry.isoformat() if retry else None,

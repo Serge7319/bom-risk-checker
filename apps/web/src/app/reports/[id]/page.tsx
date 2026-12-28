@@ -958,6 +958,9 @@ function ReportPageInner() {
   const recordedReset = Object.entries(report?.supplier_pipeline?.provider_quota_resets || {})
     .find(([provider]) => provider.toLowerCase() === "digikey")?.[1];
   const digikeyDeferred = deferredProviders.some((provider) => provider.toLowerCase() === "digikey");
+  const capacityDeferred = Object.values(report?.supplier_pipeline?.providers || {})
+    .flatMap(stages => Object.values(stages))
+    .some(counts => (counts.deferred_daily_budget || 0) > 0 || (counts.deferred_provider_quota || 0) > 0);
   const currentDecisionIds = new Set(decisions.map((decision) => String(decision.id || decision.decision_id || "")).filter(Boolean));
   const approvedCurrentAlternates = revisionDecisionRecords.filter((decision) =>
     decision.decision === "approve_alternate"
@@ -1041,7 +1044,9 @@ function ReportPageInner() {
 
       {deferredRequests > 0 || digikeyRetryAt ? (
         <section className="cv-card pad" role="status" style={{ marginBottom: 14, background: "#fffbeb", borderColor: "#fde68a" }}>
-          <strong>{digikeyDeferred || digikeyRetryAt
+          <strong>{capacityDeferred
+            ? "Supplier capacity was reserved or exhausted — re-verify when capacity is available"
+            : digikeyDeferred || digikeyRetryAt
             ? "DigiKey API quota cooling down — click Re-verify after quota reset for complete 3-distributor coverage"
             : "Supplier checks were deferred — click Re-verify to refresh the evidence"}</strong>
           <p className="cv-card-subtitle">

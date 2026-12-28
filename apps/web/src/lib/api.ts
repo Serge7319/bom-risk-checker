@@ -138,6 +138,8 @@ export type Report = AnalyzeSummary & {
       deferred_queue_timeout?: number;
       deferred_shared_wait?: number;
       deferred_cooldown?: number;
+      deferred_daily_budget?: number;
+      deferred_provider_quota?: number;
       http_status?: Record<string, number>;
     }>>;
   };
@@ -2735,6 +2737,9 @@ export async function setMonitoringWatch(token: string, analysisId: string, watc
 export type SupplierHealthProvider = {
   provider: "digikey" | "mouser" | "newark";
   daily_cap: number | null;
+  budget_daily?: number | null;
+  budget_interactive?: number | null;
+  budget_admitted?: number;
   requests_today: number;
   requests_24h: number;
   cache_hits: number;
