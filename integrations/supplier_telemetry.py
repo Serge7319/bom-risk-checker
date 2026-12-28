@@ -84,6 +84,17 @@ def quota_reset(provider, details):
         collector.quota_reset(provider, details)
 
 
+def primary_bom_counts(rows, unique_identities):
+    """Record identity counts without storing part numbers or manufacturer names."""
+    collector = _COLLECTOR.get()
+    if collector:
+        with collector.lock:
+            collector.data["primary_bom"] = {
+                "rows": int(rows), "unique_identities": int(unique_identities),
+                "duplicate_rows": int(rows - unique_identities),
+            }
+
+
 def submit(executor, function, *args, **kwargs):
     """ThreadPoolExecutor does not automatically propagate context variables."""
     return executor.submit(copy_context().run, function, *args, **kwargs)
