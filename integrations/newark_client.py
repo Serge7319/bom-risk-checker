@@ -678,7 +678,7 @@ def infer_newark_lifecycle(product: dict) -> str:
     # The generic status can describe availability. Only explicit lifecycle
     # labels establish a manufacturer's lifecycle state.
     labels = [lifecycle_label(product.get(key)).casefold()
-              for key in ("lifecycleStatus", "productStatus", "status")]
+              for key in ("lifecycleStatus", "productStatus")]
     combined = " ".join(labels)
 
     if re.search(r"\b(?:obsolete|discontinued|eol|end of life)\b", combined):

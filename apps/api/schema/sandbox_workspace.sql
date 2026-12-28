@@ -696,3 +696,12 @@ CREATE TABLE IF NOT EXISTS migration_monitoring_unwatched (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (workspace_id, analysis_id)
 );
+
+-- Explicit daily exceptions to the weekly monitoring cadence.
+CREATE TABLE IF NOT EXISTS migration_monitoring_daily_parts (
+  workspace_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL,
+  part_number TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (workspace_id, analysis_id, part_number)
+);

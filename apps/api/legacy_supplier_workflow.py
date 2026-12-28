@@ -41,7 +41,7 @@ def configured_supplier_count() -> int:
         bool((os.environ.get("DIGIKEY_CLIENT_ID") or "").strip())
         and bool((os.environ.get("DIGIKEY_CLIENT_SECRET") or "").strip()),
         bool((os.environ.get("NEWARK_API_KEY") or "").strip()),
-        bool(nexar_client_id) and bool(nexar_client_secret),
+        bool(nexar_client_id) and bool(nexar_client_secret) and os.getenv("CADIVOR_NEXAR_SAAS_LICENSE_APPROVED") == "1",
     )
     return sum(configured)
 
@@ -136,6 +136,8 @@ def _part_data_for_row(
             lookup_kwargs["manufacturer"] = uploaded_manufacturer
         if supports_retry_limit:
             lookup_kwargs["supplier_retry_limit"] = supplier_retry_limit
+        if any(parameter.name == "risk_hint" for parameter in parameters):
+            lookup_kwargs["risk_hint"] = row.get("risk_level") or row.get("Risk Level")
         lookup = refresh_best_part_data if force_refresh else get_best_part_data
         result = lookup(mpn, **lookup_kwargs)
     except Exception:

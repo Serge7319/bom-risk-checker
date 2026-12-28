@@ -221,7 +221,7 @@ export function MonitoringSettingsDialog({
 
             <div className="cv-monitoring-setting-list">
               <label className="cv-monitoring-setting">
-                <span><strong>{schedulerReady ? "Automatically check supplier data" : "Enable automatic checks when available"}</strong><small>{schedulerReady ? "Scheduled checks run every six hours for opted-in workspaces." : "Your choice is saved, but scheduled supplier checks are not currently ready."} Only exact, identity-matched results update Monitoring.</small></span>
+                <span><strong>{schedulerReady ? "Automatically check supplier data" : "Enable automatic checks when available"}</strong><small>{schedulerReady ? "Checks run weekly by default. Explicitly flagged high-risk or obsolete parts can be checked daily." : "Your choice is saved, but scheduled supplier checks are not currently ready."} Only exact, identity-matched results update Monitoring.</small></span>
                 <input type="checkbox" checked={draftPreferences.supplier_checks} onChange={(event) => updateDraft("supplier_checks", event.target.checked)} />
               </label>
               <label className="cv-monitoring-setting">

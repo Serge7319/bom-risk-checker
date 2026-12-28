@@ -34,7 +34,7 @@ def cron_token_configured() -> bool:
 
 
 def schedule_attached() -> bool:
-    """Operator confirmation that the six-hour workflow and secret are attached."""
+    """Operator confirmation that the daily workflow and secret are attached."""
     return (os.environ.get("CADIVOR_MONITORING_SCHEDULE_ATTACHED") or "").strip() == "1"
 
 
@@ -87,7 +87,7 @@ def scheduler_readiness() -> dict[str, Any]:
     if not cron:
         missing.append("cron authentication token")
     if not attached:
-        missing.append("six-hour schedule attachment")
+        missing.append("daily schedule attachment")
     if not live:
         missing.append("live supplier refresh feature flag")
     if providers <= 0:
@@ -105,7 +105,8 @@ def scheduler_readiness() -> dict[str, Any]:
         "schedule_attached": attached,
         "live_supplier_refresh_enabled": live,
         "configured_supplier_count": providers,
-        "cadence_hours": 6,
+        "cadence_hours": 168,
+        "critical_cadence_hours": 24,
         "missing_requirements": missing,
         "detail": (
             "Only opted-in workspaces are polled. A scheduled check requires the cron "
@@ -301,18 +302,46 @@ def _send_weekly_monitoring_digest(workspace_id: str, member: dict[str, Any]) ->
     return True
 
 
-def _supplier_lookup(mpn: str, manufacturer: str = "") -> dict[str, Any]:
+def _supplier_lookup(mpn: str, manufacturer: str = "", risk_hint: str | None = None, force_refresh: bool = False) -> dict[str, Any]:
     """Call Cadivor's existing authorized distributor aggregator."""
-    from integrations.supplier_aggregator import get_best_part_data
+    from integrations.supplier_aggregator import get_best_part_data, refresh_best_part_data
 
     # A bulk refresh should record transient provider failures promptly instead
     # of spending the entire job budget in per-provider retry backoff. Existing
     # concurrency and rate limits still apply.
     from integrations.supplier_request_manager import supplier_time_budget
-    with supplier_time_budget(12):
-        result = get_best_part_data(mpn, manufacturer=manufacturer, supplier_retry_limit=0)
+    from integrations.supplier_request_manager import supplier_primary_query_only
+    with supplier_time_budget(12), supplier_primary_query_only():
+        kwargs = {"manufacturer": manufacturer, "supplier_retry_limit": 0}
+        if risk_hint:
+            kwargs["risk_hint"] = risk_hint
+        result = (refresh_best_part_data if force_refresh else get_best_part_data)(mpn, **kwargs)
     return result if isinstance(result, dict) else {}
 
+
+
+def daily_eligible(part: dict[str, Any]) -> bool:
+    risk = str(part.get("risk_level") or part.get("Risk Level") or "").strip().casefold()
+    lifecycle = str(part.get("lifecycle_status") or part.get("Lifecycle Status") or part.get("Lifecycle") or "").casefold()
+    return risk in {"high", "critical", "high risk", "critical risk"} or any(
+        word in lifecycle for word in ("obsolete", "end of life", "eol", "discontinued")
+    )
+
+
+def monitoring_due(snapshot: dict[str, Any] | None, daily: bool, now: datetime | None = None) -> bool:
+    """Only successful supplier observations advance the cadence."""
+    raw = (snapshot or {}).get("retrieved_at")
+    try:
+        last = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if last.tzinfo is None:
+            return True
+        today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        last = last.astimezone(timezone.utc)
+        # The scheduler runs daily at midnight UTC. Calendar days avoid
+        # skipping a cycle because the previous check finished after midnight.
+        return last > today or (today.date() - last.date()).days >= (1 if daily else 7)
+    except (TypeError, ValueError, OverflowError):
+        return True
 
 def run_live_analysis_refresh(
     workspace_id: str,
@@ -388,11 +417,12 @@ def run_live_analysis_refresh(
                 supports_manufacturer = lookup is _supplier_lookup
             from integrations.supplier_capacity import workspace_scope
             with workspace_scope(wid, "monitoring" if scheduled else "interactive"):
-                fresh = (
-                    lookup(mpn, manufacturer=requested_manufacturer)
-                    if supports_manufacturer
-                    else lookup(mpn)
-                ) or {}
+                if lookup is _supplier_lookup:
+                    fresh = lookup(mpn, manufacturer=requested_manufacturer,
+                                   risk_hint=part.get("risk_level") or part.get("Risk Level"), force_refresh=not scheduled) or {}
+                else:
+                    fresh = (lookup(mpn, manufacturer=requested_manufacturer)
+                             if supports_manufacturer else lookup(mpn)) or {}
         except Exception:  # noqa: BLE001
             return {"part_number": mpn, "status": "supplier_unavailable"}, []
         returned = str(fresh.get("manufacturer_part_number") or "").strip()
@@ -650,6 +680,14 @@ def run_live_analysis_refresh(
         key = normalize_part_number(str(part.get("MPN") or part.get("mpn") or ""))
         unique_parts.setdefault(key, part)
     parts = list(unique_parts.values())
+    if scheduled:
+        flags = monitoring_store.daily_parts(wid, aid)
+        snapshots = {normalize_part_number(str(s.get("part_number") or "")): s
+                     for s in monitoring_store.list_live_snapshots(wid, aid)}
+        parts = [p for p in parts if monitoring_due(
+            snapshots.get(normalize_part_number(str(p.get("MPN") or p.get("mpn") or ""))),
+            normalize_part_number(str(p.get("MPN") or p.get("mpn") or "")) in flags and daily_eligible(p),
+        )]
     results: dict[int, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
 
     def heartbeat() -> None:
@@ -671,8 +709,10 @@ def run_live_analysis_refresh(
     if parts:
         # Bound concurrent distributor calls and database writes. Provider pacing
         # remains enforced by the shared supplier request manager.
-        with ThreadPoolExecutor(max_workers=min(12, len(parts))) as executor:
-            pending = {executor.submit(process_part, part): index for index, part in enumerate(parts)}
+        from contextvars import copy_context
+        from integrations.mouser_client import mouser_primary_batches
+        with mouser_primary_batches(), ThreadPoolExecutor(max_workers=min(12, len(parts))) as executor:
+            pending = {executor.submit(copy_context().run, process_part, part): index for index, part in enumerate(parts)}
             while pending:
                 done, _ = wait(pending, timeout=5, return_when=FIRST_COMPLETED)
                 heartbeat()
@@ -1046,4 +1086,14 @@ def run_workspace_refresh(
             "Saved-analysis alert refresh only; never sends email. Use supplier refresh "
             "for live vendor checks and Notify for explicit email actions."
         ),
+    }
+
+
+def daily_candidates(report: dict[str, Any]) -> dict[str, str]:
+    return {
+        normalize_part_number(str(part.get("MPN") or part.get("mpn") or "")):
+            str(part.get("MPN") or part.get("mpn") or "").strip()
+        for part in report.get("parts") or []
+        if isinstance(part, dict) and daily_eligible(part)
+        and str(part.get("MPN") or part.get("mpn") or "").strip()
     }

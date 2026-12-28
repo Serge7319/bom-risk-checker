@@ -7,6 +7,7 @@ from integrations.supplier_request_manager import (
 )
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import os
 import re
 import threading
 import time
@@ -712,7 +713,14 @@ def _supplier_lookup_callable(source_name: str):
         "DigiKey": ("DIGIKEY_CLIENT_ID", search_digikey_by_part_number),
         "Newark": ("NEWARK_API_KEY", search_newark_by_part_number),
     }
+    from integrations.supplier_capacity import current_scope
+    from integrations.supplier_request_manager import live_preview_active
+    if (source_name == "Mouser" and current_scope() and not live_preview_active()
+        and os.getenv("CADIVOR_MOUSER_REPORT_RETENTION_APPROVED") != "1"):
+        return None
     if source_name == "Nexar Supply":
+        if os.getenv("CADIVOR_NEXAR_SAAS_LICENSE_APPROVED") != "1":
+            return None
         has_client_id = any(
             _provider_configured(name)
             for name in ("NEXAR_CLIENT_ID", "OCTOPART_CLIENT_ID")
@@ -812,8 +820,9 @@ def get_supplier_results(
     manufacturer: str = "",
     *,
     retry_limit: int | None = None,
+    force_digikey: bool = False,
+    risk_hint: str | None = None,
 ):
-    from contextvars import copy_context
     from integrations.supplier_diagnostics import resolve_supplier_diagnostic_request_id
 
     resolved_request_id = resolve_supplier_diagnostic_request_id(request_id)
@@ -838,38 +847,76 @@ def get_supplier_results(
             telemetry.event(source_name, "lookup_local_queue")
         return result
 
-    def run(executor, source_name, lookup):
-        if primary_query_only():
-            return executor.submit(copy_context().run, measured_lookup, source_name, lookup)
-        return executor.submit(
-            copy_context().run, _safe_supplier_lookup, source_name, lookup,
-            part_number, resolved_request_id, requested_mfr, retry_limit,
-        )
-
-    if not primary_query_only():
-        with ThreadPoolExecutor(max_workers=len(suppliers)) as executor:
-            futures = [run(executor, name, lookup) for name, lookup in suppliers]
-            return [future.result() for future in as_completed(futures)]
-
-    # Wait for the two preferred distributors before deciding whether Newark
-    # is needed. Other configured sources retain their normal behavior.
+    # Exact lookups are ordered so the scarce DigiKey allowance is spent
+    # only on gaps and higher-risk identities. Each adapter still applies
+    # its shared pacing and budget controls.
     by_name = dict(suppliers)
-    with ThreadPoolExecutor(max_workers=len(suppliers)) as executor:
-        preferred = {name: run(executor, name, by_name[name])
-                     for name in ("Mouser", "DigiKey")}
-        nexar = run(executor, "Nexar Supply", by_name["Nexar Supply"])
-        results = [future.result() for future in preferred.values()]
-        if by_name["Newark"] is not None and _two_verified_active_offers(
-            results, part_number, requested_mfr
-        ):
-            telemetry.event("Newark", "lookup_skipped_by_policy")
-            results.append({"source": "Newark", "provider_status": "SKIPPED_BY_POLICY",
-                            "skip_reason": "Two exact active priced stock records verified",
+    results = []
+    for name in ("Mouser", "Newark"):
+        if by_name[name] is None:
+            from integrations.supplier_capacity import current_scope
+            restricted = name == "Mouser" and current_scope() and os.getenv("CADIVOR_MOUSER_REPORT_RETENTION_APPROVED") != "1"
+            results.append({"source": name, "provider_status": "SKIPPED_BY_POLICY" if restricted else "NOT_CONFIGURED",
                             "stock_total": None, "unit_price": None})
         else:
-            results.append(run(executor, "Newark", by_name["Newark"]).result())
-        results.append(nexar.result())
+            results.append(measured_lookup(name, by_name[name]))
+    if force_digikey or _needs_digikey_target(results, part_number, requested_mfr, risk_hint):
+        results.append(measured_lookup("DigiKey", by_name["DigiKey"]))
+    else:
+        telemetry.event("DigiKey", "lookup_skipped_by_policy")
+        results.append({"source": "DigiKey", "provider_status": "SKIPPED_BY_POLICY",
+                        "skip_reason": "Exact distributor evidence covers the requested fields",
+                        "stock_total": None, "unit_price": None})
+    if by_name["Nexar Supply"] is not None:
+        results.append(measured_lookup("Nexar Supply", by_name["Nexar Supply"]))
     return results
+
+
+def _needs_digikey_target(results, part_number, requested_manufacturer, risk_hint=None):
+    """Only exact, identity-matched evidence can satisfy the routing guard."""
+    import math
+    from apps.api.manufacturer_identity import manufacturers_match
+
+    def exact(value):
+        return str(value or "").strip().casefold()
+
+    if exact(risk_hint) in {"high", "critical", "high risk", "critical risk"}:
+        return True
+    wanted = exact(part_number)
+    valid = []
+    for row in results:
+        if not isinstance(row, dict) or row.get("provider_status") != PROVIDER_AVAILABLE or row.get("error"):
+            continue
+        maker = str(row.get("manufacturer") or "").strip()
+        if (not wanted or exact(row.get("manufacturer_part_number")) != wanted or not maker
+            or not row.get("retrieved_at")
+            or (requested_manufacturer and not manufacturers_match(requested_manufacturer, maker, mpn=part_number))):
+            continue
+        valid.append(row)
+    if not valid:
+        return True
+    # Ambiguous manufacturer identities cannot be combined into coverage.
+    if any(not manufacturers_match(valid[0]["manufacturer"], row["manufacturer"], mpn=part_number)
+           for row in valid[1:]):
+        return True
+    lifecycle = {_canonical_lifecycle(row.get("lifecycle_status")) for row in valid} - {""}
+    if lifecycle != {"Active"}:
+        return True
+    # Zero stock or a long lead time can elevate risk even with Active lifecycle.
+    for row in valid:
+        stock = parse_stock_total(row.get("stock_total"))
+        try:
+            lead = float(row.get("lead_time_weeks"))
+        except (TypeError, ValueError):
+            lead = 0
+        if stock == 0 or lead >= 26:
+            return True
+    def has_price(row):
+        price = row.get("unit_price")
+        return (not isinstance(price, bool) and isinstance(price, (int, float))
+                and math.isfinite(price) and price > 0)
+    return not (any(has_price(row) for row in valid)
+                and any(parse_stock_total(row.get("stock_total")) is not None for row in valid))
 
 
 def _two_verified_active_offers(results, part_number, requested_manufacturer):
@@ -984,6 +1031,8 @@ def _get_best_part_data_uncached(
     manufacturer: str = "",
     *,
     supplier_retry_limit: int | None = None,
+    force_digikey: bool = False,
+    risk_hint: str | None = None,
 ) -> dict:
     from integrations.supplier_diagnostics import resolve_supplier_diagnostic_request_id
 
@@ -998,6 +1047,8 @@ def _get_best_part_data_uncached(
             request_id=request_id,
             manufacturer=requested_mfr,
             retry_limit=supplier_retry_limit,
+            force_digikey=force_digikey,
+            risk_hint=risk_hint,
         )
     except TypeError:
         try:
@@ -1652,12 +1703,14 @@ def get_best_part_data(
     manufacturer: str = "",
     *,
     supplier_retry_limit: int | None = None,
+    risk_hint: str | None = None,
 ) -> dict:
     """Aggregate independently cached provider evidence, including current failures."""
     return _get_best_part_data_uncached(
         part_number,
         manufacturer,
         supplier_retry_limit=supplier_retry_limit,
+        risk_hint=risk_hint,
     )
 
 
@@ -1675,12 +1728,13 @@ def refresh_best_part_data(
     manufacturer: str = "",
     *,
     supplier_retry_limit: int | None = None,
+    risk_hint: str | None = None,
 ) -> dict:
     """Bypass shared evidence reads for an explicit live refresh."""
     from integrations.supplier_request_manager import supplier_cache_bypass
     with supplier_cache_bypass():
         return _get_best_part_data_uncached(
-            part_number, manufacturer, supplier_retry_limit=supplier_retry_limit
+            part_number, manufacturer, supplier_retry_limit=supplier_retry_limit, force_digikey=True, risk_hint=risk_hint
         )
 
 
@@ -1698,6 +1752,9 @@ def _provider_discovery_status(source_name: str) -> dict:
         "Newark": ("NEWARK_API_KEY",),
         "Nexar Supply": ("NEXAR_CLIENT_ID", "NEXAR_CLIENT_SECRET"),
     }
+    if source_name == "Nexar Supply" and os.getenv("CADIVOR_NEXAR_SAAS_LICENSE_APPROVED") != "1":
+        return {"lookup": "not_configured", "catalog": "not_configured", "substitutions": "not_supported",
+                "message": "Nexar commercial licensing has not been approved."}
     secret_names = secret_map.get(source_name, ())
     configured = bool(secret_names) and all(
         _provider_configured(name) for name in secret_names
@@ -1931,6 +1988,11 @@ def discover_alternative_candidates(
         from integrations.newark_client import NewarkCatalogPartialResultsError
 
         status = _provider_discovery_status(source_name)
+        from integrations.supplier_capacity import current_scope
+        if (source_name == "Mouser" and current_scope()
+            and os.getenv("CADIVOR_MOUSER_REPORT_RETENTION_APPROVED") != "1"):
+            status.update(lookup="skipped_by_policy", message="Mouser storage rights are not configured.")
+            return source_name, status, [], [], None
         # Unconfigured: report configuration accurately and skip catalog requests.
         if status.get("lookup") == "not_configured":
             return source_name, status, [], [], None

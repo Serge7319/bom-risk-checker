@@ -85,11 +85,11 @@ def test_failures_are_never_cached(failure):
             return failure
         return {"stock": 0}
     try:
-        manager.cached_supplier_lookup("Mouser", "ABC", "", operation, valid)
+        manager.cached_supplier_lookup("Newark", "ABC", "", operation, valid)
     except TimeoutError:
         pass
-    assert manager.cached_supplier_lookup("Mouser", "ABC", "", operation, valid) == {"stock": 0}
-    assert manager.cached_supplier_lookup("Mouser", "ABC", "", operation, valid) == {"stock": 0}
+    assert manager.cached_supplier_lookup("Newark", "ABC", "", operation, valid) == {"stock": 0}
+    assert manager.cached_supplier_lookup("Newark", "ABC", "", operation, valid) == {"stock": 0}
     assert len(calls) == 2
 
 
@@ -204,14 +204,14 @@ def test_discovery_cache_scopes_query_arguments_and_skips_errors():
         calls.append(1)
         return [{"candidate": "ALT"}]
     for arguments in (["ABC", False], ["ABC", False], ["ABC", True]):
-        assert manager.cached_supplier_operation("Mouser", "catalog", arguments, fetch, bool)
+        assert manager.cached_supplier_operation("Newark", "catalog", arguments, fetch, bool)
     assert len(calls) == 2
     def failure():
         calls.append(1)
         raise TimeoutError("provider timeout")
     for _ in range(2):
         with pytest.raises(TimeoutError):
-            manager.cached_supplier_operation("Mouser", "catalog", ["FAIL"], failure, bool)
+            manager.cached_supplier_operation("Newark", "catalog", ["FAIL"], failure, bool)
     assert len(calls) == 4
 
 

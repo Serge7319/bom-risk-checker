@@ -1888,3 +1888,43 @@ def workspace_signal_changes(workspace_id: str) -> list[dict[str, Any]]:
         if isinstance(snapshot, dict):
             events.extend(event for event in snapshot.get("signal_changes", []) if isinstance(event, dict))
     return sorted(events, key=lambda event: str(event.get("detected_at") or ""), reverse=True)
+
+
+def daily_parts(workspace_id: str, analysis_id: str) -> set[str]:
+    if _use_postgres():
+        with _pg_connect() as conn:
+            rows = conn.execute(
+                "SELECT part_number FROM migration_monitoring_daily_parts WHERE workspace_id=%s AND analysis_id=%s",
+                (workspace_id, analysis_id),
+            ).fetchall()
+        return {str(row["part_number"]) for row in rows}
+    with _lock:
+        bucket = _ws(_load_state(), workspace_id)
+        return set((bucket.get("daily_parts") or {}).get(analysis_id, []))
+
+
+def set_daily_part(workspace_id: str, analysis_id: str, part_number: str, enabled: bool) -> None:
+    if not workspace_id or not analysis_id or not part_number:
+        raise ValueError("Workspace, analysis and part are required")
+    if _use_postgres():
+        with _pg_connect() as conn:
+            if enabled:
+                conn.execute(
+                    "INSERT INTO migration_monitoring_daily_parts (workspace_id,analysis_id,part_number) "
+                    "VALUES (%s,%s,%s) ON CONFLICT (workspace_id,analysis_id,part_number) "
+                    "DO UPDATE SET updated_at=NOW()", (workspace_id, analysis_id, part_number),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM migration_monitoring_daily_parts WHERE workspace_id=%s AND analysis_id=%s AND part_number=%s",
+                    (workspace_id, analysis_id, part_number),
+                )
+        return
+    with _lock:
+        state = _load_state()
+        bucket = _ws(state, workspace_id)
+        mapping = bucket.setdefault("daily_parts", {})
+        parts = set(mapping.get(analysis_id, []))
+        parts.add(part_number) if enabled else parts.discard(part_number)
+        mapping[analysis_id] = sorted(parts)
+        _save_state(state)

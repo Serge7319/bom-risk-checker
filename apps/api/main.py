@@ -2376,6 +2376,83 @@ async def monitoring_watch_put(request: Request) -> JSONResponse:
     return _json({"ok": True, "watched": body["watched"]})
 
 
+async def monitoring_daily_parts(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    aid = request.path_params["analysis_id"]
+    wid = ctx["workspace_id"]
+    report = await run_in_threadpool(_get_visible_report, aid, workspace_id=wid)
+    if not report:
+        return _json({"detail": "Report not found"}, 404)
+    candidates = monitoring_scheduler.daily_candidates(report)
+    if request.method == "PUT":
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return _json({"detail": "Invalid JSON"}, 400)
+        from src.normalizer import normalize_part_number
+        if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+            return _json({"detail": "enabled must be true or false."}, 400)
+        part = normalize_part_number(str(body.get("part_number") or ""))
+        if part not in candidates:
+            return _json({"detail": "Only high-risk or obsolete parts in this report can be flagged."}, 400)
+        await run_in_threadpool(monitoring_store.set_daily_part, wid, aid, part, body["enabled"])
+    flags = await run_in_threadpool(monitoring_store.daily_parts, wid, aid)
+    return _json({"parts": [{"part_number": key, "label": label, "daily": key in flags}
+                            for key, label in sorted(candidates.items())]})
+
+
+async def monitoring_live_preview(request: Request) -> JSONResponse:
+    ctx, denied = await _auth_context_async(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _json({"detail": "Invalid JSON"}, 400)
+    if not isinstance(body, dict):
+        return _json({"detail": "Invalid request"}, 400)
+    from src.normalizer import normalize_part_number
+    aid = str(body.get("analysis_id") or "").strip()
+    mpn = normalize_part_number(str(body.get("part_number") or ""))
+    report = await run_in_threadpool(_get_visible_report, aid, workspace_id=ctx["workspace_id"])
+    if not report or not mpn:
+        return _json({"detail": "Report or part not found"}, 404)
+    matches = [p for p in report.get("parts") or [] if isinstance(p, dict)
+               and normalize_part_number(str(p.get("MPN") or p.get("mpn") or "")) == mpn]
+    makers = {str(p.get("Manufacturer") or p.get("manufacturer") or p.get("bom_manufacturer") or "").strip()
+              for p in matches} - {""}
+    if not matches or len(makers) > 1:
+        return _json({"detail": "Part identity is missing or ambiguous"}, 409)
+    maker = next(iter(makers), "")
+    raw_numbers = {str(p.get("MPN") or p.get("mpn") or "").strip() for p in matches}
+    if len({number.casefold() for number in raw_numbers}) > 1:
+        return _json({"detail": "Part identity is ambiguous"}, 409)
+    raw_mpn = next(iter(raw_numbers))
+    def preview():
+        from integrations.supplier_capacity import workspace_scope
+        from integrations.supplier_request_manager import supplier_live_preview, supplier_primary_query_only
+        from integrations.supplier_aggregator import refresh_best_part_data
+        from apps.api.manufacturer_identity import manufacturers_match
+        with workspace_scope(ctx["workspace_id"]), supplier_live_preview(), supplier_primary_query_only():
+            data = refresh_best_part_data(raw_mpn, manufacturer=maker, supplier_retry_limit=0)
+        offers = []
+        for row in data.get("all_supplier_results") or []:
+            if (not isinstance(row, dict) or row.get("provider_status") != "AVAILABLE"
+                or normalize_part_number(str(row.get("manufacturer_part_number") or "")) != mpn
+                or not row.get("manufacturer") or not row.get("retrieved_at")
+                or (maker and not manufacturers_match(maker, row["manufacturer"], mpn=mpn))):
+                continue
+            offers.append({key: row.get(key) for key in (
+                "source", "manufacturer", "lifecycle_status", "stock_total", "unit_price",
+                "unit_price_currency", "lead_time_weeks", "retrieved_at",
+            )})
+        return offers
+    offers = await run_in_threadpool(preview)
+    return JSONResponse({"part_number": mpn, "offers": offers}, headers={"Cache-Control": "no-store, private"})
+
+
 @offload_sync_handler
 def monitoring_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
@@ -9175,6 +9252,8 @@ app = Starlette(
         Route("/tools/monitoring", monitoring_get, methods=["GET"]),
         Route("/tools/monitoring/command-center", monitoring_command_center_get, methods=["GET"]),
         Route("/tools/monitoring/watch/{analysis_id}", monitoring_watch_put, methods=["PUT"]),
+        Route("/tools/monitoring/daily-parts/{analysis_id}", monitoring_daily_parts, methods=["GET", "PUT"]),
+        Route("/tools/monitoring/live-preview", monitoring_live_preview, methods=["POST"]),
         Route("/tools/compare-parts", compare_parts_post, methods=["POST"]),
         Route("/bom/parts/compare", bom_parts_compare_post, methods=["POST"]),
         Route("/api/bom/parts/compare", bom_parts_compare_post, methods=["POST"]),
