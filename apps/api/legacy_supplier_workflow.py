@@ -717,6 +717,8 @@ def analyze_rows(
     progress_callback: Callable[..., None] | None = None,
     deferred_work: list[dict[str, Any]] | None = None,
     force_supplier_refresh: bool = False,
+    resume_work: list[dict[str, Any]] | None = None,
+    resume_snapshot: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Check exact evidence once per identity and optionally defer alternate discovery."""
     records = [row.to_dict() for _, row in frame.iterrows()]
@@ -749,10 +751,14 @@ def analyze_rows(
             )
         try:
             from integrations.supplier_request_manager import supplier_primary_query_only
-            with supplier_primary_query_only():
-                return _part_data_for_row(row, force_refresh=True) if force_supplier_refresh else _part_data_for_row(row)
+            key = discovery_identity(row)
+            if resume_snapshot and key in resume_snapshot["parts"] and key not in resume_snapshot["deferred"]:
+                return resume_snapshot["parts"][key], False
+            with telemetry.capture_deferrals() as reasons, supplier_primary_query_only():
+                part = _part_data_for_row(row, force_refresh=True) if force_supplier_refresh else _part_data_for_row(row)
+                return part, bool(reasons)
         except Exception:
-            return None
+            return None, False
         finally:
             with progress_lock:
                 active_supplier_checks.discard(index)
@@ -775,7 +781,10 @@ def analyze_rows(
     except ValueError:
         configured_workers = 12
     workers = min(max(1, min(configured_workers, 16)), len(groups))
-    with ThreadPoolExecutor(max_workers=workers) as executor:
+    from integrations.mouser_client import mouser_primary_batches
+    snapshot_parts = {}
+    deferred_keys = set()
+    with mouser_primary_batches(), ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {
             telemetry.submit(executor, load_supplier_evidence, indices[0], records[indices[0]]): indices
             for indices in groups.values()
@@ -783,9 +792,14 @@ def analyze_rows(
         for future in as_completed(futures):
             indices = futures[future]
             try:
-                part = future.result()
+                part, was_deferred = future.result()
             except Exception:
-                part = None
+                part, was_deferred = None, False
+            key = discovery_identity(records[indices[0]])
+            if part is not None:
+                snapshot_parts[key] = part
+            if was_deferred:
+                deferred_keys.add(key)
             for index in indices:
                 if part is not None:
                     # Keep line-specific quantities, descriptions and hierarchy intact.
@@ -807,6 +821,9 @@ def analyze_rows(
                     active_count=active_snapshot,
                     status_message=f"Supplier evidence checked for {completed_snapshot}/{total} components (latest: {label}).",
                 )
+
+    if resume_work is not None and deferred_keys:
+        resume_work.append({"rows": records, "parts": snapshot_parts, "deferred": sorted(deferred_keys)})
 
     results: list[dict[str, Any] | None] = [None] * total
     alternate_indices: list[int] = []
