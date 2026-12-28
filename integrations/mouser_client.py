@@ -87,7 +87,14 @@ class MouserPrimaryBatcher:
                 for _, _, pending in batch:
                     if not pending.done():
                         pending.set_exception(exc)
-        return future.result()
+        try:
+            return future.result()
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            if int(getattr(response, "status_code", 0) or 0) in {429, 503}:
+                # Every member of a failed batch must be eligible for recovery.
+                telemetry.event("Mouser", "lookup_local_queue")
+            raise
 
 
 def search_mouser_by_part_number(part_number: str, *, manufacturer: str = "") -> dict:
@@ -258,7 +265,9 @@ def _mouser_search_parts(
     except Exception as exc:
         from integrations.supplier_request_manager import SupplierLocalDeferred
         if isinstance(exc, SupplierLocalDeferred):
-            raise
+            if primary_query_only() or telemetry.capturing_deferrals():
+                raise
+            return [], True
         # The shared supplier lookup layer owns 429/503 backoff. Preserve those
         # HTTP failures so it can retry instead of treating them as empty search.
         response = getattr(exc, "response", None)
@@ -266,7 +275,7 @@ def _mouser_search_parts(
             # The shared HTTP layer has already set the provider backoff.
             # Mark this identity for recovery, including the last batch.
             telemetry.event("Mouser", "locally_deferred")
-            raise SupplierLocalDeferred("cooldown", "Mouser supplier backoff is active") from exc
+            raise
         # A rejected part-number mode should not prevent the keyword lookup.
         return [], True
 
