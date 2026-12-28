@@ -9,6 +9,18 @@ from contextvars import ContextVar, copy_context
 
 _COLLECTOR = ContextVar("supplier_telemetry", default=None)
 _STAGE = ContextVar("supplier_telemetry_stage", default="unspecified")
+_DEFERRALS = ContextVar("supplier_lookup_deferrals", default=None)
+
+
+@contextmanager
+def capture_deferrals():
+    """Collect local deferrals for one BOM identity across nested workers."""
+    reasons = []
+    token = _DEFERRALS.set(reasons)
+    try:
+        yield reasons
+    finally:
+        _DEFERRALS.reset(token)
 
 
 class SupplierTelemetry:
@@ -73,6 +85,10 @@ def stage(name):
 
 
 def event(provider, name, status=None):
+    if name in {"locally_deferred", "lookup_local_queue", "lookup_local_cooldown"}:
+        reasons = _DEFERRALS.get()
+        if reasons is not None:
+            reasons.append(str(provider))
     collector = _COLLECTOR.get()
     if collector:
         collector.event(provider, name, status)
