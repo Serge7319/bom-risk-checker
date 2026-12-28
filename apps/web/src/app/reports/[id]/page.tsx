@@ -1076,6 +1076,11 @@ function ReportPageInner() {
             {Object.entries(report.supplier_pipeline.stage_ms || {}).map(([stage, ms]) =>
               `${stage}: ${(ms / 1000).toFixed(1)}s`).join(" · ")}
           </p>
+          {report.supplier_pipeline.primary_bom ? (
+            <p className="cv-card-subtitle">
+              {report.supplier_pipeline.primary_bom.rows} rows · {report.supplier_pipeline.primary_bom.unique_identities} unique identities · {report.supplier_pipeline.primary_bom.duplicate_rows} duplicate rows
+            </p>
+          ) : null}
           <p className="cv-card-subtitle">
             {digikeyRuntime?.reset_at
               ? `Last recorded DigiKey ${digikeyRuntime.window || "quota"} reset: ${new Date(digikeyRuntime.reset_at).toISOString()} (${digikeyRuntime.source === "reset_time_header" ? "provider timestamp" : "estimated from provider seconds"}).`
@@ -1089,6 +1094,19 @@ function ReportPageInner() {
                 `${stage}: ${counts.http_requests || 0} requests, ${counts.cache_hit || 0} cache hits, ${counts.rate_limited || 0} HTTP 429s` +
                 (counts.locally_deferred ? `, ${counts.locally_deferred} locally deferred` : "")
               ).join(" | ")}
+              {stages.primary?.lookup_started != null || stages.primary?.lookup_skipped_by_policy ? (
+                <div>
+                  Exact lookups: {stages.primary.lookup_started || 0} ·
+                  {" "}{stages.primary.lookup_available || 0} available ·
+                  {" "}{stages.primary.lookup_part_not_found || 0} not found ·
+                  {" "}{(stages.primary.lookup_provider_error || 0) + (stages.primary.lookup_timeout || 0) + (stages.primary.lookup_rate_limited || 0)} errors or timeouts ·
+                  {" "}{stages.primary.lookup_not_configured || 0} unconfigured ·
+                  {" "}{stages.primary.lookup_skipped_by_policy || 0} skipped by policy
+                  {stages.primary.lookup_local_cooldown || stages.primary.lookup_local_queue ? (
+                    <> · {stages.primary.lookup_local_cooldown || 0} cooldown · {stages.primary.lookup_local_queue || 0} local queue</>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ))}
         </details>
