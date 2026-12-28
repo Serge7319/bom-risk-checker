@@ -1099,7 +1099,9 @@ function ReportPageInner() {
                   Exact lookups: {stages.primary.lookup_started || 0} ·
                   {" "}{stages.primary.lookup_available || 0} available ·
                   {" "}{stages.primary.lookup_part_not_found || 0} not found ·
-                  {" "}{(stages.primary.lookup_provider_error || 0) + (stages.primary.lookup_timeout || 0) + (stages.primary.lookup_rate_limited || 0)} errors or timeouts ·
+                  {" "}{stages.primary.lookup_provider_error || 0} provider errors ·
+                  {" "}{stages.primary.lookup_timeout || 0} timeouts ·
+                  {" "}{stages.primary.lookup_rate_limited || 0} rate limited ·
                   {" "}{stages.primary.lookup_not_configured || 0} unconfigured ·
                   {" "}{stages.primary.lookup_skipped_by_policy || 0} skipped by policy
                   {stages.primary.lookup_local_cooldown || stages.primary.lookup_local_queue ? (
@@ -1107,6 +1109,14 @@ function ReportPageInner() {
                   ) : null}
                 </div>
               ) : null}
+              {Object.entries(stages).map(([stage, counts]) => (
+                counts.http_status || counts.transport_errors ? (
+                  <div key={stage}>
+                    {stage} HTTP statuses: {Object.entries(counts.http_status || {}).map(([status, count]) => `${status} × ${count}`).join(" · ") || "none"}
+                    {counts.transport_errors ? ` · ${counts.transport_errors} transport errors` : ""}
+                  </div>
+                ) : null
+              ))}
             </div>
           ))}
         </details>
