@@ -4391,7 +4391,7 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             "gap": "Live supplier refresh is unavailable in this environment. Add warehouse or broker stock as a clearly labeled planning input.",
         })
 
-    def refresh_one(row: dict[str, Any], phase: str = stage, saved_override=None) -> dict[str, Any]:
+    def _refresh_one(row: dict[str, Any], phase: str = stage, saved_override=None) -> dict[str, Any]:
         from src.normalizer import normalize_part_number
         from apps.api.json_safe import json_safe
 
@@ -4633,6 +4633,11 @@ async def execute_supply_risk_refresh(body: Any, ctx: dict[str, Any], on_part=No
             },
             "retrieved_at": str(exact.get("retrieved_at") or datetime.now(timezone.utc).isoformat()),
         }
+
+    def refresh_one(row: dict[str, Any], phase: str = stage, saved_override=None) -> dict[str, Any]:
+        from integrations.supplier_capacity import workspace_scope
+        with workspace_scope(ctx["workspace_id"]):
+            return _refresh_one(row, phase, saved_override)
 
     def refresh_batch() -> list[dict[str, Any]]:
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -5199,7 +5204,11 @@ async def supplier_lookup_post(request: Request) -> JSONResponse:
         body = await request.json()
     except Exception:  # noqa: BLE001
         return _json({"detail": "Invalid JSON"}, 400)
-    result = supplier_lookup.lookup_exact_part(str(body.get("mpn") or ""))
+    def lookup():
+        from integrations.supplier_capacity import workspace_scope
+        with workspace_scope(ctx["workspace_id"]):
+            return supplier_lookup.lookup_exact_part(str(body.get("mpn") or ""))
+    result = await run_in_threadpool(lookup)
     await run_in_threadpool(admin_intelligence.record, ctx, "supplier_lookup")
     return _json(result)
 
@@ -5240,10 +5249,12 @@ async def edr_buying_evidence_post(request: Request) -> JSONResponse:
                   and str(r.get("analysis_id") or "") == analysis_id
                   and (not r.get("revision") or str(r["revision"]) == revision)]
         def lookup(mpn, maker):
-            if body.get("purpose") == "supply-risk":
-                with supplier_time_budget(5):
-                    return get_best_part_data(mpn, manufacturer=maker, supplier_retry_limit=0)
-            return get_best_part_data(mpn, manufacturer=maker, supplier_retry_limit=0)
+            from integrations.supplier_capacity import workspace_scope
+            with workspace_scope(ctx["workspace_id"]):
+                if body.get("purpose") == "supply-risk":
+                    with supplier_time_budget(5):
+                        return get_best_part_data(mpn, manufacturer=maker, supplier_retry_limit=0)
+                return get_best_part_data(mpn, manufacturer=maker, supplier_retry_limit=0)
         return refresh_approved_evidence(scoped, lookup, _public_compare_supplier_evidence)
 
     return _json({"ok": True, "evidence": await run_in_threadpool(refresh)})
@@ -5259,12 +5270,16 @@ async def find_replacement_post(request: Request) -> JSONResponse:
         return _json({"detail": "Invalid JSON"}, 400)
     # Optional analysis_id is soft context only. Stale/inaccessible IDs must not
     # 404 the search — find_replacement_payload degrades to standalone.
-    result = migration_tools.find_replacement_payload(
-        workspace_id=ctx["workspace_id"],
-        mpn=str(body.get("mpn") or body.get("part_number") or ""),
-        manufacturer=str(body.get("manufacturer") or ""),
-        analysis_id=body.get("analysis_id") or None,
-    )
+    def lookup():
+        from integrations.supplier_capacity import workspace_scope
+        with workspace_scope(ctx["workspace_id"]):
+            return migration_tools.find_replacement_payload(
+                workspace_id=ctx["workspace_id"],
+                mpn=str(body.get("mpn") or body.get("part_number") or ""),
+                manufacturer=str(body.get("manufacturer") or ""),
+                analysis_id=body.get("analysis_id") or None,
+            )
+    result = await run_in_threadpool(lookup)
     status = 200 if result.get("ok") else 400
     return _json(result, status)
 
