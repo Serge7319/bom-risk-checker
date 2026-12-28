@@ -109,6 +109,7 @@ export type Report = AnalyzeSummary & {
   }>;
   supplier_pipeline?: {
     stage_ms: Record<string, number>;
+    primary_bom?: { rows: number; unique_identities: number; duplicate_rows: number };
     deferred_requests?: number;
     provider_quota_resets?: Record<string, {
       reset_at: string;
@@ -124,6 +125,19 @@ export type Report = AnalyzeSummary & {
       locally_deferred?: number;
       transport_errors?: number;
       responses?: number;
+      lookup_started?: number;
+      lookup_available?: number;
+      lookup_part_not_found?: number;
+      lookup_not_configured?: number;
+      lookup_provider_error?: number;
+      lookup_timeout?: number;
+      lookup_rate_limited?: number;
+      lookup_skipped_by_policy?: number;
+      lookup_local_cooldown?: number;
+      lookup_local_queue?: number;
+      deferred_queue_timeout?: number;
+      deferred_shared_wait?: number;
+      deferred_cooldown?: number;
       http_status?: Record<string, number>;
     }>>;
   };

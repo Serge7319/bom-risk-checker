@@ -765,6 +765,8 @@ def analyze_rows(
             key = f"missing:{index}"
         groups.setdefault(key, []).append(index)
 
+    telemetry.primary_bom_counts(total, len(groups))
+
     # Row workers may wait on the independently paced provider queues. Keep
     # enough work in flight to overlap a Newark fallback with preferred-source
     # checks. Provider semaphores and shared rate limits remain authoritative.

@@ -58,6 +58,42 @@ def supplier_cache_bypass():
 _DEADLINE: ContextVar[float | None] = ContextVar("supplier_deadline", default=None)
 _POOL_LOCK = threading.Lock()
 _QUERY_POOLS: dict[tuple[int, str], tuple[LifoQueue, threading.BoundedSemaphore]] = {}
+_GATE_LOCK = threading.Lock()
+_PRIMARY_GATES: dict[tuple[int, str], threading.Lock] = {}
+
+
+class SupplierLocalDeferred(RuntimeError):
+    """A request was deferred locally without contacting the provider."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+@contextmanager
+def _primary_provider_gate(state, provider):
+    """Serialize local pacing reservations during BOM runs.
+
+    The shared database remains the authority across processes. This gate
+    prevents local workers from racing for every pacing slot and timing out
+    while an otherwise healthy provider is accepting requests.
+    """
+    if not primary_query_only():
+        yield
+        return
+    key = (os.getpid(), provider.casefold())
+    with _GATE_LOCK:
+        gate = _PRIMARY_GATES.setdefault(key, threading.Lock())
+    remaining = supplier_seconds_remaining()
+    timeout = min(30.0, remaining) if remaining is not None else 30.0
+    if not gate.acquire(timeout=timeout):
+        _event(state, provider, "locally_deferred")
+        _event(state, provider, "deferred_queue_timeout")
+        raise SupplierLocalDeferred("queue_timeout", f"{provider} local queue timed out")
+    try:
+        yield
+    finally:
+        gate.release()
 
 
 @contextmanager
@@ -440,36 +476,46 @@ def supplier_http_request(provider, request, *args, **kwargs):
     # A shared advisory lock also limits in-flight DigiKey HTTP requests across
     # replicas. Exact and discovery calls use this same provider lock and clock.
     if provider.casefold() == "digikey":
-        cooldown = state.cooldown("digikey")
-        if cooldown > 2:
-            _event(state, provider, "locally_deferred")
-            raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(cooldown)} seconds")
-    slot = (state.flight(_key("supplier-http-slot", "digikey"), remaining if remaining is not None else 2)
-            if provider.casefold() == "digikey" else nullcontext())
-    with slot:
-        return _paced_supplier_http_request(state, provider, request, *args, **kwargs)
+        # Keep the cross-replica HTTP lock until response headers are read.
+        # Acquire the local gate first so waiting workers do not exhaust
+        # advisory-lock connections or time out after just two seconds.
+        with _primary_provider_gate(state, provider):
+            cooldown = state.cooldown("digikey")
+            if cooldown > 2:
+                _event(state, provider, "locally_deferred")
+                _event(state, provider, "deferred_cooldown")
+                raise SupplierLocalDeferred("cooldown", f"{provider} rate limited; retry after {math.ceil(cooldown)} seconds")
+            remaining = supplier_seconds_remaining()
+            lock_timeout = remaining if remaining is not None else (30 if primary_query_only() else 2)
+            with state.flight(_key("supplier-http-slot", "digikey"), lock_timeout):
+                return _paced_supplier_http_request(state, provider, request, *args, **kwargs)
+    return _paced_supplier_http_request(state, provider, request, *args, **kwargs)
 
 
 def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
     interval = provider_interval(provider)
-    # Never tie up a request or worker for a provider's long cooldown.
-    remaining_budget = supplier_seconds_remaining()
-    deadline = time.monotonic() + (remaining_budget if remaining_budget is not None else 2)
-    while True:
-        remaining = supplier_seconds_remaining()
-        delay = state.reserve(provider.casefold(), interval)
-        if not delay:
-            break
-        if time.monotonic() + delay > deadline:
-            _event(state, provider, "locally_deferred")
-            raise RuntimeError(f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
-        time.sleep(max(0.001, min(delay, 1.0, remaining if remaining is not None else 1.0)))
+    # DigiKey already holds the same local gate across its HTTP lock.
+    gate = nullcontext() if provider.casefold() == "digikey" else _primary_provider_gate(state, provider)
+    with gate:
+        # A long shared delay may be a provider cooldown. Never wait it out
+        # or clear it here. Short pacing delays are safe to wait for.
+        remaining_budget = supplier_seconds_remaining()
+        deadline = time.monotonic() + (remaining_budget if remaining_budget is not None else 2)
+        while True:
+            remaining = supplier_seconds_remaining()
+            delay = state.reserve(provider.casefold(), interval)
+            if not delay:
+                break
+            if (remaining_budget is None and delay > 2) or time.monotonic() + delay > deadline:
+                _event(state, provider, "locally_deferred")
+                _event(state, provider, "deferred_shared_wait")
+                raise SupplierLocalDeferred("shared_wait", f"{provider} rate limited; retry after {math.ceil(delay)} seconds")
+            time.sleep(max(0.001, min(delay, 1.0, remaining if remaining is not None else 1.0)))
     remaining = supplier_seconds_remaining()
     if remaining is not None:
         timeout = kwargs.get("timeout")
         if isinstance(timeout, (int, float)) or timeout is None:
             kwargs["timeout"] = min(timeout, remaining) if timeout else remaining
-    _event(state, provider, "http_requests")
     try:
         response = request(*args, **kwargs)
     except (TimeoutError, OSError):
@@ -484,6 +530,10 @@ def _paced_supplier_http_request(state, provider, request, *args, **kwargs):
             failures = state.failure_count(provider.casefold(), True)
             state.defer_local(provider.casefold(), min(60, 2 ** min(failures, 6)))
         raise
+    finally:
+        # Avoid a database telemetry write between reserving the paced
+        # slot and actually starting the HTTP request.
+        _event(state, provider, "http_requests")
     headers = getattr(response, "headers", None) or {}
     status = getattr(response, "status_code", None)
     if isinstance(status, int):

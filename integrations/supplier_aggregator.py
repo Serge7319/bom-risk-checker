@@ -698,6 +698,9 @@ def _safe_supplier_lookup(
             provider_status=provider_status,
             error=safe_message,
         )
+        from integrations.supplier_request_manager import SupplierLocalDeferred
+        if isinstance(error, SupplierLocalDeferred):
+            result["local_deferral_reason"] = error.reason
         attach_supplier_diagnostic(result, diagnostic)
         return result
 
@@ -822,7 +825,22 @@ def get_supplier_results(
         ("Nexar Supply", _supplier_lookup_callable("Nexar Supply")),
     ]
 
+    def measured_lookup(source_name, lookup):
+        telemetry.event(source_name, "lookup_started")
+        result = _safe_supplier_lookup(
+            source_name, lookup, part_number, resolved_request_id, requested_mfr, retry_limit
+        )
+        status = str(result.get("provider_status") or "UNKNOWN").lower()
+        telemetry.event(source_name, "lookup_" + status)
+        if result.get("local_deferral_reason") == "cooldown":
+            telemetry.event(source_name, "lookup_local_cooldown")
+        elif result.get("local_deferral_reason"):
+            telemetry.event(source_name, "lookup_local_queue")
+        return result
+
     def run(executor, source_name, lookup):
+        if primary_query_only():
+            return executor.submit(copy_context().run, measured_lookup, source_name, lookup)
         return executor.submit(
             copy_context().run, _safe_supplier_lookup, source_name, lookup,
             part_number, resolved_request_id, requested_mfr, retry_limit,
@@ -844,6 +862,7 @@ def get_supplier_results(
         if by_name["Newark"] is not None and _two_verified_active_offers(
             results, part_number, requested_mfr
         ):
+            telemetry.event("Newark", "lookup_skipped_by_policy")
             results.append({"source": "Newark", "provider_status": "SKIPPED_BY_POLICY",
                             "skip_reason": "Two exact active priced stock records verified",
                             "stock_total": None, "unit_price": None})
