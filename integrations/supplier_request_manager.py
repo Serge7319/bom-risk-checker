@@ -324,6 +324,8 @@ class PostgresState:
                     ADD COLUMN IF NOT EXISTS provider_until timestamptz""")
                 from integrations.supplier_health import ensure_tables
                 ensure_tables(conn)
+                from integrations.supplier_capacity import ensure_tables as ensure_capacity_tables
+                ensure_capacity_tables(conn)
             _SCHEMA_READY.add(self.dsn)
 
     def get(self, key):
@@ -404,9 +406,9 @@ class PostgresState:
                 FROM cadivor_supplier_pacing WHERE provider=%s""", (provider,)).fetchone()
         if not row:
             return {}
-        return {"retry_at": row[0].isoformat() if row[0] else None,
-                "reset_at": row[1].isoformat() if row[1] else None,
-                "observed_at": row[2].isoformat() if row[2] else None,
+        return {"retry_at": row[0].astimezone(timezone.utc).isoformat() if row[0] else None,
+                "reset_at": row[1].astimezone(timezone.utc).isoformat() if row[1] else None,
+                "observed_at": row[2].astimezone(timezone.utc).isoformat() if row[2] else None,
                 "window": row[3], "source": row[4]}
 
     def failure_count(self, provider, failed):
@@ -444,7 +446,16 @@ def _event(state, provider, name, status=None):
 def cached_supplier_operation(provider, namespace, arguments, operation, valid):
     """Single-flight successful provider responses without caching failures."""
     state = shared_state()
-    key = _key("supplier-v3", provider.casefold(), namespace, arguments)
+    from integrations.supplier_capacity import evidence_scope
+    scope = evidence_scope(provider)
+    # Unscoped production callers cannot safely reuse another workspace's data.
+    # Local development retains its isolated process/test cache.
+    if scope is None:
+        if hasattr(state, "query_connection"):
+            _event(state, provider, "cache_bypass")
+            return operation()
+        scope = "local-development"
+    key = _key("supplier-v4", scope, provider.casefold(), namespace, arguments)
     bypass = _CACHE_BYPASS.get()
     cached = None if bypass else state.get(key)
     if cached is not None:
@@ -478,6 +489,18 @@ def supplier_http_request(provider, request, *args, **kwargs):
     """Pace each actual HTTP request, including catalog pagination and token calls."""
     state = shared_state()
     remaining = supplier_seconds_remaining()
+    from integrations.supplier_capacity import admit
+    interval = provider_interval(provider)
+    # Do not consume admission budget while a known provider cooldown is active.
+    if hasattr(state, "query_connection") and state.cooldown(provider.casefold()) > max(2.0, interval + 0.5):
+        _event(state, provider, "locally_deferred")
+        _event(state, provider, "deferred_cooldown")
+        raise SupplierLocalDeferred("cooldown", f"{provider} rate limited; local cooldown active")
+    decision = admit(state, provider, interval, min(60.0, remaining) if remaining is not None else 60.0)
+    if decision != "admitted":
+        _event(state, provider, "locally_deferred")
+        _event(state, provider, "deferred_" + decision)
+        raise SupplierLocalDeferred(decision, f"{provider} supplier capacity is unavailable ({decision})")
     # A shared advisory lock also limits in-flight DigiKey HTTP requests across
     # replicas. Exact and discovery calls use this same provider lock and clock.
     if provider.casefold() == "digikey":
