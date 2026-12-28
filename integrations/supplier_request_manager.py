@@ -24,11 +24,36 @@ from integrations import supplier_telemetry as telemetry
 
 _LOG = logging.getLogger(__name__)
 _TTL = 12 * 60 * 60
+_NEWARK_MAX_TTL = 48 * 60 * 60
+
+
+def supplier_cache_ttl(provider):
+    """Mouser responses are transient unless written storage rights are recorded."""
+    name = str(provider).strip().casefold()
+    if name == "mouser" and os.getenv("CADIVOR_MOUSER_CACHE_APPROVED") != "1":
+        return 0
+    return min(_TTL, _NEWARK_MAX_TTL) if name == "newark" else _TTL
+
 _SCHEMA_LOCK = threading.Lock()
 _SCHEMA_READY: set[str] = set()
 _LAST_PRUNE: dict[str, float] = {}
 _PRIMARY_EXACT: ContextVar[bool] = ContextVar("supplier_primary_exact", default=False)
 _CACHE_BYPASS: ContextVar[bool] = ContextVar("supplier_cache_bypass", default=False)
+_LIVE_PREVIEW: ContextVar[bool] = ContextVar("supplier_live_preview", default=False)
+
+
+@contextmanager
+def supplier_live_preview():
+    """Permit transient display only. No provider evidence is cached."""
+    token = _LIVE_PREVIEW.set(True)
+    try:
+        yield
+    finally:
+        _LIVE_PREVIEW.reset(token)
+
+
+def live_preview_active():
+    return _LIVE_PREVIEW.get()
 
 
 @contextmanager
@@ -312,6 +337,12 @@ class PostgresState:
                     cache_key text PRIMARY KEY, payload jsonb NOT NULL, expires_at timestamptz NOT NULL)""")
                 conn.execute("CREATE INDEX IF NOT EXISTS cadivor_supplier_cache_expiry ON cadivor_supplier_cache (expires_at)")
                 conn.execute("DELETE FROM cadivor_supplier_cache WHERE expires_at < clock_timestamp()")
+                if os.getenv("CADIVOR_MOUSER_CACHE_APPROVED") != "1":
+                    # Remove identifiable legacy Mouser entries from the transient cache.
+                    # Unlabelled legacy keys are never read by the new Mouser path.
+                    conn.execute("""DELETE FROM cadivor_supplier_cache WHERE jsonb_path_exists(
+                        payload, '$.** ? (@.source == "Mouser" || @.supplier == "Mouser" || @.Supplier == "Mouser")'
+                    )""")
                 conn.execute("""CREATE TABLE IF NOT EXISTS cadivor_supplier_pacing (
                     provider text PRIMARY KEY, next_at timestamptz NOT NULL)""")
                 conn.execute("ALTER TABLE cadivor_supplier_pacing ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0")
@@ -446,6 +477,10 @@ def _event(state, provider, name, status=None):
 def cached_supplier_operation(provider, namespace, arguments, operation, valid):
     """Single-flight successful provider responses without caching failures."""
     state = shared_state()
+    ttl = supplier_cache_ttl(provider)
+    if not ttl or live_preview_active():
+        _event(state, provider, "cache_bypass")
+        return operation()
     from integrations.supplier_capacity import evidence_scope
     scope = evidence_scope(provider)
     # Unscoped production callers cannot safely reuse another workspace's data.
@@ -455,7 +490,10 @@ def cached_supplier_operation(provider, namespace, arguments, operation, valid):
             _event(state, provider, "cache_bypass")
             return operation()
         scope = "local-development"
-    key = _key("supplier-v4", scope, provider.casefold(), namespace, arguments)
+    # A new namespace prevents older Newark entries with an unknown TTL
+    # from being read after the retention policy changes.
+    version = "supplier-newark-48h-v1" if provider.casefold() == "newark" else "supplier-v4"
+    key = _key(version, scope, provider.casefold(), namespace, arguments)
     bypass = _CACHE_BYPASS.get()
     cached = None if bypass else state.get(key)
     if cached is not None:
@@ -471,7 +509,7 @@ def cached_supplier_operation(provider, namespace, arguments, operation, valid):
         result = operation()
         if valid(result):
             try:
-                state.put(key, result, _TTL)
+                state.put(key, result, ttl)
             except (TypeError, ValueError):
                 _LOG.warning("Supplier result is not JSON serializable")
         return result

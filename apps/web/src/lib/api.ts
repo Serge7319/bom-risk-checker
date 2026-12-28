@@ -2786,3 +2786,22 @@ export function clearAdminSupplierCooldown(token: string, provider: string) {
     token, method: "POST", body: JSON.stringify({ confirmation: "CLEAR LOCAL COOLDOWN" }),
   });
 }
+
+export type MonitoringDailyPart = { part_number: string; label: string; daily: boolean };
+export async function monitoringDailyParts(token: string, analysisId: string,
+  update?: { part_number: string; enabled: boolean }) {
+  return apiJson<{ parts: MonitoringDailyPart[] }>(
+    `/tools/monitoring/daily-parts/${encodeURIComponent(analysisId)}`,
+    { token, ...(update ? { method: "PUT", body: JSON.stringify(update) } : {}) },
+  );
+}
+
+export type LiveSupplierPreview = {
+  source: string; manufacturer: string; lifecycle_status: string; stock_total: number | null;
+  unit_price: number | null; unit_price_currency: string; lead_time_weeks: number | null; retrieved_at: string;
+};
+export async function previewMonitoringSupplier(token: string, analysisId: string, partNumber: string) {
+  return apiJson<{ part_number: string; offers: LiveSupplierPreview[] }>("/tools/monitoring/live-preview", {
+    token, method: "POST", cache: "no-store", body: JSON.stringify({ analysis_id: analysisId, part_number: partNumber }),
+  });
+}

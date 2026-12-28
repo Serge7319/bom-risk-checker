@@ -8,9 +8,10 @@ import { PageHeader } from "@/components/PageHeader";
 import { Icon, type IconName } from "@/components/Icons";
 import { ComponentQualificationWorkflow } from "@/components/ComponentQualificationWorkflow";
 import { WorkspacePageSkeleton } from "@/components/WorkspacePageSkeleton";
+import { MonitoringDailyPartsDialog } from "@/components/MonitoringDailyPartsDialog";
 import { MonitoringSettingsDialog } from "@/components/MonitoringSettingsDialog";
 import { useRequireSession } from "@/lib/session";
-import { fetchMonitoringCommandCenter, fetchReport, refreshLiveMonitoring, setMonitoringWatch, notifyMonitoringAlert,
+import { fetchMonitoringCommandCenter, fetchReport, refreshLiveMonitoring, setMonitoringWatch, notifyMonitoringAlert, previewMonitoringSupplier, type LiveSupplierPreview,
   type MonitoringCommandCenter, type MonitoringWatch, type MonitoringChange } from "@/lib/api";
 import { useReleaseTiming } from "@/lib/releaseTiming";
 import { formatLastChecked } from "@/lib/monitoringWatchlist";
@@ -36,6 +37,9 @@ function MonitoringWorkspace() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [settings, setSettings] = useState(false);
+  const [dailyAnalysis, setDailyAnalysis] = useState("");
+  const [preview, setPreview] = useState<LiveSupplierPreview[] | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [working, setWorking] = useState("");
   const [progress, setProgress] = useState("");
   const [notifying, setNotifying] = useState("");
@@ -72,7 +76,7 @@ function MonitoringWorkspace() {
     }); setData(next); setError(""); }
     catch (err) { setError(err instanceof Error ? err.message : "Monitoring could not load."); }
   }, [token, linkedAnalysis, linkedPart, linkedAlertId]);
-  useEffect(() => { setData(null); void reload(); }, [reload]);
+  useEffect(() => { setData(null); setPreview(null); void reload(); }, [reload]);
   useReleaseTiming("/monitoring", Boolean(data) && !error);
 
   async function toggle(row: MonitoringWatch) {
@@ -94,11 +98,20 @@ function MonitoringWorkspace() {
     } catch (err) { setError(err instanceof Error ? err.message : "Notification could not be sent."); }
     finally { setNotifying(""); }
   }
-  async function refresh(row: MonitoringWatch) {
+  async function loadPreview() {
+    if (!token || !linkedAnalysis || !linkedPart || previewBusy) return;
+    setPreviewBusy(true); setPreview(null); setError("");
+    try {
+      const result = await previewMonitoringSupplier(token, linkedAnalysis, linkedPart);
+      setPreview(result.offers);
+    } catch (err) { setError(err instanceof Error ? err.message : "Live preview unavailable."); }
+    finally { setPreviewBusy(false); }
+  }
+  async function refresh(row: MonitoringWatch, partNumber?: string) {
     if (!token || working) return;
     setWorking(row.analysis_id); setNotice(""); setError(""); setProgress("Starting supplier checks…");
     try {
-      await refreshLiveMonitoring(token, { analysis_id: row.analysis_id }, p =>
+      await refreshLiveMonitoring(token, { analysis_id: row.analysis_id, ...(partNumber ? { part_number: partNumber } : {}) }, p =>
         setProgress(`Checking ${p.processed} of ${p.total} parts · ${p.percent}%`));
       await reload(); setNotice("Supplier refresh completed. Email was not sent — use Notify for delivery.");
     } catch (err) { setError(err instanceof Error ? err.message : "Supplier refresh failed."); }
@@ -134,15 +147,31 @@ function MonitoringWorkspace() {
           supplier: data.linked_alert?.supplier, detected_at: data.linked_alert?.created_at || "",
           alert_id: data.linked_alert?.id,
         })}>Review component</button>}
+        {linkedAnalysis && linkedPart && data.watchlist.some(item => item.analysis_id === linkedAnalysis) && <button type="button" className="cv-button"
+          disabled={!!working} onClick={() => {
+            const row = data.watchlist.find(item => item.analysis_id === linkedAnalysis);
+            if (row) void refresh(row, linkedPart);
+          }}>Refresh supplier evidence</button>}
+        {linkedAnalysis && linkedPart && data.watchlist.some(item => item.analysis_id === linkedAnalysis) &&
+          <button type="button" className="cv-button" disabled={previewBusy} onClick={() => void loadPreview()}>
+            {previewBusy ? "Checking suppliers…" : "Preview live supplier evidence"}
+          </button>}
+        {preview && <div className="cv-evidence-context" role="status">
+          <p>Live preview only. These values are not saved.</p>
+          {preview.length ? preview.map(offer => <p key={offer.source}>
+            <strong>{offer.source}</strong> · {offer.lifecycle_status || "Unknown"} · Stock {offer.stock_total ?? "Unknown"}
+            {" · "}{offer.unit_price == null ? "Price unknown" : `${offer.unit_price_currency || "USD"} ${offer.unit_price}`}
+          </p>) : <p>No exact supplier evidence was returned.</p>}
+        </div>}
         {linkedAnalysis && <Link className="cv-command-link" href={reportHref(linkedAnalysis, linkedPart)}>Open saved report</Link>}
       </section>}
       <div className="cv-command-metrics">
         <Metric label="Watched BOMs & Parts" value={`${parts} parts`} detail={`Across ${bomCount} watched BOM${bomCount === 1 ? "" : "s"}`} icon="layers" tone="blue" />
         <Metric label="Active Alerts / Changes" value={`${changes.length} signals`} detail="Recorded lifecycle, stock and price changes" icon="bell" tone={changes.length ? "amber" : "green"} />
-        <Metric label="Schedule & Delivery" value={scheduleActive ? `${data.scheduler.cadence_hours || 6}-hour checks active` : "Checks inactive"}
+        <Metric label="Schedule & Delivery" value={scheduleActive ? "Weekly checks active" : "Checks inactive"}
           detail={delivery ? `${delivery} delivery enabled` : "Email / Slack delivery not enabled"} icon="clock" tone={scheduleActive ? "green" : "amber"}>
           <button className={scheduleActive ? "cv-button small" : "cv-command-link"} type="button" onClick={() => setSettings(true)}>
-            {scheduleActive ? "Configure Schedule" : "Enable 6-Hour Checks"}
+            {scheduleActive ? "Configure Schedule" : "Enable Weekly Checks"}
           </button>
         </Metric>
       </div>
@@ -168,6 +197,7 @@ function MonitoringWorkspace() {
             <td className={styles.checked} title={row.last_checked_at || undefined}>{formatLastChecked(row.last_checked_at, now)}</td>
             <td>{row.is_current && <div className="cv-command-actions">
               {row.watched && <button type="button" className="cv-button small" disabled={!!working} onClick={() => void refresh(row)}>Refresh Now</button>}
+              {row.watched && <button type="button" className="cv-button small" onClick={() => setDailyAnalysis(row.analysis_id)}>Daily critical parts</button>}
               <button type="button" className="cv-button small" disabled={!!working} aria-pressed={row.watched} onClick={() => void toggle(row)}>{row.watched ? "Unwatch" : "Watch"}</button>
             </div>}</td>
           </tr>)}</tbody></table></div> : <p className="cv-evidence-context">No saved BOM analyses yet. <Link href="/bom-analyzer">Open BOM Analyzer</Link></p>}
@@ -193,6 +223,7 @@ function MonitoringWorkspace() {
         </div>
       </aside>
     </div>}
+    {dailyAnalysis && token && <MonitoringDailyPartsDialog token={token} analysisId={dailyAnalysis} onClose={() => setDailyAnalysis("")} />}
     <MonitoringSettingsDialog open={settings} session={session} analysisId={linkedAnalysis || undefined}
       onClose={() => setSettings(false)} onSaved={() => void reload()} />
   </Shell>;

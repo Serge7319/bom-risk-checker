@@ -46,19 +46,19 @@ def test_missing_or_conflicting_evidence_requires_newark(monkeypatch, bad):
     assert "Newark" in calls
 
 
-def test_two_verified_sources_skip_newark_and_record_gap(monkeypatch):
+def test_two_verified_sources_skip_digikey_and_record_gap(monkeypatch):
     calls = []
     def lookup(name, *args):
         calls.append(name)
-        return offer(name)
+        return offer(name, stock_total=10)
     monkeypatch.setattr(agg, "_safe_supplier_lookup", lookup)
     monkeypatch.setattr(agg, "_supplier_lookup_callable", lambda name: None if name == "Nexar Supply" else object())
     with manager.supplier_primary_query_only():
         results = agg.get_supplier_results("ABC-12", manufacturer="Texas Instruments")
-    assert "Newark" not in calls
-    assert next(r for r in results if r["source"] == "Newark")["provider_status"] == "SKIPPED_BY_POLICY"
+    assert calls == ["Mouser", "Newark"]
+    assert next(r for r in results if r["source"] == "DigiKey")["provider_status"] == "SKIPPED_BY_POLICY"
     health = summarize_provider_health(results)
-    assert health["skipped_sources"] == ["Newark"]
+    assert health["skipped_sources"] == ["DigiKey"]
     assert health["responded_count"] < health["configured_count"]
 
 
@@ -101,7 +101,7 @@ def test_ttl_and_manual_bypass_update_cache():
         calls.append(1)
         return {"version": len(calls)}
     def get():
-        return manager.cached_supplier_lookup("Mouser", "ABC", "Maker", fetch, bool)
+        return manager.cached_supplier_lookup("Newark", "ABC", "Maker", fetch, bool)
     assert get()["version"] == 1
     state = manager.shared_state()
     assert 43190 < next(iter(state.values.values()))[0] - __import__("time").monotonic() <= 43200
@@ -133,7 +133,7 @@ def test_local_pacing_deferral_is_distinct_from_http_429(monkeypatch, provider):
 def test_primary_and_manual_cache_namespaces_are_separate():
     calls = []
     def get():
-        return manager.cached_supplier_lookup("Mouser", "ABC", "Maker",
+        return manager.cached_supplier_lookup("Newark", "ABC", "Maker",
             lambda: {"version": len(calls.append(1) or calls)}, bool)
     assert get()["version"] == 1
     with manager.supplier_primary_query_only():
