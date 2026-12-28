@@ -152,6 +152,13 @@ export type Report = AnalyzeSummary & {
       source?: string | null;
     };
   };
+  primary_recovery?: {
+    status: "queued" | "waiting" | "complete" | "unavailable";
+    pending_identities?: number;
+    retry_at?: string;
+    report_id?: string;
+    source_report_id?: string;
+  };
   alternate_discovery?: {
     status: "pending" | "running" | "waiting" | "complete" | "partial" | "unavailable";
     total: number;
