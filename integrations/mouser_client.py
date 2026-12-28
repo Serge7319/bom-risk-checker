@@ -1,6 +1,7 @@
 import re
 
 from integrations.supplier_request_manager import primary_query_only, supplier_http_request
+from integrations.lifecycle_labels import lifecycle_label
 import requests
 
 from integrations.stock_coercion import parse_stock_total
@@ -11,7 +12,7 @@ from src.saved_bom_cost import price_breaks_from_payload, price_number
 from src.normalizer import normalize_part_number
 
 
-def search_mouser_by_part_number(part_number: str) -> dict:
+def search_mouser_by_part_number(part_number: str, *, manufacturer: str = "") -> dict:
     requested_key = normalize_part_number(str(part_number or "").strip())
     if not requested_key:
         return default_part_result()
@@ -26,7 +27,7 @@ def search_mouser_by_part_number(part_number: str) -> dict:
     parts, exact_errors = _mouser_search_parts(
         "partnumber", part_number_payload, api_key
     )
-    exact_part = _exact_mouser_part(parts, requested_key)
+    exact_part = _exact_mouser_part(parts, requested_key, manufacturer=manufacturer)
     if exact_part:
         normalized = normalize_mouser_part(exact_part)
         normalized["retrieved_at"] = _utc_now_iso()
@@ -51,7 +52,7 @@ def search_mouser_by_part_number(part_number: str) -> dict:
     keyword_parts, keyword_errors = _mouser_search_parts(
         "keyword", keyword_payload, api_key
     )
-    exact_part = _exact_mouser_part(keyword_parts, requested_key)
+    exact_part = _exact_mouser_part(keyword_parts, requested_key, manufacturer=manufacturer)
     if exact_part:
         normalized = normalize_mouser_part(exact_part)
         normalized["retrieved_at"] = _utc_now_iso()
@@ -190,15 +191,24 @@ def _mouser_search_parts(
     return parts, bool(errors and not parts)
 
 
-def _exact_mouser_part(parts: list[dict], requested_key: str) -> dict | None:
+def _exact_mouser_part(
+    parts: list[dict], requested_key: str, *, manufacturer: str = ""
+) -> dict | None:
     if not requested_key:
         return None
     for field in ("ManufacturerPartNumber", "MouserPartNumber"):
         for part in parts:
+            if not isinstance(part, dict):
+                continue
             returned_key = normalize_part_number(
                 str(part.get(field) or "").strip()
             )
             if returned_key and returned_key == requested_key:
+                if manufacturer:
+                    from apps.api.manufacturer_identity import manufacturers_match
+                    if not manufacturers_match(manufacturer, part.get("Manufacturer"),
+                                               mpn=str(part.get("ManufacturerPartNumber") or "")):
+                        continue
                 return part
     return None
 
@@ -509,10 +519,9 @@ def _mouser_recorded_currency(part: dict) -> str:
 
 
 def infer_lifecycle_status(part: dict) -> str:
-    lifecycle = part.get("LifecycleStatus")
-
-    if lifecycle is not None and str(lifecycle).strip():
-        return str(lifecycle).strip()
+    lifecycle = lifecycle_label(part.get("LifecycleStatus"))
+    if lifecycle:
+        return lifecycle
 
     description = str(part.get("Description", "")).lower()
     availability = str(part.get("Availability", "")).lower()

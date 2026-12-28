@@ -22,7 +22,7 @@ NEWARK_STORE_ID = "www.newark.com"
 NEWARK_STORE_CURRENCY = {NEWARK_STORE_ID: "USD"}
 
 
-def search_newark_by_part_number(part_number: str) -> dict:
+def search_newark_by_part_number(part_number: str, *, manufacturer: str = "") -> dict:
     requested_part_number = str(part_number or "").strip()
     if not requested_part_number:
         return default_newark_result(requested_part_number)
@@ -52,8 +52,15 @@ def search_newark_by_part_number(part_number: str) -> dict:
         products = data.get("keywordSearchReturn", {}).get("products", [])
 
     requested_match = normalize_part_number(requested_part_number)
+
+    def matches_manufacturer(product):
+        if not manufacturer:
+            return True
+        from apps.api.manufacturer_identity import manufacturers_match
+        return manufacturers_match(manufacturer, product.get("brandName"), mpn=requested_part_number)
+
     for product in products:
-        if not isinstance(product, dict):
+        if not isinstance(product, dict) or not matches_manufacturer(product):
             continue
         candidate_part_numbers = (
             product.get("translatedManufacturerPartNumber"),
@@ -102,7 +109,7 @@ def search_newark_by_part_number(part_number: str) -> dict:
         products = (data.get("manufacturerPartNumberSearchReturn", {}).get("products", [])
                     or data.get("keywordSearchReturn", {}).get("products", []))
         for product in products if isinstance(products, list) else []:
-            if not isinstance(product, dict):
+            if not isinstance(product, dict) or not matches_manufacturer(product):
                 continue
             base = str(product.get("baseManufacturerPartNumber") or "").strip()
             if not base or normalize_part_number(base) != requested_match:
@@ -666,23 +673,24 @@ def extract_newark_lead_time_weeks(product: dict):
 
 
 def infer_newark_lifecycle(product: dict) -> str:
-    status_fields = [
-        product.get("productStatus"),
-        product.get("status"),
-    ]
+    from integrations.lifecycle_labels import lifecycle_label
 
-    combined = " ".join(str(field).lower() for field in status_fields if field)
+    # The generic status can describe availability. Only explicit lifecycle
+    # labels establish a manufacturer's lifecycle state.
+    labels = [lifecycle_label(product.get(key)).casefold()
+              for key in ("lifecycleStatus", "productStatus", "status")]
+    combined = " ".join(labels)
 
-    if "obsolete" in combined:
+    if re.search(r"\b(?:obsolete|discontinued|eol|end of life)\b", combined):
         return "Obsolete"
 
     if "not recommended" in combined or "nrnd" in combined:
         return "NRND"
 
-    if any(
-        marker in combined
-        for marker in ("active", "available", "in production", "current")
-    ):
+    if any(re.search(r"\b(?:inactive|not active|not in production)\b", label) for label in labels):
+        return "Unknown"
+
+    if any(label in {"active", "in production", "production", "current"} for label in labels):
         return "Active"
 
     return "Unknown"

@@ -188,6 +188,7 @@ def _part_analysis(
     reuse_original_data: bool = False,
     discovery_budget_seconds: float | None = None,
     single_fallback: bool = False,
+    risk_result: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     from integrations.provider_health import unverified_supplier_reason_replacements
     from integrations.stock_coercion import stock_evidence_note
@@ -239,7 +240,7 @@ def _part_analysis(
             search_status = "Not searched: supplier coverage is incomplete."
         else:
             search_status = "Not searched: low risk with complete supplier coverage."
-    risk = calculate_risk(part)
+    risk = dict(risk_result) if risk_result is not None else calculate_risk(part)
     reasons = list(risk.get("risk_reasons") or [])
     verified = bool(part.get("supplier_data_verified"))
     if not bool(part.get("stock_data_complete")) and part.get("total_market_stock") is not None:
@@ -691,7 +692,9 @@ def _part_analysis(
     }
 
 
-def _needs_alternative_search(part: Mapping[str, Any]) -> bool:
+def _needs_alternative_search(
+    part: Mapping[str, Any], *, risk_result: Mapping[str, Any] | None = None
+) -> bool:
     """Search alternates when verified evidence shows an actionable risk."""
     if not bool(part.get("supplier_data_verified")):
         # An unverified exact identity cannot support a meaningful alternate
@@ -701,7 +704,8 @@ def _needs_alternative_search(part: Mapping[str, Any]) -> bool:
 
     from src.risk_engine import calculate_risk
 
-    risk_level = str(calculate_risk(dict(part)).get("risk_level") or "").casefold()
+    risk = risk_result if risk_result is not None else calculate_risk(dict(part))
+    risk_level = str(risk.get("risk_level") or "").casefold()
     lifecycle = str(part.get("lifecycle_status") or "").casefold()
     obsolete = any(term in lifecycle for term in ("obsolete", "end of life", "eol", "discontinued"))
     return risk_level == "high" or obsolete
@@ -761,7 +765,14 @@ def analyze_rows(
             key = f"missing:{index}"
         groups.setdefault(key, []).append(index)
 
-    workers = min(5, len(groups))
+    # Row workers may wait on the independently paced provider queues. Keep
+    # enough work in flight to overlap a Newark fallback with preferred-source
+    # checks. Provider semaphores and shared rate limits remain authoritative.
+    try:
+        configured_workers = int(os.getenv("CADIVOR_BOM_SUPPLIER_WORKERS", "12"))
+    except ValueError:
+        configured_workers = 12
+    workers = min(max(1, min(configured_workers, 16)), len(groups))
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {
             telemetry.submit(executor, load_supplier_evidence, indices[0], records[indices[0]]): indices
@@ -797,30 +808,37 @@ def analyze_rows(
 
     results: list[dict[str, Any] | None] = [None] * total
     alternate_indices: list[int] = []
+    from src.risk_engine import calculate_risk
+
+    risk_by_index: dict[int, dict[str, Any]] = {}
     for index, (row, part) in enumerate(zip(records, supplier_parts)):
         if part is None:
             results[index] = _part_analysis_failure(row)
-        elif _needs_alternative_search(part):
-            alternate_indices.append(index)
         else:
-            results[index] = _part_analysis(
-                row,
-                part_data=part,
-                search_alternatives=False,
-            )
+            # Scoring is evidence-aware and depends on each line's quantity.
+            # Reuse it within this row for routing and rendering.
+            risk = calculate_risk(part)
+            risk_by_index[index] = risk
+            if _needs_alternative_search(part, risk_result=risk):
+                alternate_indices.append(index)
+            else:
+                results[index] = _part_analysis(
+                    row, part_data=part, search_alternatives=False, risk_result=risk,
+                )
 
     if deferred_work is not None:
         unique: dict[str, dict[str, Any]] = {}
         for index in alternate_indices:
             row, part = records[index], supplier_parts[index] or {}
-            result = _part_analysis(row, part_data=part, search_alternatives=False)
+            result = _part_analysis(row, part_data=part, search_alternatives=False,
+                                    risk_result=risk_by_index[index])
             result["Alternate Search Status"] = "Queued for background discovery"
             result["discovery_status"] = "Queued for background discovery"
             results[index] = result
             key = discovery_identity(row)
             if key not in unique:
                 unique[key] = {"key": key, "row": dict(row), "part": dict(part),
-                               "priority": discovery_priority(part)}
+                               "priority": discovery_priority(part, risk_result=risk_by_index[index])}
         deferred_work.extend(sorted(unique.values(), key=lambda item: item["priority"]))
         if progress_callback:
             progress_callback(stage="finalizing", processed=total, total=total,
@@ -879,6 +897,7 @@ def analyze_rows(
                     records[index],
                     part_data=supplier_parts[index] or {},
                     search_alternatives=True,
+                    risk_result=risk_by_index[index],
                 )
             finally:
                 with alternate_lock:

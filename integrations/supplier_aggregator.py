@@ -375,7 +375,7 @@ def _invoke_supplier_lookup(
     requested_mfr = str(manufacturer or "").strip()
 
     def call_once():
-        if requested_mfr and str(source_name or "") == "DigiKey":
+        if requested_mfr and str(source_name or "") in {"DigiKey", "Mouser", "Newark"}:
             try:
                 import inspect
 

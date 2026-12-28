@@ -87,9 +87,9 @@ def test_mocked_large_bom_saved_before_discovery_and_resumes(size, local, monkey
                 "lifecycle_status": "Obsolete" if n % 3 == 0 else "Active",
                 "source": "mock", "test_flag": n % 3 != 2}
     monkeypatch.setattr(workflow, "_part_data_for_row", lookup)
-    monkeypatch.setattr(workflow, "_needs_alternative_search", lambda p: p["test_flag"])
+    monkeypatch.setattr(workflow, "_needs_alternative_search", lambda p, **kw: p["test_flag"])
     monkeypatch.setattr(workflow, "discovery_priority",
-                        lambda p: 0 if p["lifecycle_status"] == "Obsolete" else 1)
+                        lambda p, **kw: 0 if p["lifecycle_status"] == "Obsolete" else 1)
     # Duplicate ordering codes preserve line quantities and are checked once.
     rows = [f"TEST-{i},Maker,{i % 5 + 1}" for i in range(size - 10)]
     rows += [f"TEST-{i},Maker,20" for i in range(10)]
