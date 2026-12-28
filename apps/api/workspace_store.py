@@ -203,6 +203,7 @@ class WorkspaceStore:
         project_name: str | None = None,
         bom_name: str | None = None,
         revision: str | None = None,
+        make_latest: bool = True,
     ) -> dict[str, Any]:
         """Save analysis + report scoped to workspace_id."""
         wid = self._require_workspace(workspace_id)
@@ -262,7 +263,8 @@ class WorkspaceStore:
             self._data["reports"][analysis_id] = report
             self._data["revisions"][revision_id]["latest_analysis_id"] = analysis_id
             self._data["revisions"][revision_id]["updated_at"] = _now()
-            self._data["boms"][bom_id]["latest_analysis_id"] = analysis_id
+            if make_latest:
+                self._data["boms"][bom_id]["latest_analysis_id"] = analysis_id
             self._data["boms"][bom_id]["updated_at"] = _now()
             self._data["projects"][project_id]["updated_at"] = _now()
             self.save()
@@ -395,6 +397,16 @@ class WorkspaceStore:
             if report.get("workspace_id") != wid:
                 raise WorkspaceAccessError("Report belongs to another workspace")
             return dict(report.get("alternate_discovery") or {})
+
+    def patch_primary_recovery(self, analysis_id, *, workspace_id, metadata):
+        wid = self._require_workspace(workspace_id)
+        with _LOCK:
+            self.load()
+            report = self._data["reports"].get(analysis_id)
+            if not report or report.get("workspace_id") != wid:
+                raise WorkspaceAccessError("Report not found in workspace")
+            report["primary_recovery"] = json_safe(metadata)
+            self.save()
 
     def patch_alternate_discovery(self, analysis_id, *, workspace_id, patches, metadata):
         from apps.api.bom_discovery_store import apply_patches
