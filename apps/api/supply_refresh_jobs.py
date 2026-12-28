@@ -38,14 +38,15 @@ class MemoryQueue:
         self.lock = threading.RLock()
         self.jobs: dict[str, dict] = {}
 
-    def enqueue(self, workspace: str, body: dict) -> dict:
+    def enqueue(self, workspace: str, body: dict, *, delay_seconds: float = 0) -> dict:
         with self.lock:
             key = request_key(body)
             for job in self.jobs.values():
                 if job["workspace"] == workspace and job["key"] == key and job["status"] in {"queued", "running"}:
                     return copy.deepcopy(job)
             job = {"id": str(uuid.uuid4()), "workspace": workspace, "key": key, "body": body,
-                   "status": "queued", "data": {}, "created": time.time(), "owner": "", "lease": 0}
+                   "status": "queued", "data": {}, "created": time.time(), "owner": "", "lease": 0,
+                   "available_at": time.time() + max(0, delay_seconds)}
             self.jobs[job["id"]] = copy.deepcopy(job)
             return copy.deepcopy(job)
 
