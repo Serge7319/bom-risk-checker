@@ -32,10 +32,17 @@ after confirming the supplier agreement permits it. Unscoped production
 lookups bypass caching.
 
 A request that cannot obtain capacity within its bounded wait is recorded as
-deferred. Saved reports show a warning and can be re-verified after capacity
-returns. Existing alternate discovery jobs retain their checkpoints and
-recovery behavior. Primary checks do not automatically resume after a daily
-budget is exhausted. Monitor the admin counters and use Re-verify when needed.
+deferred. Saved reports show the recovery status. A durable background job
+retries deferred primary identities after capacity returns and saves a linked
+revision, preserving the original report. Completed identities are reused.
+Alternate discovery also checkpoints and reschedules locally deferred work.
+Unexpected provider failures remain visible for review.
+
+Mouser primary exact searches can coalesce up to ten MPNs per HTTP call.
+Responses are matched to the exact MPN and manufacturer. A full, potentially
+truncated response falls back to an individual exact query for missing matches.
+Set `CADIVOR_MOUSER_BATCH_ENABLED=0` to use individual exact requests.
+Supplier pacing, budgets and cooldowns continue to apply to each HTTP call.
 
 The shared coordinator requires `CADIVOR_MIGRATION_DATABASE_URL` in Railway.
 Do not clear provider cooldowns or increase pacing to bypass vendor limits.
