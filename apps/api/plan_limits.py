@@ -420,11 +420,18 @@ def usage_snapshot(
     plan_name = effective_plan_name(ctx)
     plan = effective_plan(ctx)
     store = get_store()
-    reports = customer_visible_analyses(
-        store.list_reports(workspace_id=workspace_id),
-        production=is_production_runtime(),
-    )
     month = _month_key()
+    count_reader = getattr(store, "workspace_usage_counts", None)
+    if callable(count_reader):
+        counts = count_reader(workspace_id=workspace_id, month=month, production=is_production_runtime())
+        month_count, saved_count = counts["analyses_this_month"], counts["saved_boms"]
+    else:
+        reports = customer_visible_analyses(
+            store.list_reports(workspace_id=workspace_id), production=is_production_runtime(),
+        )
+        month_count = sum(1 for r in reports if str(r.get("created_at") or "").startswith(month))
+        saved_count = len({str(r.get("bom_id") or r.get("id") or "").strip()
+                           for r in reports if r.get("bom_id") or r.get("id")})
     ai_usage = ai_credit_status(ctx, store=store)
     history_months = _recent_month_keys()
     history_reader = getattr(store, "get_ai_credit_usage_history", None)
@@ -442,12 +449,6 @@ def usage_snapshot(
         for item in history_rows
         if isinstance(item, dict)
     }
-    month_count = sum(1 for r in reports if str(r.get("created_at") or "").startswith(month))
-    saved_bom_keys = {
-        str(r.get("bom_id") or r.get("id") or "").strip()
-        for r in reports
-        if r.get("bom_id") or r.get("id")
-    }
     return {
         "plan": plan_name,
         "limits": {
@@ -462,7 +463,7 @@ def usage_snapshot(
             "monthly_ai_credits": ai_usage["allowance"],
         },
         "usage": {
-            "saved_boms": len(saved_bom_keys),
+            "saved_boms": saved_count,
             "analyses_this_month": month_count,
             "month": month,
             "ai_credits": ai_usage,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import queue
 import threading
 import time
@@ -16,6 +17,32 @@ _stop = threading.Event()
 _thread: threading.Thread | None = None
 _lock = threading.Lock()
 _dropped = 0
+_auth_slots = threading.BoundedSemaphore(2)
+_recent: dict[str, float] = {}
+_inflight: set[str] = set()
+
+
+def begin_auth(authorization: str) -> str | None:
+    """Bound optional analytics authentication. Dropped batches are never stored."""
+    key = hashlib.sha256(authorization.encode()).hexdigest()
+    now = time.monotonic()
+    with _lock:
+        if key in _inflight or now - _recent.get(key, float('-inf')) < 30:
+            return None
+        if not _auth_slots.acquire(blocking=False):
+            return None
+        _inflight.add(key)
+    return key
+
+
+def end_auth(key: str, *, accepted: bool) -> None:
+    with _lock:
+        _inflight.discard(key)
+        if accepted:
+            _recent[key] = time.monotonic()
+            if len(_recent) > 2048:
+                _recent.pop(next(iter(_recent)))
+        _auth_slots.release()
 
 
 def validate_event(body: dict[str, Any]) -> tuple[str, str, str, int]:

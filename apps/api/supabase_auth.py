@@ -42,6 +42,8 @@ _ENTITLEMENT_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="a
 _ENTITLEMENT_INFLIGHT: dict[str, Future] = {}
 _AUTH_READ_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="auth-runtime")
 _AUTH_READ_SLOTS = threading.BoundedSemaphore(16)
+_VERIFY_LOCK = threading.Lock()
+_VERIFY_INFLIGHT: dict[str, Future] = {}
 _MFA_FACTOR_CACHE_TTL_SECONDS = 5
 _MFA_FACTOR_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MFA_FACTOR_CACHE_LOCK = threading.RLock()
@@ -1325,6 +1327,44 @@ def _start_runtime_access(access_token: str) -> Future | None:
 
 
 def resolve_bearer(
+    access_token: str, *, timings: dict[str, float] | None = None, home_read_only: bool = False,
+    on_home_workspace_verified: Callable[[str], None] | None = None,
+) -> AuthContext:
+    # Share only concurrent verification of the same bearer. No successful
+    # authentication result is reused after the verification completes.
+    if home_read_only or on_home_workspace_verified:
+        return _resolve_bearer_uncached(access_token, timings=timings, home_read_only=home_read_only,
+                                       on_home_workspace_verified=on_home_workspace_verified)
+    key = _token_fingerprint(access_token)
+    with _VERIFY_LOCK:
+        future = _VERIFY_INFLIGHT.get(key)
+        leader = future is None
+        if leader:
+            if len(_VERIFY_INFLIGHT) >= 256:
+                raise AuthError("Authentication is temporarily busy. Please retry.", 503)
+            future = Future()
+            _VERIFY_INFLIGHT[key] = future
+    if leader:
+        measured: dict[str, float] = {}
+        try:
+            result = _resolve_bearer_uncached(access_token, timings=measured)
+            future.set_result((result, measured))
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with _VERIFY_LOCK:
+                _VERIFY_INFLIGHT.pop(key, None)
+    started = time.perf_counter()
+    result, measured = future.result()
+    if timings is not None:
+        timings.update(measured)
+        if not leader:
+            timings["auth_shared_wait"] = round((time.perf_counter() - started) * 1000, 1)
+    return result
+
+
+def _resolve_bearer_uncached(
     access_token: str, *, timings: dict[str, float] | None = None, home_read_only: bool = False,
     on_home_workspace_verified: Callable[[str], None] | None = None,
 ) -> AuthContext:

@@ -19,6 +19,12 @@ export function ProductActivityTracker() {
   useEffect(() => {
     if (!token) return;
     const flush = () => {
+      if (!pending.current.length) return;
+      try {
+        const last = Number(sessionStorage.getItem("cadivor_activity_last_flush") || 0);
+        if (Date.now() - last < 30_000) return;
+        sessionStorage.setItem("cadivor_activity_last_flush", String(Date.now()));
+      } catch { /* Storage may be unavailable. */ }
       const events = pending.current.splice(0, 50);
       if (events.length) sendProductActivity(token, { events });
     };

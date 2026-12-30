@@ -806,6 +806,22 @@ class PostgresWorkspaceStore:
                 out.append(item)
             return out
 
+    def workspace_usage_counts(self, *, workspace_id: str, month: str, production: bool) -> dict[str, int]:
+        """Count visible BOMs and monthly analyses without reading report payloads."""
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT count(DISTINCT coalesce(nullif(a.bom_id, ''), a.id)) AS saved_boms,
+                          count(*) FILTER (WHERE to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM') = %s)
+                            AS analyses_this_month
+                   FROM migration_analyses a
+                   LEFT JOIN migration_portfolio_snapshots s
+                     ON s.workspace_id = a.workspace_id AND s.analysis_id = a.id
+                   WHERE a.workspace_id = %s AND (NOT %s OR NOT coalesce(s.internal_fixture, false))""",
+                (month, wid, production),
+            ).fetchone()
+        return {key: int(row[key] or 0) for key in ("saved_boms", "analyses_this_month")}
+
     def list_report_presets(self, *, workspace_id: str) -> list[dict[str, Any]]:
         wid = self._require_workspace(workspace_id)
         with self._connect() as conn:
