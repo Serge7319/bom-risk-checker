@@ -106,9 +106,11 @@ def _use_postgres() -> bool:
 
 
 def _pg_connect():
+    store = get_store()
+    if getattr(store, "backend", "") == "postgres":
+        return store._connect()
     import psycopg
     from psycopg.rows import dict_row
-
     return psycopg.connect(migration_database_url(), row_factory=dict_row)
 
 
@@ -1870,19 +1872,24 @@ def set_analysis_watched(workspace_id: str, analysis_id: str, watched: bool) -> 
         _save_state(state)
 
 
-def workspace_signal_changes(workspace_id: str) -> list[dict[str, Any]]:
+def workspace_signal_changes(workspace_id: str, analysis_ids: set[str] | None = None) -> list[dict[str, Any]]:
     """Read observed change events retained with the latest supplier snapshots."""
     if _use_postgres():
         with _pg_connect() as conn:
-            rows = conn.execute(
-                "SELECT payload FROM migration_monitoring_snapshots WHERE workspace_id = %s",
-                (workspace_id,),
-            ).fetchall()
+            sql = """SELECT jsonb_build_object('signal_changes', payload->'signal_changes') AS payload
+                     FROM migration_monitoring_snapshots
+                     WHERE workspace_id = %s AND jsonb_typeof(payload->'signal_changes') = 'array'"""
+            params: tuple = (workspace_id,)
+            if analysis_ids is not None:
+                sql += " AND analysis_id = ANY(%s)"
+                params += (list(analysis_ids),)
+            rows = conn.execute(sql, params).fetchall()
         snapshots = [json.loads(row["payload"]) if isinstance(row["payload"], str) else row["payload"] for row in rows]
     else:
         with _lock:
             bucket = _ws(_load_state(), workspace_id)
-            snapshots = [snap for parts in bucket.get("snapshots", {}).values() for snap in parts.values()]
+            snapshots = [snap for aid, parts in bucket.get("snapshots", {}).items()
+                         if analysis_ids is None or aid in analysis_ids for snap in parts.values()]
     events = []
     for snapshot in snapshots:
         if isinstance(snapshot, dict):

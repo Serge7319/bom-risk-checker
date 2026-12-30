@@ -5,7 +5,18 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-_SQL = (Path(__file__).parent / "schema" / "portfolio_summary.sql").read_text().replace("/* REPORT_PRICING */", (Path(__file__).parent / "schema" / "report_pricing.sql").read_text().strip())
+_PRICING = (Path(__file__).parent / "schema" / "report_pricing.sql").read_text().strip()
+# Only the latest visible analysis per project contributes to portfolio spend.
+# Restrict JSON expansion and quote selection before computing prices.
+_PRICING = (_PRICING
+    .replace("WHERE r.workspace_id = %(workspace)s",
+             "WHERE r.workspace_id = %(workspace)s AND r.id IN (SELECT id FROM latest)")
+    .replace("WHERE workspace_id = %(workspace)s",
+             "WHERE workspace_id = %(workspace)s AND analysis_id IN (SELECT id FROM latest)")
+    .replace("WHERE p.workspace_id = %(workspace)s",
+             "WHERE p.workspace_id = %(workspace)s AND p.analysis_id IN (SELECT id FROM latest)"))
+_SQL = (Path(__file__).parent / "schema" / "portfolio_summary.sql").read_text().replace(
+    "/* REPORT_PRICING */", _PRICING)
 
 
 def portfolio_summary(*, workspace_id: str, store: Any, _include_parts: bool = False) -> dict:

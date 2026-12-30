@@ -705,3 +705,66 @@ CREATE TABLE IF NOT EXISTS migration_monitoring_daily_parts (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (workspace_id, analysis_id, part_number)
 );
+
+-- Cached report-directory pricing projections. A workspace generation makes
+-- concurrent builds safe when saved evidence or quotes change during a read.
+CREATE TABLE IF NOT EXISTS migration_report_directory_versions (
+  workspace_id TEXT PRIMARY KEY,
+  generation BIGINT NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS migration_report_directory_metrics (
+  workspace_id TEXT NOT NULL,
+  generation BIGINT NOT NULL,
+  as_of DATE NOT NULL,
+  analysis_id TEXT NOT NULL,
+  total_cost DOUBLE PRECISION,
+  priced_lines BIGINT NOT NULL,
+  projected_lines BIGINT NOT NULL,
+  mpns TEXT[],
+  exportable BOOLEAN NOT NULL,
+  updated_at TIMESTAMPTZ,
+  PRIMARY KEY (workspace_id, generation, as_of, analysis_id)
+);
+
+CREATE OR REPLACE FUNCTION cadivor_invalidate_report_directory() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE wid TEXT;
+BEGIN
+  IF TG_OP = 'DELETE' THEN wid := OLD.workspace_id; ELSE wid := NEW.workspace_id; END IF;
+  INSERT INTO migration_report_directory_versions(workspace_id, generation) VALUES (wid, 1)
+  ON CONFLICT (workspace_id) DO UPDATE
+    SET generation = migration_report_directory_versions.generation + 1;
+  RETURN NULL;
+END
+$$;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'cadivor_directory_report_dirty'
+      AND tgrelid = 'migration_reports'::regclass) THEN
+    CREATE TRIGGER cadivor_directory_report_dirty AFTER INSERT OR UPDATE OR DELETE ON migration_reports
+      FOR EACH ROW EXECUTE FUNCTION cadivor_invalidate_report_directory();
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'cadivor_directory_quote_dirty'
+      AND tgrelid = 'migration_procurement_quotes'::regclass) THEN
+    CREATE TRIGGER cadivor_directory_quote_dirty AFTER INSERT OR UPDATE OR DELETE ON migration_procurement_quotes
+      FOR EACH ROW EXECUTE FUNCTION cadivor_invalidate_report_directory();
+  END IF;
+END
+$$;
+
+CREATE TABLE IF NOT EXISTS migration_report_dashboard_previews (
+  workspace_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL REFERENCES migration_reports(id) ON DELETE CASCADE,
+  generation BIGINT NOT NULL,
+  preview JSONB NOT NULL,
+  PRIMARY KEY (workspace_id, analysis_id, generation)
+);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'cadivor_directory_decision_dirty'
+      AND tgrelid = 'migration_decision_records'::regclass) THEN
+    CREATE TRIGGER cadivor_directory_decision_dirty AFTER INSERT OR UPDATE OR DELETE ON migration_decision_records
+      FOR EACH ROW EXECUTE FUNCTION cadivor_invalidate_report_directory();
+  END IF;
+END
+$$;

@@ -66,8 +66,35 @@ def _subtotal(report: dict, quotes: list[dict]) -> tuple[float | None, int, set[
 
 def directory(*, store: Any, workspace_id: str, production: bool) -> list[dict]:
     if getattr(store, "backend", "") == "postgres":
+        cached_sql = (Path(__file__).parent / "schema" / "report_directory_cached.sql").read_text()
         with store._connect() as conn:
-            rows = conn.execute(SQL, {"workspace": workspace_id}).fetchall()
+            version = conn.execute(
+                "SELECT generation FROM migration_report_directory_versions WHERE workspace_id = %s",
+                (workspace_id,),
+            ).fetchone()
+            generation = int(version["generation"]) if version else 0
+            cached = conn.execute(cached_sql, {"workspace": workspace_id, "generation": generation}).fetchall()
+            if all(row["cached_id"] is not None for row in cached):
+                rows = [{k: v for k, v in row.items() if k != "cached_id"} for row in cached]
+            else:
+                # The first read after an evidence change builds the scalar projection.
+                # A concurrent change advances the generation and invalidates this build.
+                rows = conn.execute(SQL, {"workspace": workspace_id}).fetchall()
+                with conn.cursor() as cursor:
+                    cursor.executemany(
+                        """INSERT INTO migration_report_directory_metrics
+                        (workspace_id,generation,as_of,analysis_id,total_cost,priced_lines,
+                         projected_lines,mpns,exportable,updated_at)
+                        VALUES (%s,%s,current_date,%s,%s,%s,%s,%s,%s,%s)
+                        ON CONFLICT DO NOTHING""",
+                        [(workspace_id, generation, str(r["id"]), r["total_cost"], r["priced_lines"],
+                          r["projected_lines"], r["mpns"], r["exportable"], r["updated_at"]) for r in rows],
+                    )
+                conn.execute(
+                    "DELETE FROM migration_report_directory_metrics WHERE workspace_id=%s "
+                    "AND (generation < %s OR as_of < current_date - 1)",
+                    (workspace_id, generation),
+                )
         result = []
         for row in rows:
             item = dict(row)

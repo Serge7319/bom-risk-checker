@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   createDecisionRecordShare,
   downloadDecisionRecordExport,
@@ -49,6 +50,7 @@ const EMPTY_DECISION_PANEL_ACTIONS: DecisionPanelActionState = {
 
 type Props = {
   report: Report;
+  onRequestFullReport: () => Promise<Report | null>;
   decisions: DecisionRecord[];
   decisionHistoryRecords: DecisionRecord[];
   decisionHistoryLoaded: boolean;
@@ -234,7 +236,7 @@ function Card({ title, eyebrow, onClick, children, className = "" }: {
 }
 
 export function ReportBentoDashboard(props: Props) {
-  const { report, decisions, decisionHistoryRecords, decisionHistoryLoaded, decisionHistoryError, initialDecisionPanel, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onOpenReport, revisions, onDecisionRecorded } = props;
+  const { report, onRequestFullReport, decisions, decisionHistoryRecords, decisionHistoryLoaded, decisionHistoryError, initialDecisionPanel, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onOpenReport, revisions, onDecisionRecorded } = props;
   const router = useRouter();
   const [drawer, setDrawer] = useState<DrawerKey | null>(null);
   const [activePart, setActivePart] = useState<Part | null>(null);
@@ -270,10 +272,17 @@ export function ReportBentoDashboard(props: Props) {
   }, [accessToken, reportId, report.used_decision_ids, report.applied_decision_ids]);
   useEffect(() => {
     if (!initialDecisionPanel) return;
-    setDrawer("decisions");
-    setActivePart(null);
-    setSearch("");
-  }, [initialDecisionPanel, reportId]);
+    let active = true;
+    const open = async () => {
+      if (report.dashboard_preview && !(await onRequestFullReport())) return;
+      if (!active) return;
+      setDrawer("decisions");
+      setActivePart(null);
+      setSearch("");
+    };
+    void open();
+    return () => { active = false; };
+  }, [initialDecisionPanel, reportId, report.dashboard_preview, onRequestFullReport]);
   const flaggedParts = useMemo(() => parts
     .filter((part) => riskRank(part) >= 2)
     .sort((a, b) => riskRank(b) - riskRank(a) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1)), [parts]);
@@ -371,17 +380,27 @@ export function ReportBentoDashboard(props: Props) {
   }, []);
 
   const openDrawer = useCallback((key: DrawerKey) => {
-    setDrawer(key);
-    setActivePart(null);
-    setSearch("");
-  }, []);
+    const open = async () => {
+      if (report.dashboard_preview && !(await onRequestFullReport())) return;
+      setDrawer(key);
+      setActivePart(null);
+      setSearch("");
+    };
+    void open();
+  }, [report.dashboard_preview, onRequestFullReport]);
 
   const openPart = useCallback((part: Part) => {
-    if (fullTableOpen) onFullTableClose();
-    setIncomingCandidate(null);
-    setActivePart(part);
-    setDrawer(null);
-  }, [fullTableOpen, onFullTableClose]);
+    const open = async () => {
+      const full = report.dashboard_preview ? await onRequestFullReport() : report;
+      if (!full) return;
+      const source = full.parts.find(row => partMpn(row).toLowerCase() === partMpn(part).toLowerCase()) || part;
+      if (fullTableOpen) onFullTableClose();
+      setIncomingCandidate(null);
+      setActivePart(source);
+      setDrawer(null);
+    };
+    void open();
+  }, [fullTableOpen, onFullTableClose, report, onRequestFullReport]);
 
   useEffect(() => {
     if (!parts.length) return;
@@ -667,7 +686,7 @@ export function ReportBentoDashboard(props: Props) {
           <section className="cv-bento-full-table" role="dialog" aria-modal="true" aria-label="Full BOM table">
             <header className="cv-bento-drawer-head"><div><span className="cv-bento-eyebrow">FULL COMPONENT DATA</span><h2>{cleanUserText(report.bom_name || report.filename || "BOM report")}</h2><p>Rev {cleanUserText(report.revision || "—")} · {totalParts} components · saved analysis snapshot</p></div><button type="button" className="cv-bento-close" aria-label="Close full BOM table" onClick={onFullTableClose}>×</button></header>
             <div className="cv-bento-drawer-toolbar"><label><span>Search BOM</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, manufacturer, status" /></label></div>
-            <div className="cv-bento-full-table-scroll"><PartTable parts={filteredParts} onOpenPart={openPart} decisions={decisions} /></div>
+            <VirtualPartTable parts={filteredParts} onOpenPart={openPart} decisions={decisions} />
           </section>
         </div>
       ) : null}
@@ -724,11 +743,40 @@ function RiskDetail({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPar
   return <PartTable parts={parts} onOpenPart={onOpenPart} decisions={decisions} />;
 }
 
-function PartTable({ parts, onOpenPart, decisions }: { parts: Part[]; onOpenPart: (part: Part) => void; decisions: DecisionRecord[] }) {
-  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th><th>Manufacturer</th><th>Risk</th><th>Score</th><th>Lifecycle</th><th>Decision</th></tr></thead><tbody>{parts.map((part, index) => {
-    const risk = partRisk(part); const mpn = partMpn(part); const decision = latestDecisionFor(decisions, mpn);
-    return <tr key={`${mpn}-${index}`}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreLabel(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}{decision?.decision === "approve_alternate" ? <small className="cv-bento-approved-alt-inline">Approved Alt: {cleanUserText(decision.part_b)}{getDecisionCandidates(decision).length > 1 ? ` (+${getDecisionCandidates(decision).length - 1} more)` : ""}</small> : null}</td></tr>;
-  })}</tbody></table>{parts.length === 0 ? <p className="cv-bento-empty">No matching parts.</p> : null}</div>;
+type PartTableProps = { parts: Part[]; onOpenPart: (part: Part) => void; decisions: DecisionRecord[] };
+
+function PartTableRow({ part, index, onOpenPart, decisions, measure }: {
+  part: Part; index: number; onOpenPart: PartTableProps["onOpenPart"];
+  decisions: DecisionRecord[]; measure?: (element: HTMLTableRowElement | null) => void;
+}) {
+  const risk = partRisk(part); const mpn = partMpn(part); const decision = latestDecisionFor(decisions, mpn);
+  return <tr ref={measure} data-index={index}><td><button type="button" className="cv-bento-link" onClick={() => onOpenPart(part)}>{mpn || "Unknown MPN"}</button></td><td>{partManufacturer(part) || "—"}</td><td><span className={`cv-bento-badge ${riskTone(risk)}`}>{risk}</span></td><td>{scoreLabel(part) ?? "—"}</td><td>{cleanUserText(part.Lifecycle || part.lifecycle || "Unknown")}</td><td>{decisionLabel(decision)}{decision?.decision === "approve_alternate" ? <small className="cv-bento-approved-alt-inline">Approved Alt: {cleanUserText(decision.part_b)}{getDecisionCandidates(decision).length > 1 ? ` (+${getDecisionCandidates(decision).length - 1} more)` : ""}</small> : null}</td></tr>;
+}
+
+function PartTable({ parts, onOpenPart, decisions }: PartTableProps) {
+  return <div className="cv-bento-table-wrap"><table className="cv-bento-table"><thead><tr><th>MPN</th><th>Manufacturer</th><th>Risk</th><th>Score</th><th>Lifecycle</th><th>Decision</th></tr></thead><tbody>
+    {parts.map((part, index) => <PartTableRow key={`${partMpn(part)}-${index}`} part={part} index={index} onOpenPart={onOpenPart} decisions={decisions} />)}
+    </tbody></table>{parts.length === 0 ? <p className="cv-bento-empty">No matching parts.</p> : null}</div>;
+}
+
+function VirtualPartTable({ parts, onOpenPart, decisions }: PartTableProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const virtual = useVirtualizer({
+    count: parts.length, getScrollElement: () => scrollRef.current,
+    estimateSize: () => 48, overscan: 8,
+  });
+  const rows = virtual.getVirtualItems();
+  const top = rows.length ? rows[0].start : 0;
+  const bottom = rows.length ? virtual.getTotalSize() - rows[rows.length - 1].end : 0;
+  return <div className="cv-bento-full-table-scroll" ref={scrollRef}><div className="cv-bento-table-wrap">
+    <table className="cv-bento-table"><thead><tr><th>MPN</th><th>Manufacturer</th><th>Risk</th><th>Score</th><th>Lifecycle</th><th>Decision</th></tr></thead>
+      <tbody>
+        {top > 0 ? <tr aria-hidden="true"><td colSpan={6} style={{ height: top, padding: 0, border: 0 }} /></tr> : null}
+        {rows.map(row => <PartTableRow key={row.key} part={parts[row.index]} index={row.index} onOpenPart={onOpenPart} decisions={decisions} measure={virtual.measureElement} />)}
+        {bottom > 0 ? <tr aria-hidden="true"><td colSpan={6} style={{ height: bottom, padding: 0, border: 0 }} /></tr> : null}
+      </tbody>
+    </table>{parts.length === 0 ? <p className="cv-bento-empty">No matching parts.</p> : null}
+  </div></div>;
 }
 
 function LifecycleDetail({ parts, onOpenPart }: { parts: Part[]; onOpenPart: (part: Part) => void }) {
