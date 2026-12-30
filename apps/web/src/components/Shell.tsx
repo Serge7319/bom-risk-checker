@@ -32,7 +32,7 @@ import { clearFinishedAnalyzeJob, markAnalyzeJobNotificationShown, subscribeAnal
 // Each page mounts its own Shell. Keep short-lived account-scoped snapshots so
 // soft navigation does not repeat the same status requests on every route.
 const MAINTENANCE_CACHE_MS = 30_000;
-const PLAN_CACHE_MS = 15_000;
+const PLAN_CACHE_MS = 60_000;
 const runtimeMaintenanceByUser = new Map<
   string,
   { status: RuntimeMaintenanceStatus; fetchedAt: number }
@@ -315,13 +315,6 @@ export function Shell({
       };
     }
     const loadPlan = async () => {
-      if (pathname === "/") {
-        await queryClient.fetchQuery({
-          queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
-          queryFn: () => fetchWorkspaceHome(session.access_token),
-        }).catch(() => undefined);
-        if (!current) return null;
-      }
       return queryClient.fetchQuery({
         queryKey: workspaceQueryKey(session, "/plan-usage"),
         queryFn: () => fetchPlanUsage(session.access_token),
@@ -342,7 +335,7 @@ export function Shell({
     return () => {
       current = false;
     };
-  }, [session, planCacheKey, queryClient, pathname]);
+  }, [session, planCacheKey, queryClient]);
 
   if (session.platform_role !== "admin" && maintenanceStatus?.maintenance_mode) {
     return (

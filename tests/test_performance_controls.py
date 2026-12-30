@@ -54,3 +54,44 @@ def test_request_timing_context_is_scoped():
         assert values["db_sql"] == pytest.approx(20)
     finally:
         TIMINGS.reset(token)
+
+
+def test_activity_auth_is_bounded_and_recent_batches_are_dropped():
+    with patch.object(activity, "_recent", {}), patch.object(activity, "_inflight", set()):
+        first = activity.begin_auth("Bearer one")
+        assert first
+        assert activity.begin_auth("Bearer one") is None
+        second = activity.begin_auth("Bearer two")
+        assert second
+        assert activity.begin_auth("Bearer three") is None
+        activity.end_auth(first, accepted=True)
+        activity.end_auth(second, accepted=False)
+        assert activity.begin_auth("Bearer one") is None
+        retry = activity.begin_auth("Bearer two")
+        assert retry
+        activity.end_auth(retry, accepted=False)
+
+
+def test_auth_shares_only_inflight_verification():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from apps.api import supabase_auth
+    started, release = Event(), Event()
+    calls = []
+    def verify(token, **kwargs):
+        calls.append(token)
+        started.set()
+        assert release.wait(3)
+        return {"verified": True}
+    with patch.object(supabase_auth, "_resolve_bearer_uncached", side_effect=verify):
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(supabase_auth.resolve_bearer, "test-token")
+            assert started.wait(3)
+            second = executor.submit(supabase_auth.resolve_bearer, "test-token")
+            import time
+            time.sleep(0.05)
+            release.set()
+            assert first.result() == second.result()
+        assert len(calls) == 1
+        supabase_auth.resolve_bearer("test-token")
+        assert len(calls) == 2

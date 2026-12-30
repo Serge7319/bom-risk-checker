@@ -7574,10 +7574,14 @@ async def product_activity_post(request: Request) -> JSONResponse:
         raw.extend(chunk)
         if len(raw) > 65536:
             return _json({"detail": "Activity batch too large."}, 413)
-    ctx, denied = await _auth_context_async(request, skip_entitlements=True)
-    if denied or not ctx:
-        return denied or _json({"detail": "Unauthorized"}, 401)
+    key = product_activity_queue.begin_auth(request.headers.get("authorization") or "")
+    if key is None:
+        return _json({"accepted": 0}, 202)
+    validated = False
     try:
+        ctx, denied = await _auth_context_async(request, skip_entitlements=True)
+        if denied or not ctx:
+            return denied or _json({"detail": "Unauthorized"}, 401)
         body = json.loads(raw)
         events = body.get("events") if isinstance(body, dict) and "events" in body else [body]
         if not isinstance(events, list) or not 1 <= len(events) <= product_activity_queue.MAX_BATCH:
@@ -7585,8 +7589,11 @@ async def product_activity_post(request: Request) -> JSONResponse:
         if not all(isinstance(event, dict) for event in events):
             raise ValueError("Invalid activity event.")
         accepted = product_activity_queue.enqueue(ctx, events)
+        validated = True
     except (ValueError, TypeError, UnicodeDecodeError) as exc:
         return _json({"detail": str(exc)}, 400)
+    finally:
+        product_activity_queue.end_auth(key, accepted=validated)
     return _json({"accepted": accepted}, 202)
 
 

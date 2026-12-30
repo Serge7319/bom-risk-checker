@@ -50,6 +50,13 @@ def test_directory_postgres_cost_refresh_and_isolation():
                 WHERE id=%s""", (json.dumps({"abc123::maker":{"supplier_data_verified":True,"currency":"USD","unit_price":3}}),wid+"a"))
             row = conn.execute(SQL, {"workspace":wid}).fetchone()
             assert row["total_cost"] == 12 and row["display_name"] == "Review A"
+            from contextlib import nullcontext
+            from apps.api.postgres_store import PostgresWorkspaceStore
+            store = PostgresWorkspaceStore.__new__(PostgresWorkspaceStore)
+            store._connect = lambda: nullcontext(conn)
+            month = conn.execute("SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM') AS month").fetchone()["month"]
+            assert store.workspace_usage_counts(workspace_id=wid, month=month, production=True) == {
+                "saved_boms": 1, "analyses_this_month": 1}
             quote = {"identity_status":"exact_part","currency":"USD","minimum_order_quantity":1,
                      "price_breaks":[{"quantity":1,"unit_price":4},{"quantity":4,"unit_price":2.5}]}
             conn.execute("""INSERT INTO migration_procurement_quotes(id,workspace_id,analysis_id,requested_mpn,requested_manufacturer,payload)

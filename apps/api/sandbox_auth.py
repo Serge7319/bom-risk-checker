@@ -755,10 +755,10 @@ class _PostgresAuthStore:
         self._ready = False
 
     def _connect(self):
-        import psycopg
-        from psycopg.rows import dict_row
-
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+        # Authentication runs on every protected request. Reuse the bounded
+        # workspace pool instead of opening a new database connection per request.
+        from apps.api.postgres_store import _workspace_pool
+        return _workspace_pool(self.database_url).connection()
 
     def auth_identity_snapshot(
         self, user_id: str, email: str, fingerprint: str, *, pooled: bool = False,
