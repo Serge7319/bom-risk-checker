@@ -256,6 +256,13 @@ export function ReportBentoDashboard(props: Props) {
   const [decisionSuccess, setDecisionSuccess] = useState("");
   const [savedDecision, setSavedDecision] = useState<DecisionRecord | null>(null);
   const [decisionPanelActions, setDecisionPanelActions] = useState<DecisionPanelActionState>(EMPTY_DECISION_PANEL_ACTIONS);
+  const [detailLoadError, setDetailLoadError] = useState(false);
+  const loadDetails = useCallback(async () => {
+    setDetailLoadError(false);
+    const full = await onRequestFullReport();
+    if (!full) setDetailLoadError(true);
+    return full;
+  }, [onRequestFullReport]);
 
   const parts = useMemo(() => list(report.parts), [report.parts]);
   const riskCounts = useMemo(() => getReportRiskCounts(report), [report]);
@@ -274,15 +281,15 @@ export function ReportBentoDashboard(props: Props) {
     if (!initialDecisionPanel) return;
     let active = true;
     const open = async () => {
-      if (report.dashboard_preview && !(await onRequestFullReport())) return;
       if (!active) return;
       setDrawer("decisions");
       setActivePart(null);
       setSearch("");
+      if (report.dashboard_preview) void loadDetails();
     };
     void open();
     return () => { active = false; };
-  }, [initialDecisionPanel, reportId, report.dashboard_preview, onRequestFullReport]);
+  }, [initialDecisionPanel, reportId, report.dashboard_preview, loadDetails]);
   const flaggedParts = useMemo(() => parts
     .filter((part) => riskRank(part) >= 2)
     .sort((a, b) => riskRank(b) - riskRank(a) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1)), [parts]);
@@ -380,27 +387,23 @@ export function ReportBentoDashboard(props: Props) {
   }, []);
 
   const openDrawer = useCallback((key: DrawerKey) => {
-    const open = async () => {
-      if (report.dashboard_preview && !(await onRequestFullReport())) return;
-      setDrawer(key);
-      setActivePart(null);
-      setSearch("");
-    };
-    void open();
-  }, [report.dashboard_preview, onRequestFullReport]);
+    setDrawer(key);
+    setActivePart(null);
+    setSearch("");
+    if (report.dashboard_preview && !["summary", "risk", "monitoring", "revisions"].includes(key)) void loadDetails();
+  }, [report.dashboard_preview, loadDetails]);
 
   const openPart = useCallback((part: Part) => {
-    const open = async () => {
-      const full = report.dashboard_preview ? await onRequestFullReport() : report;
+    if (fullTableOpen) onFullTableClose();
+    setIncomingCandidate(null);
+    setActivePart(part);
+    setDrawer(null);
+    if (report.dashboard_preview) void loadDetails().then(full => {
       if (!full) return;
-      const source = full.parts.find(row => partMpn(row).toLowerCase() === partMpn(part).toLowerCase()) || part;
-      if (fullTableOpen) onFullTableClose();
-      setIncomingCandidate(null);
-      setActivePart(source);
-      setDrawer(null);
-    };
-    void open();
-  }, [fullTableOpen, onFullTableClose, report, onRequestFullReport]);
+      const source = full.parts.find(row => partMpn(row).toLowerCase() === partMpn(part).toLowerCase());
+      if (source) setActivePart(current => current && partMpn(current).toLowerCase() === partMpn(part).toLowerCase() ? source : current);
+    });
+  }, [fullTableOpen, onFullTableClose, report.dashboard_preview, loadDetails]);
 
   useEffect(() => {
     if (!parts.length) return;
@@ -618,6 +621,9 @@ export function ReportBentoDashboard(props: Props) {
             </header>
             {drawer !== "decisions" ? <div className="cv-bento-drawer-toolbar"><label><span>Filter components</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, manufacturer, status" /></label><button type="button" className="cv-button secondary" onClick={() => { setDrawer(null); setActivePart(null); }}>Close</button></div> : null}
             <div className="cv-bento-drawer-body">
+              {report.dashboard_preview && !["summary", "risk", "monitoring", "revisions"].includes(drawer) ? (
+                <div role="status">{detailLoadError ? <><p>Component details could not load.</p><button type="button" className="cv-button secondary" onClick={() => void loadDetails()}>Retry</button></> : "Loading saved component details…"}</div>
+              ) : <>
               {drawer === "summary" ? <SummaryDetail report={report} parts={parts} riskCounts={riskCounts} cost={estimatedCost} lifecycleRisk={lifecycleRisk} complianceRisk={complianceRisk} /> : null}
               {drawer === "evidence" ? <EvidenceDetail parts={filteredParts} openPart={openPart} /> : null}
               {drawer === "risk" ? <RiskDetail parts={filteredParts.filter((part) => riskRank(part) >= 2)} onOpenPart={openPart} decisions={decisions} /> : null}
@@ -627,6 +633,7 @@ export function ReportBentoDashboard(props: Props) {
               {drawer === "decisions" ? <DecisionsDetail reportId={reportId} bomId={String(report.bom_id || "")} parts={parts} decisions={decisions} records={decisionHistoryRecords} carriedBackups={carriedBackups} loaded={decisionHistoryLoaded} error={decisionHistoryError} accessToken={accessToken} actionState={decisionPanelActions} setActionState={setDecisionPanelActions} onOpenPart={openPart} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
               {drawer === "monitoring" ? <MonitoringDetail loading={monitoringLoading} error={monitoringError} metrics={monitorMetrics} alerts={alerts} freshness={monitorFreshness} refresh={monitorRefresh} openMonitoring={() => router.push(`/monitoring?analysis_id=${encodeURIComponent(reportId)}`)} /> : null}
               {drawer === "revisions" ? <RevisionDetail report={report} revisions={chronologicalRevisions} latestRevisionId={latestRevision?.id || ""} onOpenReport={(id) => { closeAll(); onOpenReport(id); }} onCompare={() => { closeAll(); onCompareRevisions(); }} onExport={() => { closeAll(); onExport(); }} onOpenRevision={(id) => { closeAll(); onOpenRevision(id); }} /> : null}
+              </>}
             </div>
           </aside>
         </div>
@@ -639,7 +646,9 @@ export function ReportBentoDashboard(props: Props) {
               <div><span className="cv-bento-eyebrow">COMPONENT RISK & RESOLUTION</span><h2>{partMpn(activePart)}</h2><p>{partManufacturer(activePart) || "Manufacturer not reported"} · Ref {cleanUserText(activePart["Reference Designators"] || activePart["Reference Designator"] || activePart.reference_designators || "—")} · Qty {fmtNumber(fieldValue(activePart, "Effective Quantity", "effective_quantity", "Quantity", "quantity"))}</p></div>
               <div className="cv-bento-risk-head-actions">{latestDecisionFor(decisions, partMpn(activePart))?.decision === "approve_alternate" ? <span className="cv-bento-approved-pill" title={`Approved alternate ${latestDecisionFor(decisions, partMpn(activePart))?.part_b}`}>Mitigated · Approved Alt</span> : <span className={`cv-bento-score large ${riskTone(partRisk(activePart))}`}>{scoreLabel(activePart) ?? partRisk(activePart)}</span>}<button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, -1, openPart)} aria-label="Previous risk part">← Prev</button><button type="button" className="cv-button secondary" onClick={() => moveRiskPart(flaggedParts, activePart, 1, openPart)} aria-label="Next risk part">Next →</button><button type="button" className="cv-bento-close" aria-label="Close risk review" onClick={closeAll}>×</button></div>
             </header>
-            <div className="cv-bento-risk-split">
+            {report.dashboard_preview ? (
+              <div className="cv-bento-drawer-body" role="status">{detailLoadError ? <><p>Component details could not load.</p><button type="button" className="cv-button secondary" onClick={() => { if (activePart) openPart(activePart); }}>Retry</button></> : "Loading saved component evidence…"}</div>
+            ) : <div className="cv-bento-risk-split">
               <section className="cv-bento-risk-left">
                 <h3>Why it’s flagged</h3>
                 <ul className="cv-bento-reasons">{riskReasons(activePart).map((reason, index) => <li key={`${index}-${reason}`}>{reason}</li>)}</ul>
@@ -676,7 +685,7 @@ export function ReportBentoDashboard(props: Props) {
                 </form>
                 </details>
               </section>
-            </div>
+            </div>}
           </section>
         </div>
       ) : null}

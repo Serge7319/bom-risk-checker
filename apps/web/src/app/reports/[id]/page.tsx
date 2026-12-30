@@ -1098,7 +1098,7 @@ function ReportPageInner() {
             <button
               type="button"
               className="cv-button secondary"
-              onClick={() => void ensureFullReport().then(full => { if (full) setFullTableOpen(true); })}
+              onClick={() => setFullTableOpen(true)}
               disabled={!report}
             >
               View Full BOM Table
