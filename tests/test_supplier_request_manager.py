@@ -154,6 +154,7 @@ def test_shared_postgres_single_flight_and_pacing(monkeypatch):
     first, second = manager.PostgresState(dsn), manager.PostgresState(dsn)
     assert first.reserve(unique, 2) == 0
     assert second.reserve(unique, 2) > 0
+    assert second.quota_status(unique)["cooldown_until"] is None
     first.defer(unique, 5)
     assert second.reserve(unique, 2) > 4
     from datetime import datetime, timedelta, timezone
@@ -162,7 +163,7 @@ def test_shared_postgres_single_flight_and_pacing(monkeypatch):
              "observed_at": now.isoformat(), "window": "daily", "source": "reset_time_header"}
     first.record_quota_reset(unique, reset)
     status = second.quota_status(unique)
-    assert status["retry_at"] and status["reset_at"] == reset["reset_at"]
+    assert status["retry_at"] and status["cooldown_until"] and status["reset_at"] == reset["reset_at"]
     assert status["window"] == "daily" and status["source"] == "reset_time_header"
 
 
@@ -306,3 +307,18 @@ def test_pacing_does_not_dispatch_before_an_unavailable_slot(monkeypatch):
     state.defer("newark", 60)
     with manager.supplier_time_budget(0.1), pytest.raises(RuntimeError, match="rate limited"):
         manager._paced_supplier_http_request(state, "Newark", lambda: pytest.fail("sent during cooldown"))
+
+
+def test_local_quota_status_separates_pacing_from_cooldown(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(manager.time, "monotonic", lambda: clock[0])
+    state = manager.LocalState()
+    assert state.reserve("digikey", 10) == 0
+    assert state.quota_status("digikey")["retry_at"]
+    assert state.quota_status("digikey")["cooldown_until"] is None
+    state.defer("digikey", 30)
+    assert state.quota_status("digikey")["cooldown_until"]
+    clock[0] += 31
+    assert state.quota_status("digikey")["cooldown_until"] is None
+    state.defer_local("digikey", 5)
+    assert state.quota_status("digikey")["cooldown_until"]
