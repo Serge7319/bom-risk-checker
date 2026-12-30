@@ -15,6 +15,7 @@ import {
   deleteReportPreset,
   downloadGuidedReport,
   fetchReport,
+  fetchReportDashboard,
   fetchDiscoveryStatus,
   fetchReportRevisions,
   getDecisionCandidates,
@@ -204,12 +205,41 @@ function ReportPageInner() {
   const decisionToastTimer = useRef<number | null>(null);
   const decisionRefreshSequence = useRef(0);
   const openedDecisionRequest = useRef("");
+  const fullReportCache = useRef<{ id: string; promise: Promise<Report> } | null>(null);
+  const currentReportId = useRef("");
+  const [detailError, setDetailError] = useState("");
+  useEffect(() => {
+    currentReportId.current = String(params.id || "");
+    fullReportCache.current = null;
+  }, [params.id, session?.access_token]);
+
+  const ensureFullReport = useCallback(async (): Promise<Report | null> => {
+    if (!session) return null;
+    const id = String(params.id || "");
+    if (!fullReportCache.current || fullReportCache.current.id !== id) {
+      fullReportCache.current = { id, promise: fetchReport(id, session.access_token) };
+    }
+    const pending = fullReportCache.current;
+    try {
+      const full = await pending.promise;
+      if (currentReportId.current !== id) return null;
+      setReport(full);
+      setDetailError("");
+      return full;
+    } catch (err) {
+      if (fullReportCache.current === pending) fullReportCache.current = null;
+      if (currentReportId.current === id) setDetailError(err instanceof Error ? err.message : "Component details could not load. Try again.");
+      return null;
+    }
+  }, [params.id, session]);
+
 
   useEffect(() => {
     if (!session) return;
     let active = true;
     const analysisKey = String(params.id || "");
     setReport(null);
+    setDetailError("");
     setReportRevisions([]);
     setDecisions([]);
     setDecisionHistoryRecords([]);
@@ -234,7 +264,7 @@ function ReportPageInner() {
         currentDecisionHistoryError = err instanceof Error ? err.message : "Decision history could not load.";
         return [] as DecisionRecord[];
       });
-    fetchReport(params.id, session.access_token)
+    fetchReportDashboard(params.id, session.access_token)
       .then((data) => {
         if (!active) return;
         setReport(data);
@@ -252,16 +282,23 @@ function ReportPageInner() {
           setReportRevisions(revisions);
           const revisionIds = Array.from(new Set([resolvedId, ...revisions.map((revision) => revision.id)].filter(Boolean)));
           const unavailableRevisions: string[] = [];
-          const historyByRevision = await Promise.all(revisionIds.map(async (revisionId) => {
-            if (revisionId === resolvedId) return currentRecordsPromise;
-            try {
-              const payload = await listDecisionRecords(session.access_token, revisionId);
-              return payload.records || [];
-            } catch {
-              unavailableRevisions.push(revisionId);
-              return [] as DecisionRecord[];
-            }
-          }));
+          // Keep historical lookups off the initial dashboard's critical path and
+          // limit concurrency for workspaces with many revisions.
+          await new Promise<void>(resolve => window.setTimeout(resolve, 500));
+          const historyByRevision: DecisionRecord[][] = [];
+          for (let offset = 0; offset < revisionIds.length && active; offset += 3) {
+            const batch = await Promise.all(revisionIds.slice(offset, offset + 3).map(async (revisionId) => {
+              if (revisionId === resolvedId) return currentRecordsPromise;
+              try {
+                const payload = await listDecisionRecords(session.access_token, revisionId);
+                return payload.records || [];
+              } catch {
+                unavailableRevisions.push(revisionId);
+                return [] as DecisionRecord[];
+              }
+            }));
+            historyByRevision.push(...batch);
+          }
           if (!active) return;
           const uniqueRecords = new Map<string, DecisionRecord>();
           for (const record of historyByRevision.flat()) {
@@ -320,7 +357,7 @@ function ReportPageInner() {
       inFlight = true;
       try {
         const updated = await fetchReport(discoveryId, session.access_token);
-        if (active) setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current);
+        if (active) { fullReportCache.current = null; setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current); }
       } catch {
         // Keep the saved report and retry on the next poll.
       } finally { inFlight = false; }
@@ -339,7 +376,7 @@ function ReportPageInner() {
         const status = await fetchDiscoveryStatus(discoveryId, session.access_token);
         if (active && (status.status !== discoveryState || status.processed !== discoveryProcessed)) {
           const updated = await fetchReport(discoveryId, session.access_token);
-          if (active) setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current);
+          if (active) { fullReportCache.current = null; setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current); }
         }
       } catch {
         // Retain the saved report and retry on the next poll.
@@ -373,6 +410,7 @@ function ReportPageInner() {
           updated = await fetchReport(analysisId, session.access_token);
         }
         if (sequence !== decisionRefreshSequence.current) return;
+        fullReportCache.current = null;
         setReport(current => current && String(current.analysis_id || current.id) === analysisId ? updated : current);
       };
       void refresh().catch(() => {
@@ -555,6 +593,8 @@ function ReportPageInner() {
 
   const openBomEditor = useCallback(async (applyDecisionIds?: string | string[], costDecisionIds?: string[], freshSuppliers = false) => {
     if (!session || !report) return;
+    const fullReport = await ensureFullReport();
+    if (!fullReport) return;
     setForceSupplierRefresh(freshSuppliers);
     setRevisionError("");
     setRevisionNotice("");
@@ -601,7 +641,7 @@ function ReportPageInner() {
       const revisionCheck = await checkBomRevision(
         session.access_token, draftProject, draftBom, String(report.revision || "A"),
       );
-      let initialRows = editableRows(report.parts || []);
+      let initialRows = editableRows(fullReport.parts || []);
       const proposedAlternateRows = (supplyPlanForDraft?.selected || []).filter((item) =>
         String(item.mitigation_type || "") === "live-alternate"
         && String(item.mpn || "").trim()
@@ -739,7 +779,7 @@ function ReportPageInner() {
     } catch (err) {
       setRevisionError(err instanceof Error ? err.message : "Saved BOM details could not be loaded.");
     }
-  }, [decisions, report, requestedSupplyPlan, session]);
+  }, [ensureFullReport, decisions, report, requestedSupplyPlan, session]);
 
   useEffect(() => {
     const reportMatchesRoute = report
@@ -992,7 +1032,7 @@ function ReportPageInner() {
       setNoticeNow(Date.now());
       if (remaining > 0 && session && discoveryId) {
         void fetchReport(discoveryId, session.access_token).then(updated => {
-          if (active) setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current);
+          if (active) { fullReportCache.current = null; setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current); }
         }).catch(() => { /* Keep the saved report available. */ });
       }
     }, Math.min(Math.max(0, remaining) + 250, 2147483647));
@@ -1058,7 +1098,7 @@ function ReportPageInner() {
             <button
               type="button"
               className="cv-button secondary"
-              onClick={() => setFullTableOpen(true)}
+              onClick={() => void ensureFullReport().then(full => { if (full) setFullTableOpen(true); })}
               disabled={!report}
             >
               View Full BOM Table
@@ -1439,9 +1479,11 @@ function ReportPageInner() {
         </div>
       ) : null}
 
+      {detailError ? <p className="cv-error" role="alert">{detailError}</p> : null}
       {report ? (
         <>
           <ReportBentoDashboard
+            onRequestFullReport={ensureFullReport}
             report={report}
             decisions={decisions}
             decisionHistoryRecords={decisionHistoryRecords}

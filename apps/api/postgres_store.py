@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -28,6 +29,49 @@ _SCHEMA_PATH = Path(__file__).resolve().parent / "schema" / "sandbox_workspace.s
 _LOCK = threading.RLock()
 _READ_CONNECTION: ContextVar[Any] = ContextVar("workspace_read_connection", default=None)
 _HOME_POOLS: dict[str, Any] = {}
+_WORKSPACE_POOLS: dict[str, Any] = {}
+
+
+def _timed_connection_class():
+    psycopg, _ = _require_psycopg()
+    from apps.api.request_timing import add
+
+    class TimedConnection(psycopg.Connection):
+        def execute(self, *args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return super().execute(*args, **kwargs)
+            finally:
+                add("db_sql", time.perf_counter() - started)
+    return TimedConnection
+
+
+def _workspace_pool(database_url: str):
+    """Bound connections per process. Works with direct Postgres and transaction poolers."""
+    from psycopg_pool import ConnectionPool
+    _, dict_row = _require_psycopg()
+    with _LOCK:
+        pool = _WORKSPACE_POOLS.get(database_url)
+        if pool is None:
+            size = max(1, min(32, int(os.getenv("CADIVOR_DB_POOL_SIZE", "8"))))
+            pool = ConnectionPool(
+                database_url, connection_class=_timed_connection_class(),
+                min_size=0, max_size=size, timeout=2, max_waiting=32,
+                max_idle=300, max_lifetime=1800, open=True,
+                kwargs={"row_factory": dict_row, "prepare_threshold": None, "connect_timeout": 5},
+                check=ConnectionPool.check_connection,
+            )
+            _WORKSPACE_POOLS[database_url] = pool
+        return pool
+
+
+def close_workspace_pools() -> None:
+    with _LOCK:
+        pools = list(_WORKSPACE_POOLS.values())
+        _WORKSPACE_POOLS.clear()
+    for pool in pools:
+        pool.close()
+
 
 
 def _home_read_pool(database_url: str):
@@ -41,7 +85,8 @@ def _home_read_pool(database_url: str):
         pool = _HOME_POOLS.get(database_url)
         if pool is None:
             pool = ConnectionPool(
-                database_url, min_size=2, max_size=4, timeout=3,
+                database_url, connection_class=_timed_connection_class(),
+                min_size=2, max_size=4, timeout=3,
                 max_idle=300, max_lifetime=1800, open=True,
                 kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None},
             )
@@ -101,8 +146,16 @@ class PostgresWorkspaceStore:
         scoped = _READ_CONNECTION.get()
         if scoped is not None and scoped[0] is self:
             return nullcontext(scoped[1])
-        psycopg, dict_row = _require_psycopg()
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+        return self._pooled_connection()
+
+    @contextmanager
+    def _pooled_connection(self):
+        from apps.api.request_timing import add
+        pool = _workspace_pool(self.database_url)
+        started = time.perf_counter()
+        with pool.connection() as conn:
+            add("db_checkout", time.perf_counter() - started)
+            yield conn
 
     def _home_snapshot_rows(self, sql: str, params: tuple):
         """Reuse a small pool for read-only Home snapshots."""
@@ -136,12 +189,14 @@ class PostgresWorkspaceStore:
         with self._connect() as conn:
             # Each read gets its own transaction, so a failed query does not
             # leave subsequent fallback reads in an aborted transaction.
+            previous_autocommit = conn.autocommit
             conn.autocommit = True
             token = _READ_CONNECTION.set((self, conn))
             try:
                 yield
             finally:
                 _READ_CONNECTION.reset(token)
+                conn.autocommit = previous_autocommit
 
     def ensure_schema(self) -> None:
         with _LOCK:
@@ -483,6 +538,38 @@ class PostgresWorkspaceStore:
             (rid, bom_id, workspace_id, revision, now, now),
         )
         return rid
+
+    def dashboard_preview_generation(self, *, workspace_id: str) -> int:
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute("SELECT generation FROM migration_report_directory_versions WHERE workspace_id=%s",
+                               (wid,)).fetchone()
+            return int(row["generation"]) if row else 0
+
+    def get_dashboard_preview(self, analysis_id: str, *, workspace_id: str, generation: int) -> dict | None:
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT c.preview FROM migration_report_dashboard_previews c
+                   JOIN migration_reports r ON r.id=c.analysis_id AND r.workspace_id=c.workspace_id
+                   WHERE c.workspace_id=%s AND c.analysis_id=%s AND c.generation=%s""",
+                (wid, analysis_id, generation),
+            ).fetchone()
+            return row["preview"] if row else None
+
+    def save_dashboard_preview(self, analysis_id: str, *, workspace_id: str, generation: int, preview: dict) -> None:
+        from psycopg.types.json import Jsonb
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO migration_report_dashboard_previews(workspace_id,analysis_id,generation,preview)
+                   VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (wid, analysis_id, generation, Jsonb(preview, dumps=lambda value: json.dumps(json_safe(value)))),
+            )
+            conn.execute(
+                "DELETE FROM migration_report_dashboard_previews WHERE workspace_id=%s AND analysis_id=%s AND generation<%s",
+                (wid, analysis_id, generation),
+            )
 
     def get_report(
         self, analysis_id: str, *, workspace_id: str

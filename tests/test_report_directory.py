@@ -140,7 +140,54 @@ def test_postgres_dashboard_read_session_reuses_connection():
             assert second.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"] == pid
         with store._connect() as third:
             assert third.execute("SELECT 1 AS value").fetchone()["value"] == 1
-    assert first.closed
+    # The connection is returned to the pool with its original transaction mode.
     with store._connect() as fresh:
-        assert fresh is not first
+        assert fresh.autocommit is False
         assert fresh.execute("SELECT 1 AS value").fetchone()["value"] == 1
+
+
+def test_directory_cache_invalidates_on_evidence_and_quote_changes():
+    dsn = os.getenv("CADIVOR_TEST_DIRECTORY_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("Disposable PostgreSQL URL not supplied")
+    from apps.api.postgres_store import PostgresWorkspaceStore, close_workspace_pools
+    from apps.api.report_directory import directory
+    store = PostgresWorkspaceStore(dsn)
+    w = "cache-" + uuid.uuid4().hex
+    try:
+        with store._connect() as conn:
+            conn.execute("INSERT INTO migration_projects(id,workspace_id,name) VALUES (%s,%s,'Project')", (w,w))
+            conn.execute("INSERT INTO migration_boms(id,project_id,workspace_id,name) VALUES (%s,%s,%s,'BOM')", (w+'b',w,w))
+            conn.execute("INSERT INTO migration_revisions(id,bom_id,workspace_id,revision) VALUES (%s,%s,%s,'A')", (w+'r',w+'b',w))
+            conn.execute("""INSERT INTO migration_analyses(id,workspace_id,project_id,bom_id,revision_id,revision,total_parts)
+                VALUES (%s,%s,%s,%s,%s,'A',1)""", (w+'a',w,w,w+'b',w+'r'))
+            conn.execute("INSERT INTO migration_reports(id,workspace_id,payload) VALUES (%s,%s,%s::jsonb)",
+                (w+'a',w,json.dumps({"parts":[{"MPN":"ABC","Manufacturer":"Maker","quantity":4,"unit_price":2,"unit_price_currency":"USD"}]})))
+        def read():
+            return directory(store=store, workspace_id=w, production=True)
+        assert read()[0]["total_cost"] == 8
+        assert read()[0]["total_cost"] == 8
+        generation = store.dashboard_preview_generation(workspace_id=w)
+        store.save_dashboard_preview(w+'a', workspace_id=w, generation=generation, preview={"id": w+'a'})
+        assert store.get_dashboard_preview(w+'a', workspace_id=w, generation=generation)["id"] == w+'a'
+        assert store.get_dashboard_preview(w+'a', workspace_id="another-workspace", generation=generation) is None
+        with store._connect() as conn:
+            conn.execute("""INSERT INTO migration_procurement_quotes(id,workspace_id,analysis_id,requested_mpn,requested_manufacturer,payload)
+                VALUES (%s,%s,%s,'ABC','Maker',%s::jsonb)""",
+                (w+'q',w,w+'a',json.dumps({"identity_status":"exact_part","currency":"USD",
+                   "price_breaks":[{"quantity":1,"unit_price":3}]})))
+        assert read()[0]["total_cost"] == 12
+        assert read()[0]["total_cost"] == 12
+        assert store.dashboard_preview_generation(workspace_id=w) > generation
+        with store._connect() as conn:
+            conn.execute("UPDATE migration_reports SET payload=jsonb_set(payload,'{parts,0,quantity}','5') WHERE id=%s", (w+'a',))
+        assert read()[0]["total_cost"] == 15
+    finally:
+        with store._connect() as conn:
+            conn.execute("DELETE FROM migration_procurement_quotes WHERE workspace_id=%s", (w,))
+            conn.execute("DELETE FROM migration_projects WHERE workspace_id=%s", (w,))
+            conn.execute("DELETE FROM migration_reports WHERE workspace_id=%s", (w,))
+            conn.execute("DELETE FROM migration_report_dashboard_previews WHERE workspace_id=%s", (w,))
+            conn.execute("DELETE FROM migration_report_directory_metrics WHERE workspace_id=%s", (w,))
+            conn.execute("DELETE FROM migration_report_directory_versions WHERE workspace_id=%s", (w,))
+        close_workspace_pools()

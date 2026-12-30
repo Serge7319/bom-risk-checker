@@ -26,6 +26,10 @@ jobs:
       - run: python -m pytest tests/test_home_snapshot_postgres.py tests/test_home_read_performance.py tests/test_home_auth_singleflight.py tests/test_home_dashboard_bounded.py tests/test_home_pool_warm.py tests/test_home_auth_overlap.py tests/test_home_identity_pool.py tests/test_home_assessments.py -q
         env:
           CADIVOR_TEST_POSTGRES_URL: postgresql://cadivor_test:local_test_only@localhost:5432/cadivor_test
+      - run: python -m pytest tests/test_performance_controls.py tests/test_report_directory.py tests/test_portfolio_summary.py tests/test_portfolio_drawers.py -q
+        env:
+          CADIVOR_TEST_DIRECTORY_POSTGRES_URL: postgresql://cadivor_test:local_test_only@localhost:5432/cadivor_test
+          CADIVOR_TEST_PORTFOLIO_POSTGRES_URL: postgresql://cadivor_test:local_test_only@localhost:5432/cadivor_test
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

@@ -31,12 +31,22 @@ import { clearFinishedAnalyzeJob, markAnalyzeJobNotificationShown, subscribeAnal
 
 // Each page mounts its own Shell. Keep short-lived account-scoped snapshots so
 // soft navigation does not repeat the same status requests on every route.
-const MAINTENANCE_CACHE_MS = 5_000;
+const MAINTENANCE_CACHE_MS = 30_000;
 const PLAN_CACHE_MS = 15_000;
 const runtimeMaintenanceByUser = new Map<
   string,
   { status: RuntimeMaintenanceStatus; fetchedAt: number }
 >();
+const maintenanceInFlight = new Map<string, Promise<RuntimeMaintenanceStatus>>();
+function loadMaintenance(key: string, token: string): Promise<RuntimeMaintenanceStatus> {
+  const existing = maintenanceInFlight.get(key);
+  if (existing) return existing;
+  const request = fetchRuntimeMaintenance(token).finally(() => {
+    if (maintenanceInFlight.get(key) === request) maintenanceInFlight.delete(key);
+  });
+  maintenanceInFlight.set(key, request);
+  return request;
+}
 const planByWorkspace = new Map<string, { plan: string; fetchedAt: number }>();
 
 function crumbTitle(pathname: string): string {
@@ -236,6 +246,7 @@ export function Shell({
     }
   }, session), [session]);
 
+  const isHomePath = pathname === "/";
   useEffect(() => {
     let current = true;
     const refreshAvailability = () => {
@@ -245,14 +256,14 @@ export function Shell({
         return;
       }
       const loadStatus = async () => {
-        if (pathname === "/") {
+        if (isHomePath) {
           await queryClient.fetchQuery({
             queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
             queryFn: () => fetchWorkspaceHome(session.access_token),
           }).catch(() => undefined);
           if (!current) return null;
         }
-        return fetchRuntimeMaintenance(session.access_token);
+        return loadMaintenance(maintenanceCacheKey, session.access_token);
       };
       void loadStatus()
         .then((status) => {
@@ -291,7 +302,7 @@ export function Shell({
       current = false;
       window.clearInterval(timer);
     };
-  }, [session, maintenanceCacheKey, pathname, queryClient]);
+  }, [session, maintenanceCacheKey, isHomePath, queryClient]);
 
   useEffect(() => {
     let current = true;

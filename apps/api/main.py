@@ -76,6 +76,8 @@ from apps.api.sandbox_auth import (  # noqa: E402
 )
 from apps.api import supabase_auth, security_limits  # noqa: E402
 from apps.api import admin_intelligence  # noqa: E402
+from apps.api.request_timing import RequestTimingMiddleware, add as add_request_timing  # noqa: E402
+from apps.api.json_safe import json_safe  # noqa: E402
 from apps.api.supplier_admin import supplier_admin_routes  # noqa: E402
 from apps.api import revision_preflight  # noqa: E402
 from apps.api.workspace_store import (  # noqa: E402
@@ -140,7 +142,15 @@ def offload_sync_handler(
 
     @wraps(handler)
     async def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
-        return await run_in_threadpool(handler, *args, **kwargs)
+        queued = time.perf_counter()
+        def execute():
+            started = time.perf_counter()
+            add_request_timing("worker_wait", started - queued)
+            try:
+                return handler(*args, **kwargs)
+            finally:
+                add_request_timing("handler", time.perf_counter() - started)
+        return await run_in_threadpool(execute)
 
     return wrapped
 
@@ -233,9 +243,9 @@ def describe_auth() -> dict[str, Any]:
     return describe_sandbox_auth()
 
 
-def _auth_context(
+def _auth_context_impl(
     request: Request, *, enforce_maintenance: bool = True, timings: dict[str, float] | None = None,
-    home_read_only: bool = False, on_home_workspace_verified: Callable[[str], None] | None = None,
+    home_read_only: bool = False, skip_entitlements: bool = False, on_home_workspace_verified: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     """Verify bearer JWT and derive workspace from membership (never from client)."""
     authorization = request.headers.get("authorization") or ""
@@ -289,11 +299,19 @@ def _auth_context(
             },
             503,
         )
-    if not home_read_only:
+    if not home_read_only and not skip_entitlements:
         payload["entitlement_overrides"] = plan_limits.account_feature_overrides(
             str(payload.get("user_id") or "")
         )
     return payload, None
+
+
+def _auth_context(*args, **kwargs):
+    started = time.perf_counter()
+    try:
+        return _auth_context_impl(*args, **kwargs)
+    finally:
+        add_request_timing("auth", time.perf_counter() - started)
 
 
 
@@ -358,11 +376,11 @@ def _home_auth_context(
 
 
 async def _auth_context_async(
-    request: Request, *, enforce_maintenance: bool = True
+    request: Request, *, enforce_maintenance: bool = True, skip_entitlements: bool = False
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     """Resolve user/workspace auth without blocking concurrent API requests."""
     return await run_in_threadpool(
-        _auth_context, request, enforce_maintenance=enforce_maintenance
+        _auth_context, request, enforce_maintenance=enforce_maintenance, skip_entitlements=skip_entitlements
     )
 
 def _require_smoke_token(request: Request) -> JSONResponse | None:
@@ -2050,12 +2068,33 @@ def report_discovery_status_get(request: Request) -> JSONResponse:
     return _json(status)
 
 
+def _attach_supplier_runtime(report: dict) -> dict:
+    if report.get("supplier_pipeline"):
+        try:
+            from integrations.supplier_request_manager import shared_state
+            report["supplier_runtime"] = {"digikey": shared_state().quota_status("digikey")}
+        except Exception:
+            logging.warning("Supplier quota status unavailable for report")
+    return report
+
+
 @offload_sync_handler
 def reports_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = request.path_params["analysis_id"]
+    dashboard = request.query_params.get("view") == "dashboard"
+    store = get_store()
+    generation = None
+    if dashboard and getattr(store, "backend", "") == "postgres":
+        generation = store.dashboard_preview_generation(workspace_id=ctx["workspace_id"])
+        preview = store.get_dashboard_preview(analysis_id, workspace_id=ctx["workspace_id"], generation=generation)
+        if preview is not None:
+            # Cache entries are written only after the same workspace visibility checks below.
+            if is_internal_test_fixture_analysis(preview) and is_production_runtime():
+                return _json({"detail": "Report not found"}, 404)
+            return _json(_attach_supplier_runtime(preview))
     try:
         report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
     except WorkspaceAccessError:
@@ -2067,6 +2106,16 @@ def reports_get(request: Request) -> JSONResponse:
     try:
         workspace_store = get_store()
         enriched = annotate_with_decisions(report, workspace_store, ctx["workspace_id"], analysis_id)
+        if dashboard:
+            from apps.api.report_preview import dashboard_preview
+            preview = dashboard_preview(enriched)
+            if generation is not None:
+                try:
+                    store.save_dashboard_preview(analysis_id, workspace_id=ctx["workspace_id"],
+                                                 generation=generation, preview=json_safe(preview))
+                except Exception:
+                    logging.warning("Report dashboard cache write failed", exc_info=True)
+            return _json(_attach_supplier_runtime(preview))
         enriched["supply_scenarios"] = workspace_store.list_supply_scenarios(
             workspace_id=ctx["workspace_id"], analysis_id=analysis_id
         )
@@ -2075,16 +2124,7 @@ def reports_get(request: Request) -> JSONResponse:
         )
     except PersistenceNotConfiguredError as exc:
         return _json({"detail": str(exc)}, 503)
-    if report.get("supplier_pipeline"):
-        # Live coordination status is separate from the immutable report snapshot.
-        try:
-            from integrations.supplier_request_manager import shared_state
-            enriched["supplier_runtime"] = {
-                "digikey": shared_state().quota_status("digikey"),
-            }
-        except Exception:
-            logging.warning("Supplier quota status unavailable for report")
-    return _json(enriched)
+    return _json(_attach_supplier_runtime(enriched))
 
 
 @offload_sync_handler
@@ -2323,7 +2363,7 @@ def _monitoring_command_center_get(request: Request) -> JSONResponse:
         } for row in grouped_watch_analyses(rows)]
         visible = {row["analysis_id"] for row in watchlist if row["watched"]}
         authorized = {str(row.get("id") or row.get("analysis_id") or "") for row in rows} - excluded
-        changes = [event for event in monitoring_store.workspace_signal_changes(wid)
+        changes = [event for event in monitoring_store.workspace_signal_changes(wid, visible)
                    if event.get("analysis_id") in visible]
         active_alerts = {}
         linked_alert = None
@@ -7139,7 +7179,7 @@ async def public_bom_audit_completions_admin_get(request: Request) -> JSONRespon
 @offload_sync_handler
 def runtime_maintenance_get(request: Request) -> JSONResponse:
     """Return the maintenance notice so signed-in users can see a branded screen."""
-    ctx, denied = _auth_context(request, enforce_maintenance=False)
+    ctx, denied = _auth_context(request, enforce_maintenance=False, skip_entitlements=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     return _json(
@@ -7527,17 +7567,27 @@ async def admin_users_export_get(request: Request) -> Response:
 
 
 async def product_activity_post(request: Request) -> JSONResponse:
-    ctx, denied = await _auth_context_async(request)
+    from apps.api import product_activity_queue
+    # Bound request size before parsing. Analytics are optional and never write inline.
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 65536:
+            return _json({"detail": "Activity batch too large."}, 413)
+    ctx, denied = await _auth_context_async(request, skip_entitlements=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     try:
-        body = await request.json()
-        if not isinstance(body, dict):
+        body = json.loads(raw)
+        events = body.get("events") if isinstance(body, dict) and "events" in body else [body]
+        if not isinstance(events, list) or not 1 <= len(events) <= product_activity_queue.MAX_BATCH:
+            raise ValueError("Invalid activity batch.")
+        if not all(isinstance(event, dict) for event in events):
             raise ValueError("Invalid activity event.")
-        await run_in_threadpool(admin_intelligence.client_event, ctx, body)
-    except (ValueError, TypeError) as exc:
+        accepted = product_activity_queue.enqueue(ctx, events)
+    except (ValueError, TypeError, UnicodeDecodeError) as exc:
         return _json({"detail": str(exc)}, 400)
-    return _json({"ok": True})
+    return _json({"accepted": accepted}, 202)
 
 
 async def admin_user_billing_get(request: Request) -> JSONResponse:
@@ -9137,7 +9187,7 @@ async def stop_supply_refresh_worker():
 @asynccontextmanager
 async def api_lifespan(app):
     import asyncio
-    from apps.api.postgres_store import warm_home_read_pool, close_home_read_pools
+    from apps.api.postgres_store import warm_home_read_pool, close_home_read_pools, close_workspace_pools
     from apps.api.workspace_store import migration_database_url
 
     async def warm_home_connections():
@@ -9152,16 +9202,19 @@ async def api_lifespan(app):
             logging.warning("Home read pool warm-up failed; using on-demand connections.")
 
     warm_task = asyncio.create_task(warm_home_connections())
-    from apps.api import bom_discovery_jobs
+    from apps.api import bom_discovery_jobs, product_activity_queue
+    product_activity_queue.start()
     await start_supply_refresh_worker()
     bom_discovery_jobs.start_worker()
     try:
         yield
     finally:
+        product_activity_queue.stop()
         bom_discovery_jobs.stop_worker()
         await stop_supply_refresh_worker()
         await warm_task
         await asyncio.to_thread(close_home_read_pools)
+        await asyncio.to_thread(close_workspace_pools)
 
 
 app = Starlette(
@@ -9378,13 +9431,14 @@ app = Starlette(
         ),
     ],
     middleware=[
+        Middleware(RequestTimingMiddleware),
         Middleware(
             CORSMiddleware,
             allow_origins=_origins or ["*"],
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=["Content-Disposition"],
+            expose_headers=["Content-Disposition", "Server-Timing"],
         )
     ],
 )

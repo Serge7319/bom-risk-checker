@@ -85,6 +85,7 @@ export type Report = AnalyzeSummary & {
   created_at: string;
   summary_message?: string;
   parts: Array<Record<string, unknown>>;
+  dashboard_preview?: boolean;
   cost_decisions?: Array<{
     id: string;
     analysis_id: string;
@@ -998,7 +999,11 @@ export async function fetchDiscoveryStatus(analysisId: string, token: string): P
 }
 
 export async function fetchReport(analysisId: string, token: string): Promise<Report> {
-  return apiJson(`/reports/${analysisId}`, { token });
+  return apiJson(`/reports/${encodeURIComponent(analysisId)}`, { token });
+}
+
+export async function fetchReportDashboard(analysisId: string, token: string): Promise<Report> {
+  return apiJson(`/reports/${encodeURIComponent(analysisId)}?view=dashboard`, { token });
 }
 
 export type ReportExportFormat = "pdf" | "csv" | "xlsx" | "plm-csv";

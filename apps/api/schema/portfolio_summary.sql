@@ -1,5 +1,5 @@
 -- All aggregates operate on the latest visible analysis per distinct project.
-WITH /* REPORT_PRICING */, history AS (
+WITH history AS (
   SELECT a.id, a.project_id, a.bom_id, a.revision, a.created_at, a.health_score,
     a.health_status, a.total_parts, a.high_risk_count, a.filename, a.bom_name,
     rev.created_at AS revision_created_at,
@@ -13,7 +13,7 @@ WITH /* REPORT_PRICING */, history AS (
 ), latest AS (
   SELECT DISTINCT ON (project_id) * FROM history
   ORDER BY project_id, revision_created_at DESC, created_at DESC, id DESC
-), lines AS (
+), /* REPORT_PRICING */, lines AS (
   SELECT l.project_id, l.project, p.*
   FROM latest l JOIN migration_portfolio_parts p
     ON p.workspace_id = %(workspace)s AND p.analysis_id = l.id

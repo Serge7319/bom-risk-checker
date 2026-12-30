@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { getSession, sendProductActivity } from "@/lib/api";
 import { afterHomeReady, loadSupabaseBrowserClient } from "@/lib/supabaseLoader";
@@ -15,6 +15,25 @@ function safePage(path: string): string {
 export function ProductActivityTracker() {
   const path = usePathname();
   const [token, setToken] = useState("");
+  const pending = useRef<Array<Record<string, unknown>>>([]);
+  useEffect(() => {
+    if (!token) return;
+    const flush = () => {
+      const events = pending.current.splice(0, 50);
+      if (events.length) sendProductActivity(token, { events });
+    };
+    const hidden = () => { if (document.visibilityState === "hidden") flush(); };
+    const timer = window.setInterval(flush, 30_000);
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", flush);
+      flush();
+      pending.current = [];
+    };
+  }, [token]);
   useEffect(() => {
     const sync = () => setToken(getSession()?.access_token || "");
     sync();
@@ -48,8 +67,9 @@ export function ProductActivityTracker() {
       sessionStorage.setItem("cadivor_product_session", session);
     } catch { return; }
     const page = safePage(path);
-    const send = (event: string, duration_ms = 0) =>
-      sendProductActivity(token, { event, page, session_id: session, duration_ms });
+    const send = (event: string, duration_ms = 0) => {
+      if (pending.current.length < 200) pending.current.push({ event, page, session_id: session, duration_ms });
+    };
     const cancelInitial = afterHomeReady(() => {
       send("page_view");
       if (/cost-optimization|supply-risk|procurement|reports|bom-analyzer/i.test(page)) send("feature_opened");
