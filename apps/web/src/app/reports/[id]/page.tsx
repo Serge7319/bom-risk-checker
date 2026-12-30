@@ -43,6 +43,7 @@ import { cleanKiCadFieldText, userFacingLabel } from "@/lib/display";
 import { PAGE_META } from "@/lib/routes";
 import { rememberAnalysis, useRequireSession } from "@/lib/session";
 import { trackMarketingEventOnce } from "@/lib/marketingAnalytics";
+import { supplierReportNotice } from "@/lib/supplierReportNotice";
 
 type EditableBomRow = {
   mpn: string;
@@ -159,6 +160,7 @@ function ReportPageInner() {
   )];
   const openDecisionPanel = searchParams.get("panel") === "decisions";
   const [report, setReport] = useState<Report | null>(null);
+  const [noticeNow, setNoticeNow] = useState(() => Date.now());
   const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
   const [decisions, setDecisions] = useState<DecisionRecord[]>([]);
   const [decisionHistoryRecords, setDecisionHistoryRecords] = useState<DecisionRecord[]>([]);
@@ -964,21 +966,11 @@ function ReportPageInner() {
   }
 
   const currentAnalysisId = String(report?.analysis_id || report?.id || "");
-  const deferredProviders = Object.entries(report?.supplier_pipeline?.providers || {})
-    .filter(([, stages]) => Object.values(stages).some((counts) => (counts.locally_deferred || 0) > 0))
-    .map(([provider]) => provider);
   const deferredRequests = report?.supplier_pipeline?.deferred_requests ?? Object.values(report?.supplier_pipeline?.providers || {})
     .flatMap((stages) => Object.values(stages))
     .reduce((total, counts) => total + (counts.locally_deferred || 0), 0);
   const digikeyRuntime = report?.supplier_runtime?.digikey;
-  const digikeyRetryAt = digikeyRuntime?.retry_at && Date.parse(digikeyRuntime.retry_at) > Date.now()
-    ? digikeyRuntime.retry_at : null;
-  const recordedReset = Object.entries(report?.supplier_pipeline?.provider_quota_resets || {})
-    .find(([provider]) => provider.toLowerCase() === "digikey")?.[1];
-  const digikeyDeferred = deferredProviders.some((provider) => provider.toLowerCase() === "digikey");
-  const capacityDeferred = Object.values(report?.supplier_pipeline?.providers || {})
-    .flatMap(stages => Object.values(stages))
-    .some(counts => (counts.deferred_daily_budget || 0) > 0 || (counts.deferred_provider_quota || 0) > 0);
+  const notice = supplierReportNotice(digikeyRuntime?.cooldown_until, deferredRequests, noticeNow);
   const currentDecisionIds = new Set(decisions.map((decision) => String(decision.id || decision.decision_id || "")).filter(Boolean));
   const approvedCurrentAlternates = revisionDecisionRecords.filter((decision) =>
     decision.decision === "approve_alternate"
@@ -990,6 +982,22 @@ function ReportPageInner() {
     return bomEditorRows.some((row) => row.mpn.trim().toLowerCase() === decision.part_a.trim().toLowerCase())
       && (!replacement || !bomEditorRows.some((row) => row.mpn.trim().toLowerCase() === replacement.toLowerCase()));
   }).length;
+
+  useEffect(() => {
+    const until = Date.parse(digikeyRuntime?.cooldown_until || "");
+    if (!Number.isFinite(until)) return;
+    let active = true;
+    const remaining = until - Date.now();
+    const timer = window.setTimeout(() => {
+      setNoticeNow(Date.now());
+      if (remaining > 0 && session && discoveryId) {
+        void fetchReport(discoveryId, session.access_token).then(updated => {
+          if (active) setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current);
+        }).catch(() => { /* Keep the saved report available. */ });
+      }
+    }, Math.min(Math.max(0, remaining) + 250, 2147483647));
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [digikeyRuntime?.cooldown_until, session, discoveryId]);
 
   if (!session) return null;
 
@@ -1041,10 +1049,12 @@ function ReportPageInner() {
             >
               Edit BOM / new revision
             </button>
-            <button type="button" className="cv-button secondary"
-              onClick={() => void openBomEditor(undefined, undefined, true)} disabled={!report}>
-              Re-verify
-            </button>
+            {!notice && (
+              <button type="button" className="cv-button secondary"
+                onClick={() => void openBomEditor(undefined, undefined, true)} disabled={!report}>
+                Re-verify
+              </button>
+            )}
             <button
               type="button"
               className="cv-button secondary"
@@ -1075,21 +1085,17 @@ function ReportPageInner() {
         </section>
       ) : null}
 
-      {deferredRequests > 0 || digikeyRetryAt ? (
+      {notice ? (
         <section className="cv-card pad" role="status" style={{ marginBottom: 14, background: "#fffbeb", borderColor: "#fde68a" }}>
-          <strong>{capacityDeferred
-            ? "Supplier capacity was reserved or exhausted — re-verify when capacity is available"
-            : digikeyDeferred || digikeyRetryAt
-            ? "DigiKey API quota cooling down — click Re-verify after quota reset for complete 3-distributor coverage"
-            : "Supplier checks were deferred — click Re-verify to refresh the evidence"}</strong>
+          <strong>{notice.kind === "cooldown" ? "DigiKey checks are temporarily paused" : "Supplier evidence may be incomplete"}</strong>
           <p className="cv-card-subtitle">
-            {deferredRequests > 0 ? `${deferredRequests} supplier checks were locally deferred in this saved run. Coverage may be incomplete. ` : ""}
-            {digikeyRetryAt ? `Current local retry time: ${new Date(digikeyRetryAt).toLocaleString()}. ` : ""}
-            {recordedReset ? `DigiKey ${recordedReset.window} reset ${recordedReset.source === "reset_time_header" ? "reported" : "estimated"} for ${new Date(recordedReset.reset_at).toLocaleString()}. ` : ""}
-            Supplier availability and exact matches determine final coverage.
+            {notice.kind === "cooldown"
+              ? `Try re-verifying after ${new Date(notice.until).toLocaleString()}. The saved report remains available.`
+              : "Some supplier checks were deferred when this report was saved. Re-verify to request fresh evidence."}
           </p>
           {!["queued", "waiting"].includes(recoveryState || "") && (
-            <button type="button" className="cv-button secondary" onClick={() => void openBomEditor(undefined, undefined, true)}>
+            <button type="button" className="cv-button secondary" disabled={notice.kind === "cooldown"}
+              onClick={() => void openBomEditor(undefined, undefined, true)}>
               Re-verify
             </button>
           )}
@@ -1109,7 +1115,7 @@ function ReportPageInner() {
         </section>
       ) : null}
 
-      {report?.supplier_pipeline ? (
+      {report?.supplier_pipeline && session.platform_role === "admin" ? (
         <details className="cv-card pad" style={{ marginBottom: 14 }}>
           <summary style={{ cursor: "pointer", fontWeight: 600 }}>Supplier analysis telemetry</summary>
           <p className="cv-card-subtitle" style={{ marginTop: 8 }}>
@@ -1125,7 +1131,7 @@ function ReportPageInner() {
             {digikeyRuntime?.reset_at
               ? `Last recorded DigiKey ${digikeyRuntime.window || "quota"} reset: ${new Date(digikeyRuntime.reset_at).toISOString()} (${digikeyRuntime.source === "reset_time_header" ? "provider timestamp" : "estimated from provider seconds"}).`
               : "No DigiKey provider reset timestamp has been recorded."}
-            {digikeyRetryAt ? ` Local retry allowed after ${new Date(digikeyRetryAt).toISOString()}.` : ""}
+            {digikeyRuntime?.retry_at ? ` Local retry allowed after ${new Date(digikeyRuntime.retry_at).toISOString()}.` : ""}
           </p>
           {Object.entries(report.supplier_pipeline.providers || {}).map(([provider, stages]) => (
             <div key={provider} className="cv-card-subtitle" style={{ marginTop: 6 }}>

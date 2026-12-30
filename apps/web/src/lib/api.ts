@@ -146,6 +146,7 @@ export type Report = AnalyzeSummary & {
   supplier_runtime?: {
     digikey?: {
       retry_at?: string | null;
+      cooldown_until?: string | null;
       reset_at?: string | null;
       observed_at?: string | null;
       window?: string | null;

@@ -205,6 +205,7 @@ class LocalState:
         self.failures = {}
         self.quota_resets = {}
         self.local_until = {}
+        self.provider_until = {}
 
     def get(self, key):
         with self.guard:
@@ -258,7 +259,9 @@ class LocalState:
 
     def defer(self, provider, seconds):
         with self.guard:
-            self.next_at[provider] = max(self.next_at.get(provider, 0), time.monotonic() + seconds)
+            until = time.monotonic() + seconds
+            self.next_at[provider] = max(self.next_at.get(provider, 0), until)
+            self.provider_until[provider] = max(self.provider_until.get(provider, 0), until)
 
     def defer_local(self, provider, seconds):
         with self.guard:
@@ -272,9 +275,12 @@ class LocalState:
 
     def quota_status(self, provider):
         with self.guard:
-            delay = max(0, max(self.next_at.get(provider, 0), self.local_until.get(provider, 0)) - time.monotonic())
-            retry_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
-            return {"retry_at": retry_at.isoformat() if delay > 2 else None,
+            now = time.monotonic()
+            delay = max(0, max(self.next_at.get(provider, 0), self.local_until.get(provider, 0)) - now)
+            cooldown = max(0, max(self.provider_until.get(provider, 0), self.local_until.get(provider, 0)) - now)
+            wall_now = datetime.now(timezone.utc)
+            return {"retry_at": (wall_now + timedelta(seconds=delay)).isoformat() if delay > 2 else None,
+                    "cooldown_until": (wall_now + timedelta(seconds=cooldown)).isoformat() if cooldown > 0 else None,
                     **self.quota_resets.get(provider, {})}
 
     def failure_count(self, provider, failed):
@@ -433,14 +439,16 @@ class PostgresState:
     def quota_status(self, provider):
         with self.query_connection() as conn:
             row = conn.execute("""SELECT CASE WHEN greatest(next_at, local_until) > clock_timestamp() + interval '2 seconds'
-                    THEN greatest(next_at, local_until) END, quota_reset_at, quota_observed_at, quota_window, quota_source
+                    THEN greatest(next_at, local_until) END, quota_reset_at, quota_observed_at, quota_window, quota_source,
+                CASE WHEN greatest(provider_until, local_until) > clock_timestamp() THEN greatest(provider_until, local_until) END
                 FROM cadivor_supplier_pacing WHERE provider=%s""", (provider,)).fetchone()
         if not row:
             return {}
         return {"retry_at": row[0].astimezone(timezone.utc).isoformat() if row[0] else None,
                 "reset_at": row[1].astimezone(timezone.utc).isoformat() if row[1] else None,
                 "observed_at": row[2].astimezone(timezone.utc).isoformat() if row[2] else None,
-                "window": row[3], "source": row[4]}
+                "window": row[3], "source": row[4],
+                "cooldown_until": row[5].astimezone(timezone.utc).isoformat() if row[5] else None}
 
     def failure_count(self, provider, failed):
         with self.query_connection() as conn:
