@@ -970,7 +970,7 @@ function ReportPageInner() {
     .flatMap((stages) => Object.values(stages))
     .reduce((total, counts) => total + (counts.locally_deferred || 0), 0);
   const digikeyRuntime = report?.supplier_runtime?.digikey;
-  const notice = supplierReportNotice(digikeyRuntime?.cooldown_until, deferredRequests, Math.max(noticeNow, Date.now()));
+  const notice = supplierReportNotice(digikeyRuntime?.cooldown_until, deferredRequests, noticeNow);
   const currentDecisionIds = new Set(decisions.map((decision) => String(decision.id || decision.decision_id || "")).filter(Boolean));
   const approvedCurrentAlternates = revisionDecisionRecords.filter((decision) =>
     decision.decision === "approve_alternate"
@@ -985,16 +985,17 @@ function ReportPageInner() {
 
   useEffect(() => {
     const until = Date.parse(digikeyRuntime?.cooldown_until || "");
-    if (!Number.isFinite(until) || until <= Date.now()) return;
+    if (!Number.isFinite(until)) return;
     let active = true;
+    const remaining = until - Date.now();
     const timer = window.setTimeout(() => {
       setNoticeNow(Date.now());
-      if (session && discoveryId) {
+      if (remaining > 0 && session && discoveryId) {
         void fetchReport(discoveryId, session.access_token).then(updated => {
           if (active) setReport(current => String(current?.analysis_id || current?.id) === discoveryId ? updated : current);
         }).catch(() => { /* Keep the saved report available. */ });
       }
-    }, Math.min(until - Date.now() + 250, 2147483647));
+    }, Math.min(Math.max(0, remaining) + 250, 2147483647));
     return () => { active = false; window.clearTimeout(timer); };
   }, [digikeyRuntime?.cooldown_until, session, discoveryId]);
 
