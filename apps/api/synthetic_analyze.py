@@ -662,15 +662,19 @@ def list_reports(*, workspace_id: str) -> list[dict[str, Any]]:
 
 
 def analyses_and_parts(
-    *, workspace_id: str, analysis_id: str | None = None
+    *, workspace_id: str, analysis_id: str | None = None,
+    summary_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Shape persisted reports for Cadivor build_* helpers (workspace-scoped)."""
     from apps.api.workspace_store import WorkspaceAccessError
 
     store = get_store()
     try:
+        options = {"summary_rows": summary_rows} if (
+            summary_rows is not None and getattr(store, "backend", "") == "postgres"
+        ) else {}
         analyses, parts = store.analyses_and_parts(
-            workspace_id=workspace_id, analysis_id=analysis_id
+            workspace_id=workspace_id, analysis_id=analysis_id, **options
         )
     except WorkspaceAccessError:
         raise

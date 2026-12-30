@@ -171,6 +171,7 @@ function ReportPageInner() {
   const [revisionSupplyPlan, setRevisionSupplyPlan] = useState<SupplyMitigationPlan | null>(null);
   const [carriedDecisionLabels, setCarriedDecisionLabels] = useState<Array<{ label: string; mpn: string }>>([]);
   const [decisionHistoryLoaded, setDecisionHistoryLoaded] = useState(false);
+  const [historyRequested, setHistoryRequested] = useState(false);
   const [decisionHistoryError, setDecisionHistoryError] = useState("");
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState<ReportExportFormat | null>(null);
@@ -245,6 +246,7 @@ function ReportPageInner() {
     setDecisionHistoryRecords([]);
     setError("");
     setDecisionHistoryLoaded(false);
+    setHistoryRequested(false);
     setDecisionHistoryError("");
     let currentDecisionHistoryError = "";
     const currentRecordsPromise = listDecisionRecords(session.access_token, params.id)
@@ -280,39 +282,17 @@ function ReportPageInner() {
           }
           if (!active) return;
           setReportRevisions(revisions);
-          const revisionIds = Array.from(new Set([resolvedId, ...revisions.map((revision) => revision.id)].filter(Boolean)));
-          const unavailableRevisions: string[] = [];
-          // Keep historical lookups off the initial dashboard's critical path and
-          // limit concurrency for workspaces with many revisions.
-          await new Promise<void>(resolve => window.setTimeout(resolve, 500));
-          const historyByRevision: DecisionRecord[][] = [];
-          for (let offset = 0; offset < revisionIds.length && active; offset += 3) {
-            const batch = await Promise.all(revisionIds.slice(offset, offset + 3).map(async (revisionId) => {
-              if (revisionId === resolvedId) return currentRecordsPromise;
-              try {
-                const payload = await listDecisionRecords(session.access_token, revisionId);
-                return payload.records || [];
-              } catch {
-                unavailableRevisions.push(revisionId);
-                return [] as DecisionRecord[];
-              }
-            }));
-            historyByRevision.push(...batch);
-          }
+          const currentRecords = await currentRecordsPromise;
           if (!active) return;
-          const uniqueRecords = new Map<string, DecisionRecord>();
-          for (const record of historyByRevision.flat()) {
-            const recordId = String(record.id || record.decision_id || "").trim();
-            if (recordId) uniqueRecords.set(recordId, record);
-          }
-          setDecisionHistoryRecords((current) => {
-            for (const record of current) {
-              const recordId = String(record.id || record.decision_id || "").trim();
-              if (recordId) uniqueRecords.set(recordId, record);
+          setDecisionHistoryRecords(current => {
+            const merged = new Map<string, DecisionRecord>();
+            for (const record of [...currentRecords, ...current]) {
+              const id = String(record.id || record.decision_id || "");
+              if (id) merged.set(id, record);
             }
-            return Array.from(uniqueRecords.values()).sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""));
+            return Array.from(merged.values()).sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""));
           });
-          setDecisionHistoryError(currentDecisionHistoryError || (unavailableRevisions.length ? `Decision history could not load for ${unavailableRevisions.length} prior revision${unavailableRevisions.length === 1 ? "" : "s"}.` : revisionsUnavailable ? "Prior revision history could not load." : ""));
+          setDecisionHistoryError(currentDecisionHistoryError || (revisionsUnavailable ? "Prior revision history could not load." : ""));
           setDecisionHistoryLoaded(true);
         })();
         const riskCounts = getReportRiskCounts(data);
@@ -343,6 +323,38 @@ function ReportPageInner() {
       });
     return () => { active = false; };
   }, [params.id, session]);
+
+  // Fetch older decision records only when the decisions drawer is opened.
+  useEffect(() => {
+    if (!historyRequested || !session || !reportRevisions.length) return;
+    let active = true;
+    const currentId = String(params.id || "");
+    const ids = Array.from(new Set(reportRevisions.map(revision => revision.id))).filter(id => id && id !== currentId);
+    setDecisionHistoryLoaded(false);
+    void (async () => {
+      const records: DecisionRecord[] = [];
+      let failures = 0;
+      for (let offset = 0; offset < ids.length && active; offset += 3) {
+        const batch = await Promise.all(ids.slice(offset, offset + 3).map(async id => {
+          try { return (await listDecisionRecords(session.access_token, id)).records || []; }
+          catch { failures += 1; return [] as DecisionRecord[]; }
+        }));
+        records.push(...batch.flat());
+      }
+      if (!active) return;
+      setDecisionHistoryRecords(current => {
+        const merged = new Map<string, DecisionRecord>();
+        for (const record of [...current, ...records]) {
+          const id = String(record.id || record.decision_id || "");
+          if (id) merged.set(id, record);
+        }
+        return Array.from(merged.values()).sort((a, b) => Date.parse(b.created_at || "") - Date.parse(a.created_at || ""));
+      });
+      if (failures) setDecisionHistoryError(`Decision history could not load for ${failures} prior revision${failures === 1 ? "" : "s"}.`);
+      setDecisionHistoryLoaded(true);
+    })();
+    return () => { active = false; };
+  }, [historyRequested, session, params.id, reportRevisions]);
 
   const discoveryId = String(report?.analysis_id || report?.id || "");
   const discoveryState = report?.alternate_discovery?.status;
@@ -1484,6 +1496,7 @@ function ReportPageInner() {
         <>
           <ReportBentoDashboard
             onRequestFullReport={ensureFullReport}
+            onLoadDecisionHistory={() => setHistoryRequested(true)}
             report={report}
             decisions={decisions}
             decisionHistoryRecords={decisionHistoryRecords}

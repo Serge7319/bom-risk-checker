@@ -2536,6 +2536,21 @@ def design_impact_payload(
     )
 
 
+def _cost_portfolio_summaries(summaries: list[dict[str, Any]], analysis_id: str) -> list[dict[str, Any]]:
+    """Select the latest visible revision per BOM and the explicitly requested revision."""
+    latest: dict[str, dict[str, Any]] = {}
+    for row in sorted(summaries, key=lambda r: str(r.get("created_at") or ""), reverse=True):
+        aid = str(row.get("id") or row.get("analysis_id") or "")
+        key = str(row.get("bom_id") or aid)
+        if aid and key:
+            latest.setdefault(key, row)
+    selected = next((row for row in summaries if str(row.get("id") or row.get("analysis_id") or "") == str(analysis_id)), None)
+    rows = list(latest.values())
+    if selected and all(str(row.get("id") or row.get("analysis_id") or "") != str(analysis_id) for row in rows):
+        rows.append(selected)
+    return rows
+
+
 def cost_optimization_payload(
     *,
     workspace_id: str,
@@ -2579,7 +2594,15 @@ def cost_optimization_payload(
     # an assumption for each included BOM; it never treats those demands as a
     # committed combined purchase.
     try:
-        all_analyses, all_parts = analyses_and_parts(workspace_id=workspace_id)
+        if analysis_id and getattr(store, "backend", "") == "postgres":
+            # Only the latest visible revision of each BOM can contribute to
+            # portfolio pooling. Include an explicitly selected older revision.
+            selected_rows = _cost_portfolio_summaries(list_reports(workspace_id=workspace_id), analysis_id)
+            all_analyses, all_parts = _stored_analyses_and_parts(
+                workspace_id=workspace_id, summary_rows=selected_rows
+            ) if selected_rows else ([], [])
+        else:
+            all_analyses, all_parts = analyses_and_parts(workspace_id=workspace_id)
     except Exception:  # noqa: BLE001 - the selected BOM remains usable if portfolio reads fail
         all_analyses, all_parts = [], []
     all_analyses = customer_visible_analyses(

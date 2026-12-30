@@ -51,6 +51,7 @@ const EMPTY_DECISION_PANEL_ACTIONS: DecisionPanelActionState = {
 type Props = {
   report: Report;
   onRequestFullReport: () => Promise<Report | null>;
+  onLoadDecisionHistory: () => void;
   decisions: DecisionRecord[];
   decisionHistoryRecords: DecisionRecord[];
   decisionHistoryLoaded: boolean;
@@ -236,7 +237,7 @@ function Card({ title, eyebrow, onClick, children, className = "" }: {
 }
 
 export function ReportBentoDashboard(props: Props) {
-  const { report, onRequestFullReport, decisions, decisionHistoryRecords, decisionHistoryLoaded, decisionHistoryError, initialDecisionPanel, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onOpenReport, revisions, onDecisionRecorded } = props;
+  const { report, onRequestFullReport, onLoadDecisionHistory, decisions, decisionHistoryRecords, decisionHistoryLoaded, decisionHistoryError, initialDecisionPanel, accessToken, reviewer, fullTableOpen, onFullTableClose, onExport, onCompareRevisions, onOpenRevision, onOpenReport, revisions, onDecisionRecorded } = props;
   const router = useRouter();
   const [drawer, setDrawer] = useState<DrawerKey | null>(null);
   const [activePart, setActivePart] = useState<Part | null>(null);
@@ -277,6 +278,9 @@ export function ReportBentoDashboard(props: Props) {
     }
     return () => { cancelled = true; };
   }, [accessToken, reportId, report.used_decision_ids, report.applied_decision_ids]);
+  useEffect(() => {
+    if (drawer === "decisions") onLoadDecisionHistory();
+  }, [drawer, onLoadDecisionHistory]);
   useEffect(() => {
     if (!initialDecisionPanel) return;
     let active = true;
