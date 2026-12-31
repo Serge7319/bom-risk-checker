@@ -79,6 +79,139 @@ def _workspace_payload(projection: dict) -> dict:
     return compact
 
 
+def _workspace_summary(workspace: dict) -> dict:
+    """Small initial view. Quotes and engineering decisions are handled by the full view."""
+    from apps.api.procurement_planning import _options
+
+    plans = workspace.get("default_catalog_plans")
+    parts = workspace.get("parts") or []
+    if not isinstance(plans, dict) or any(
+        not isinstance(plans.get(strategy), list) or len(plans[strategy]) != len(parts)
+        for strategy in ("low-cost", "fastest", "resilient")
+    ):
+        return {"requires_full": True}
+    summaries = {}
+    rows = []
+    options = [_options(part) for part in parts]
+    for strategy, selections in plans.items():
+        totals, suppliers = {}, set()
+        ready = 0
+        for selected in selections:
+            if not isinstance(selected, dict):
+                continue
+            currency = selected["currency"]
+            totals[currency] = totals.get(currency, 0) + selected["extendedPrice"]
+            suppliers.add(selected["supplier"].casefold())
+            ready += 1
+        summaries[strategy] = {"ready": ready, "totals": totals, "suppliers": len(suppliers)}
+    for i, part in enumerate(parts):
+        selected = plans["low-cost"][i]
+        offer = None
+        if isinstance(selected, dict):
+            index = selected.get("index")
+            if not isinstance(index, int) or not 0 <= index < len(options[i]):
+                return {"requires_full": True}
+            offer = options[i][index]
+        rows.append({
+            "mpn": part.get("mpn") or part.get("MPN"),
+            "manufacturer": part.get("manufacturer") or part.get("Manufacturer"),
+            "category": part.get("category"), "quantity": part.get("quantity"),
+            "lifecycle": part.get("lifecycle") or part.get("lifecycle_status"),
+            "risk_level": part.get("risk_level"),
+            "offer": ({k: offer.get(k) for k in ("supplier", "currency", "extendedPrice",
+                       "purchaseQuantity", "stock", "leadTimeWeeks")} if offer else None),
+        })
+    return {
+        "requires_full": False, "analysis_id": workspace.get("analysis_id"),
+        "project_name": workspace.get("project_name"), "bom_name": workspace.get("bom_name"),
+        "filename": workspace.get("filename"), "revision": workspace.get("revision"),
+        "gap": workspace.get("gap"), "plans": summaries, "parts": rows,
+    }
+
+
+def get_procurement_summary(store, workspace_id: str, analysis_id: str) -> dict:
+    """Read the small cached view, filling older cache entries without changing their generation."""
+    wid = store._require_workspace(workspace_id)
+    key = _cache_key()
+    with store._connect() as conn:
+        row = conn.execute(
+            """SELECT p.summary_payload,
+                      CASE WHEN p.summary_payload IS NULL THEN p.workspace_payload END AS workspace_payload,
+                      p.generation
+               FROM migration_procurement_projections p
+               JOIN migration_procurement_projection_versions v
+                 ON v.workspace_id=p.workspace_id AND v.analysis_id=p.analysis_id
+                AND v.generation=p.generation
+               WHERE p.workspace_id=%s AND p.analysis_id=%s AND p.cache_key=%s
+                 AND p.valid_until > NOW()""", (wid, analysis_id, key),
+        ).fetchone()
+    if row and row["summary_payload"] is not None:
+        return _decode(row["summary_payload"])
+    if row and row["workspace_payload"] is not None:
+        summary = _workspace_summary(_decode(row["workspace_payload"]))
+        with store._connect() as conn:
+            conn.execute(
+                """UPDATE migration_procurement_projections SET summary_payload=%s::jsonb
+                   WHERE workspace_id=%s AND analysis_id=%s AND generation=%s AND cache_key=%s
+                     AND valid_until > NOW() AND summary_payload IS NULL""",
+                (json.dumps(summary, allow_nan=False), wid, analysis_id, row["generation"], key),
+            )
+        return summary
+    workspace = get_procurement_projection(store, wid, analysis_id, workspace=True)
+    return _workspace_summary(workspace) if workspace.get("ok") else {"requires_full": True}
+
+
+def procurement_summary_context(store, workspace_id: str, requested: str, *, production: bool) -> dict:
+    """Read selector, authorization-scoped overlay presence and warm summary together."""
+    wid = store._require_workspace(workspace_id)
+    with store._connect() as conn:
+        row = conn.execute(
+            """WITH visible AS (
+                 SELECT a.id, coalesce(p.name, a.project_name) AS project_name,
+                        coalesce(b.name, a.bom_name, a.filename) AS bom_name,
+                        a.revision, a.created_at
+                 FROM migration_analyses a
+                 LEFT JOIN migration_projects p ON p.id=a.project_id AND p.workspace_id=a.workspace_id
+                 LEFT JOIN migration_boms b ON b.id=a.bom_id AND b.workspace_id=a.workspace_id
+                 LEFT JOIN migration_portfolio_snapshots s ON s.analysis_id=a.id AND s.workspace_id=a.workspace_id
+                 WHERE a.workspace_id=%s AND (NOT %s OR NOT coalesce(s.internal_fixture, false))
+               ), chosen AS (
+                 SELECT id FROM visible ORDER BY (id=%s) DESC, created_at DESC, id DESC LIMIT 1
+               )
+               SELECT coalesce((SELECT jsonb_agg(jsonb_build_object(
+                   'id', id, 'project_name', project_name, 'bom_name', bom_name, 'revision', revision
+                 ) ORDER BY created_at DESC, id DESC) FROM visible), '[]'::jsonb) AS reports,
+                 (SELECT id FROM chosen) AS selected,
+                 EXISTS(SELECT 1 FROM migration_procurement_quotes q, chosen c
+                   WHERE q.workspace_id=%s AND q.analysis_id=c.id) OR
+                 EXISTS(SELECT 1 FROM migration_decision_records d, chosen c
+                   WHERE d.workspace_id=%s AND d.analysis_id=c.id) OR
+                 EXISTS(SELECT 1 FROM migration_reports r, chosen c
+                   WHERE r.workspace_id=%s AND r.id=c.id AND (
+                     coalesce(r.payload->'used_decision_ids', 'null'::jsonb)
+                       NOT IN ('null'::jsonb, '[]'::jsonb, '{}'::jsonb, '""'::jsonb, 'false'::jsonb, '0'::jsonb)
+                     OR coalesce(r.payload->'applied_decision_ids', 'null'::jsonb)
+                       NOT IN ('null'::jsonb, '[]'::jsonb, '{}'::jsonb, '""'::jsonb, 'false'::jsonb, '0'::jsonb)
+                   )) AS has_overlays,
+                 (SELECT p.summary_payload FROM migration_procurement_projections p
+                    JOIN migration_procurement_projection_versions v
+                      ON v.workspace_id=p.workspace_id AND v.analysis_id=p.analysis_id AND v.generation=p.generation
+                    JOIN chosen c ON c.id=p.analysis_id
+                   WHERE p.workspace_id=%s AND p.cache_key=%s AND p.valid_until > NOW()) AS summary""",
+            (wid, production, requested, wid, wid, wid, wid, _cache_key()),
+        ).fetchone()
+    reports = row["reports"]
+    selected = row["selected"] or ""
+    summary = row["summary"]
+    if selected and row["has_overlays"]:
+        summary = {"requires_full": True}
+    elif selected and summary is None:
+        summary = get_procurement_summary(store, wid, selected)
+    return {"reports": reports, "analysis_id": selected,
+            "requested_analysis_available": not requested or any(r["id"] == requested for r in reports),
+            "summary": summary}
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -214,21 +347,23 @@ def _save(store, workspace_id: str, analysis_id: str, generation: int, key: str,
     from apps.api.json_safe import json_safe
 
     encoded = json.dumps(json_safe(payload), allow_nan=False)
-    workspace_encoded = json.dumps(json_safe(_workspace_payload(payload)), allow_nan=False)
+    workspace = _workspace_payload(payload)
+    workspace_encoded = json.dumps(json_safe(workspace), allow_nan=False)
+    summary_encoded = json.dumps(json_safe(_workspace_summary(workspace)), allow_nan=False)
     with store._connect() as conn:
         result = conn.execute(
             """INSERT INTO migration_procurement_projections
-                 (workspace_id, analysis_id, generation, cache_key, valid_until, payload, workspace_payload)
-               SELECT %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb
+                 (workspace_id, analysis_id, generation, cache_key, valid_until, payload, workspace_payload, summary_payload)
+               SELECT %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb
                FROM migration_procurement_projection_versions v
                WHERE v.workspace_id=%s AND v.analysis_id=%s AND v.generation=%s
                  AND %s > NOW()
                ON CONFLICT (workspace_id, analysis_id) DO UPDATE SET
                  generation=EXCLUDED.generation, cache_key=EXCLUDED.cache_key,
                  valid_until=EXCLUDED.valid_until, payload=EXCLUDED.payload,
-                 workspace_payload=EXCLUDED.workspace_payload, built_at=NOW()
+                 workspace_payload=EXCLUDED.workspace_payload, summary_payload=EXCLUDED.summary_payload, built_at=NOW()
                WHERE migration_procurement_projections.generation <= EXCLUDED.generation""",
-            (workspace_id, analysis_id, generation, key, deadline, encoded, workspace_encoded,
+            (workspace_id, analysis_id, generation, key, deadline, encoded, workspace_encoded, summary_encoded,
              workspace_id, analysis_id, generation, deadline),
         )
         return result.rowcount > 0

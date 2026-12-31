@@ -9,12 +9,15 @@ import { EmptyState } from "@/components/EmptyState";
 import { EvidenceNotice, LoadingCard } from "@/components/GapBanner";
 import { Icon } from "@/components/Icons";
 import { PageHeader, PrimaryLink, SecondaryLink } from "@/components/PageHeader";
+import { ProcurementSummary as ProcurementSummaryView } from "@/components/ProcurementSummary";
 import {
   createProcurementQuote,
   createProcurementQuotesBulk,
   fetchProcurementWorkspace,
+  fetchProcurementSummary,
   fetchApprovedBuyingEvidence,
   type ProcurementQuote,
+  type ProcurementSummary,
 } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import {
@@ -25,7 +28,7 @@ import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type Ref
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
-import { cachedProcurementWorkspace, defaultProcurementAnalysis, rememberProcurementAnalysis } from "@/lib/procurementNavigation";
+import { cachedProcurementSummary, cachedProcurementWorkspace, defaultProcurementAnalysis, rememberProcurementAnalysis } from "@/lib/procurementNavigation";
 
 function analysisLabel(row: Record<string, unknown>) {
   const project = userFacingLabel(row.project_name, "");
@@ -465,11 +468,16 @@ function ProcurementPageInner() {
     ? defaultProcurementAnalysis(session, undefined, (searchParams.get("analysis_id") || "").trim())
     : "";
   const initialWorkspace = session ? cachedProcurementWorkspace(session.access_token, initialId || undefined) : undefined;
+  const initialSummary = session ? cachedProcurementSummary(session.access_token, initialId || undefined) : undefined;
+  const [summary, setSummary] = useState<ProcurementSummary | null>(initialSummary?.summary || null);
+  const [fullRequest, setFullRequest] = useState(Boolean(initialWorkspace?.procurement));
+  const [loadingFull, setLoadingFull] = useState(false);
+  const pendingPart = useRef("");
   const [data, setData] = useState<Record<string, unknown> | null>(() =>
     initialWorkspace?.procurement || null);
   const [reports, setReports] = useState<Array<Record<string, unknown>>>(initialWorkspace?.reports || []);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(!data);
+  const [busy, setBusy] = useState(!data && !initialSummary);
   const [filter, setFilter] = useState("");
   const [orderBuilds, setOrderBuilds] = useState("1");
   const [sourcingPriority, setSourcingPriority] = useState("lowest-cost");
@@ -522,17 +530,35 @@ function ProcurementPageInner() {
     const cached = cachedProcurementWorkspace(session.access_token, preferredId || undefined);
     setReports(cached?.reports || []);
     setSelectedAnalysisId(cached?.analysis_id || preferredId);
-    setData(cached?.procurement || null);
+    setData(fullRequest ? cached?.procurement || null : null);
     setSavedQuotes(cached?.quotes || []);
     setEdrEvidence({ analysisId: cached?.analysis_id || "", records: cached?.records || [], error: "" });
     setRefreshedEdr({ analysisId: "" , error: "" });
     setQuoteError("");
     setQuoteSaved("");
     setError("");
-    setBusy(!cached);
+    const cachedSummary = cachedProcurementSummary(session.access_token, preferredId || undefined);
+    setSummary(fullRequest ? summary : cachedSummary?.summary || null);
+    setBusy(fullRequest ? !cached && !summary : !cachedSummary);
 
-    void fetchProcurementWorkspace(session.access_token, preferredId || undefined)
-      .then((workspace) => {
+    const load = async () => {
+      if (!fullRequest) {
+        const first = await fetchProcurementSummary(session.access_token, preferredId || undefined);
+        if (!active) return;
+        if (!first.summary?.requires_full) {
+          setReports(first.reports || []);
+          setSelectedAnalysisId(first.analysis_id || "");
+          setSummary(first.summary);
+          if (first.analysis_id) rememberProcurementAnalysis(session, first.analysis_id);
+          if (requestedAnalysisId && !first.requested_analysis_available) {
+            router.replace(first.analysis_id ? `/procurement?analysis_id=${encodeURIComponent(first.analysis_id)}` : "/procurement");
+          }
+          return;
+        }
+      }
+      const workspace = await fetchProcurementWorkspace(session.access_token, preferredId || undefined);
+      if (!active) return;
+      {
         if (!active) return;
         setReports(workspace.reports || []);
         setSelectedAnalysisId(workspace.analysis_id || "");
@@ -550,14 +576,21 @@ function ProcurementPageInner() {
         }
         setError(procurement?.ok === false
           ? String(procurement.gap || "Procurement could not load that analysis.") : "");
-      })
+      }
+    };
+    void load()
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Procurement data could not be loaded.");
+        if (active) {
+          setError(err instanceof Error ? err.message : "Procurement data could not be loaded.");
+          if (fullRequest) setFullRequest(false);
+        }
       })
-      .finally(() => { if (active) setBusy(false); });
+      .finally(() => { if (active) { setBusy(false); setLoadingFull(false); } });
 
     return () => { active = false; };
-  }, [session, requestedAnalysisId, router]);
+  // Summary state is intentionally excluded to avoid reloading after a response.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, requestedAnalysisId, router, fullRequest]);
 
   const allParts = useMemo(
     () => (((data?.parts || []) as Array<Record<string, unknown>>) || []),
@@ -1299,7 +1332,25 @@ function ProcurementPageInner() {
     }
   }
 
-  useReleaseTiming("/procurement", Boolean(data) && !busy);
+  useEffect(() => {
+    if (!data || !pendingPart.current) return;
+    const key = pendingPart.current;
+    pendingPart.current = "";
+    const part = ((data.parts || []) as Array<Record<string, unknown>>).find(p => partKey(p) === key);
+    if (part) openOffersDrawer(part);
+    // The drawer is opened once after the full workspace arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
+  function openFullWorkspace(action?: { part?: Record<string, unknown>; strategy?: string; builds?: string }) {
+    if (action?.part) pendingPart.current = partKey(action.part);
+    if (action?.strategy) setSourcingPriority(action.strategy === "low-cost" ? "lowest-cost" : action.strategy);
+    if (action?.builds) setOrderBuilds(action.builds);
+    setLoadingFull(true);
+    setFullRequest(true);
+  }
+
+  useReleaseTiming("/procurement", Boolean(data || summary) && !busy);
 
   if (!session) return null;
 
@@ -1318,9 +1369,18 @@ function ProcurementPageInner() {
           </div>
         }
       />
-      {<EvidenceNotice gap={data?.gap} />}
+      {<EvidenceNotice gap={data?.gap || summary?.gap} />}
       {busy ? <LoadingCard label="Loading procurement coverage…" /> : null}
       {error ? <div className="cv-error">{error}</div> : null}
+      {!busy && !data && summary ? (
+        <ProcurementSummaryView summary={summary} reports={reports} analysisId={selectedAnalysisId}
+          loading={loadingFull} onOpen={openFullWorkspace} onAnalysis={id => {
+            setFullRequest(false);
+            setSummary(null);
+            setLinePage(0);
+            router.replace(id ? "/procurement?analysis_id=" + encodeURIComponent(id) : "/procurement");
+          }} />
+      ) : null}
       {!busy && data ? (
         <>
           <div className="cv-cost-toolbar cv-card pad" aria-label="Procurement controls">
@@ -1658,7 +1718,7 @@ function ProcurementPageInner() {
         </>
       ) : null}
 
-      {!busy && !data ? (
+      {!busy && !data && !summary ? (
         <EmptyState
           icon="procure"
           title={reports.length ? "Select a saved BOM to begin" : "Analyze a BOM to start"}

@@ -47,6 +47,7 @@ _VERIFY_INFLIGHT: dict[str, Future] = {}
 _MFA_FACTOR_CACHE_TTL_SECONDS = 5
 _MFA_FACTOR_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MFA_FACTOR_CACHE_LOCK = threading.RLock()
+_AUTH_HTTP = threading.local()
 
 
 def supabase_url() -> str:
@@ -589,12 +590,51 @@ def admin_runtime_access(access_token: str) -> dict[str, Any]:
 def require_active_account(access_token: str) -> dict[str, Any]:
     """Reject suspended accounts and return their trusted runtime state."""
     access = admin_runtime_access(access_token)
+    return _check_active_access(access)
+
+
+def _check_active_access(access: dict[str, Any]) -> dict[str, Any]:
     status = str(access.get("account_status") or "").strip().lower()
     if status == "suspended":
         raise AuthError("This account is suspended. Contact Cadivor support for help.", 403)
     if status != "active":
         raise AuthError("Account access could not be verified.", 503)
     return access
+
+
+def _workspace_auth_request(method: str, path: str, token: str) -> Any:
+    """Reuse TLS connections without sharing mutable user headers between requests."""
+    import requests
+
+    url, key = _require_configured()
+    session = getattr(_AUTH_HTTP, "session", None)
+    if session is None:
+        session = requests.Session()
+        _AUTH_HTTP.session = session
+    try:
+        session.cookies.clear()
+        response = session.request(
+            method, url.rstrip("/") + path,
+            headers={"apikey": key, "Authorization": "Bearer " + token, "Accept": "application/json"},
+            timeout=(3.05, 10), allow_redirects=False,
+            **({"json": {}} if method == "POST" else {}),
+        )
+        if response.status_code in (401, 403):
+            raise AuthError("Invalid token", 401)
+        if response.status_code != 200:
+            raise ValueError("Auth provider rejected request")
+        return response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise AuthError("Workspace authentication could not be verified.", 503) from exc
+    finally:
+        session.cookies.clear()
+
+
+def _workspace_runtime_access(access_token: str) -> dict[str, Any]:
+    rows = _workspace_auth_request("POST", "/rest/v1/rpc/cadivor_admin_runtime_access", access_token)
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict) or not isinstance(rows[0].get("maintenance_mode"), bool):
+        raise AuthError("Platform availability could not be verified.", 503)
+    return _check_active_access(rows[0])
 
 
 def admin_platform_overview(access_token: str) -> dict[str, Any]:
@@ -1313,12 +1353,14 @@ def logout(access_token: str) -> None:
         pass
 
 
-def _start_runtime_access(access_token: str) -> Future | None:
+def _start_runtime_access(access_token: str, *, pooled_http: bool = False) -> Future | None:
     """Overlap the read-only account check with the identity query when capacity permits."""
     if not _AUTH_READ_SLOTS.acquire(blocking=False):
         return None
     try:
-        future = _AUTH_READ_EXECUTOR.submit(require_active_account, access_token)
+        future = _AUTH_READ_EXECUTOR.submit(
+            _workspace_runtime_access if pooled_http else require_active_account, access_token
+        )
     except BaseException:
         _AUTH_READ_SLOTS.release()
         raise
@@ -1329,13 +1371,14 @@ def _start_runtime_access(access_token: str) -> Future | None:
 def resolve_bearer(
     access_token: str, *, timings: dict[str, float] | None = None, home_read_only: bool = False,
     on_home_workspace_verified: Callable[[str], None] | None = None,
+    pooled_http: bool = False,
 ) -> AuthContext:
     # Share only concurrent verification of the same bearer. No successful
     # authentication result is reused after the verification completes.
     if on_home_workspace_verified:
         return _resolve_bearer_uncached(access_token, timings=timings, home_read_only=home_read_only,
-                                       on_home_workspace_verified=on_home_workspace_verified)
-    key = ("read:" if home_read_only else "full:") + _token_fingerprint(access_token)
+                                       on_home_workspace_verified=on_home_workspace_verified, pooled_http=pooled_http)
+    key = ("workspace:" if pooled_http else "read:" if home_read_only else "full:") + _token_fingerprint(access_token)
     with _VERIFY_LOCK:
         future = _VERIFY_INFLIGHT.get(key)
         leader = future is None
@@ -1347,7 +1390,7 @@ def resolve_bearer(
     if leader:
         measured: dict[str, float] = {}
         try:
-            result = _resolve_bearer_uncached(access_token, timings=measured, home_read_only=home_read_only)
+            result = _resolve_bearer_uncached(access_token, timings=measured, home_read_only=home_read_only, pooled_http=pooled_http)
             future.set_result((result, measured))
         except BaseException as exc:
             future.set_exception(exc)
@@ -1367,6 +1410,7 @@ def resolve_bearer(
 def _resolve_bearer_uncached(
     access_token: str, *, timings: dict[str, float] | None = None, home_read_only: bool = False,
     on_home_workspace_verified: Callable[[str], None] | None = None,
+    pooled_http: bool = False,
 ) -> AuthContext:
     started = time.perf_counter()
     def mark(name: str, since: float) -> None:
@@ -1383,17 +1427,22 @@ def _resolve_bearer_uncached(
     # The account-state RPC is read-only and independently validates the
     # bearer. Overlap it with get_user on all protected reads. Its result is
     # never used until user, MFA and revocation checks pass.
-    runtime_future = _start_runtime_access(access_token) if callable(read_snapshot) else None
-    client = _client()
+    runtime_future = (_start_runtime_access(access_token, pooled_http=True) if pooled_http
+                      else _start_runtime_access(access_token)) if callable(read_snapshot) else None
     auth_started = time.perf_counter()
     try:
-        response = client.auth.get_user(access_token)
+        if pooled_http:
+            user = _workspace_auth_request("GET", "/auth/v1/user", access_token)
+        else:
+            response = _client().auth.get_user(access_token)
+            user = getattr(response, "user", None) or (
+                response.get("user") if isinstance(response, dict) else None
+            )
+    except AuthError:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise AuthError("Invalid token") from exc
     mark("supabase_user", auth_started)
-    user = getattr(response, "user", None) or (
-        response.get("user") if isinstance(response, dict) else None
-    )
     if user is None:
         raise AuthError("Invalid token")
     user_id, email = _user_payload(user)
@@ -1421,7 +1470,9 @@ def _resolve_bearer_uncached(
     # verified the token. Membership provisioning still follows the active check.
     entitlements_future = None if home_read_only else _start_entitlements(access_token)
     account_started = time.perf_counter()
-    runtime_access = runtime_future.result() if runtime_future else require_active_account(access_token)
+    runtime_access = runtime_future.result() if runtime_future else (
+        _workspace_runtime_access(access_token) if pooled_http else require_active_account(access_token)
+    )
     mark("account_wait", account_started)
     # Home reads do not use plan entitlements. Maintenance bypass still requires
     # the authoritative billing role, so resolve it whenever maintenance is on.
