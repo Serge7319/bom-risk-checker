@@ -48,7 +48,7 @@ test("workspace proxy requires a bearer and preserves private responses and timi
   let calls = 0;
   const { workspaceRead } = loadModule("../src/lib/workspaceReadProxy.ts", {
     process: { env: { CADIVOR_INTERNAL_API_BASE: "http://api.railway.internal", NEXT_PUBLIC_API_BASE: "https://api.example.com" } },
-    Response, Headers, AbortSignal, URL,
+    Response, Headers, AbortSignal, URL, performance,
     fetch: async (url, options) => {
       calls++;
       assert.equal(url, "http://api.railway.internal/report-directory");
@@ -60,6 +60,25 @@ test("workspace proxy requires a bearer and preserves private responses and timi
   assert.equal(calls, 0);
   const response = await workspaceRead(new Request("https://app.example", { headers: { Authorization: "Bearer abc.def" } }), "/report-directory");
   assert.equal(response.headers.get("Cache-Control"), "private, no-store");
-  assert.equal(response.headers.get("Server-Timing"), "auth_ms;dur=12");
+  assert.match(response.headers.get("Server-Timing"), /^auth_ms;dur=12, proxy_upstream;dur=[\d.]+, proxy_route;desc="internal"$/);
   assert.equal(await response.text(), '{"ok":true}');
+});
+
+test("workspace proxy labels public fallback after internal transport failure", async () => {
+  const calls = [];
+  const { workspaceRead } = loadModule("../src/lib/workspaceReadProxy.ts", {
+    process: { env: { CADIVOR_INTERNAL_API_BASE: "http://api.railway.internal", NEXT_PUBLIC_API_BASE: "https://api.example.com" } },
+    Response, Headers, AbortSignal, URL, performance,
+    fetch: async (url) => {
+      calls.push(url);
+      if (url.startsWith("http://")) throw Error("unavailable");
+      return new Response('{"ok":true}', { headers: { "Server-Timing": "app;dur=10" } });
+    },
+  });
+  const response = await workspaceRead(new Request("https://app.example", {
+    headers: { Authorization: "Bearer abc.def" },
+  }), "/report-directory");
+  assert.deepEqual(calls, ["http://api.railway.internal/report-directory", "https://api.example.com/report-directory"]);
+  assert.match(response.headers.get("Server-Timing"), /proxy_route;desc="public"/);
+  assert.equal(response.headers.get("Cache-Control"), "private, no-store");
 });
