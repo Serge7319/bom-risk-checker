@@ -55,6 +55,44 @@ export function canUseBuyingOffer(line: Pick<BasketLine, "eligible" | "riskOverr
     && usableOffer(offer);
 }
 
+/** Restore a saved one-build catalog plan only when its offers still match. */
+export function restoreCatalogPlan(
+  lines: BasketLine[], strategy: BuyingStrategy, selections: unknown,
+): BasketPlan | null {
+  if (!Array.isArray(selections) || selections.length !== lines.length
+    || new Set(lines.map(line => line.key)).size !== lines.length) return null;
+  const offers = new Map<string, BasketOffer>();
+  const suppliers = new Set<string>();
+  const totals: Record<string, number> = {};
+  let maxLead: number | null = null, leadComplete = true, backedUp = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const usable = line.options.filter(o => canUseBuyingOffer(line, o));
+    const names = new Set(usable.map(o => o.supplier.trim().toLowerCase()));
+    if (names.size >= 2) backedUp++;
+    for (const name of names) suppliers.add(name);
+    const selected = selections[i];
+    if (selected == null) {
+      if (usable.length) return null;
+      continue;
+    }
+    if (typeof selected !== "object" || !Number.isInteger(selected.index)) return null;
+    const offer = line.options[selected.index];
+    if (!offer || !canUseBuyingOffer(line, offer)
+      || offer.supplier !== selected.supplier || offer.currency !== selected.currency
+      || offer.extendedPrice !== selected.extendedPrice || offer.purchaseQuantity !== selected.purchaseQuantity
+      || (offer.sourceUrl || "") !== selected.sourceUrl || (offer.quoteReference || "") !== selected.quoteReference) return null;
+    offers.set(line.key, offer);
+    totals[offer.currency] = (totals[offer.currency] || 0) + (offer.extendedPrice || 0);
+    if (!offer.leadTimeVerified || offer.leadTimeWeeks === null) leadComplete = false;
+    else maxLead = Math.max(maxLead ?? 0, offer.leadTimeWeeks);
+  }
+  // The planner reports the number of assigned suppliers.
+  const assigned = new Set([...offers.values()].map(o => o.supplier.trim().toLowerCase()));
+  return { strategy, offers, ready: offers.size, suppliers: assigned.size, totals, maxLead,
+    leadComplete, backedUp, consolidationExact: suppliers.size <= 12 };
+}
+
 const supplierKey = (offer: BasketOffer) => offer.supplier.trim().toLowerCase();
 const lead = (offer: BasketOffer) => offer.leadTimeVerified ? offer.leadTimeWeeks ?? Infinity : Infinity;
 

@@ -27,20 +27,20 @@ def test_workspace_bundle_authorizes_once_and_selects_only_visible_ids(monkeypat
     response = main.procurement_workspace_get.__wrapped__(request)
     body = json.loads(response.body)
     assert response.headers["cache-control"] == "private, no-store"
-    assert body["analysis_id"] == "b" and body["procurement"]["parts"] == [{"mpn": "ABC", "supplier_offers": []}]
+    assert body["analysis_id"] == "b" and body["procurement"]["parts"] == [{"mpn": "ABC"}]
     assert body["quotes"] == [{"id": "quote"}] and body["records"] == [{"id": "decision"}]
     store.list_procurement_quotes.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
     store.list_decision_records.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
     auth.assert_called_once_with(request, skip_entitlements=True, workspace_read_only=True)
     store.list_procurement_analyses.assert_called_once_with(workspace_id="verified-workspace", production=main.is_production_runtime())
-    projection.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
+    projection.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b", workspace_view=True)
 
     projection.reset_mock()
     request.query_params["analysis_id"] = "other-workspace"
     body = json.loads(main.procurement_workspace_get.__wrapped__(request).body)
     assert body["requested_analysis_available"] is False
     assert body["analysis_id"] == "a"
-    projection.assert_called_once_with(workspace_id="verified-workspace", analysis_id="a")
+    projection.assert_called_once_with(workspace_id="verified-workspace", analysis_id="a", workspace_view=True)
 
 
 def test_workspace_bundle_denied_and_empty(monkeypatch):
