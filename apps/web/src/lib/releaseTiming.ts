@@ -15,6 +15,31 @@ function enabled(): boolean {
   }
 }
 
+// Record only timing values and route categories, never report IDs or tokens.
+function workspaceReadTimings(since = 0) {
+  const metrics = new Set(["auth_ms", "auth_supabase_user", "auth_runtime_check", "auth_identity",
+    "auth_account_wait", "auth_membership", "auth_total", "db_query_ms", "db_checkout",
+    "compute_ms", "app", "proxy_upstream"]);
+  return (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+    .filter(entry => {
+      if (entry.startTime < since) return false;
+      const pathname = new URL(entry.name).pathname;
+      return ["/api/procurement-summary", "/api/report-directory", "/api/report-summary"].includes(pathname);
+    })
+    .map(entry => {
+      const pathname = new URL(entry.name).pathname;
+      const route = pathname === "/api/procurement-summary" ? "procurement" :
+        pathname === "/api/report-directory" ? "directory" : "report";
+      return {
+        route, startMs: Math.round(entry.startTime), endMs: Math.round(entry.responseEnd),
+        durationMs: Math.round(entry.duration),
+        proxyRoute: (entry.serverTiming || []).find(item => item.name === "proxy_route")?.description || null,
+        serverTiming: Object.fromEntries((entry.serverTiming || []).filter(item => metrics.has(item.name))
+          .map(item => [item.name, Math.round(item.duration)])),
+      };
+    });
+}
+
 export function markSidebarNavigation(path: string): void {
   if (!enabled() || window.location.pathname === path) return;
   for (const entry of performance.getEntriesByType("mark")) {
@@ -38,6 +63,7 @@ export function useReleaseTiming(path: string, ready: boolean): void {
         if (mark) {
           console.info("[cadivor-release-timing]", JSON.stringify({
             kind: "sidebar", path, readyMs: Math.round(performance.now() - mark.startTime),
+            workspaceReads: workspaceReadTimings(mark.startTime),
           }));
           performance.clearMarks(markName);
         } else if (navigation && new URL(navigation.name).pathname === path) {
@@ -58,20 +84,7 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           const serverTiming = Object.fromEntries((homeResource?.serverTiming || [])
             .filter(entry => ["supabase_user", "identity", "account_wait", "membership", "billing_wait", "auth_total", "dashboard_db", "dashboard_data"].includes(entry.name))
             .map(entry => [entry.name, Math.round(entry.duration)]));
-          const workspaceReads = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
-            .filter(entry => {
-              const pathname = new URL(entry.name).pathname;
-              return pathname === "/api/procurement-summary" || pathname === "/api/report-directory" ||
-                pathname === "/api/report-summary" || pathname === "/report-directory" ||
-                pathname.startsWith("/tools/procurement/workspace") || /^\/reports\/[^/]+\/summary$/.test(pathname);
-            })
-            .map(entry => ({
-              startMs: Math.round(entry.startTime), endMs: Math.round(entry.responseEnd),
-              durationMs: Math.round(entry.duration),
-              serverTiming: Object.fromEntries((entry.serverTiming || [])
-                .filter(item => ["auth_ms", "db_query_ms", "compute_ms", "app"].includes(item.name))
-                .map(item => [item.name, Math.round(item.duration)])),
-            }));
+          const workspaceReads = workspaceReadTimings();
           const measurement = {
             kind: "document", path, readyMs, workspaceReads,
             homeFetchMs: fetchStart != null && fetchHeaders != null ? Math.round(fetchHeaders - fetchStart) : null,
