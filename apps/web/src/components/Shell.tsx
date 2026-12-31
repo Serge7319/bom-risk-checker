@@ -23,7 +23,6 @@ import { workspaceDisplayName } from "@/lib/display";
 import { NAV_GROUPS, SIDEBAR_GROUPS } from "@/lib/routes";
 import styles from "./ShellSidebar.module.css";
 import { markSidebarNavigation } from "@/lib/releaseTiming";
-import { warmDefaultProcurement } from "@/lib/procurementNavigation";
 import { afterHomeReady } from "@/lib/supabaseLoader";
 import { useQueryClient } from "@tanstack/react-query";
 import { workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
@@ -186,16 +185,6 @@ export function Shell({
       }
     });
   }, [pathname, router]);
-
-  useEffect(() => {
-    // Keep the default buying plan ready for repeat sidebar visits without
-    // competing with the first Home render.
-    return afterHomeReady(() => {
-      // Start immediately after Home is usable. An in-flight request remains
-      // available to the next route even if the user navigates away.
-      if (pathname !== "/procurement") void warmDefaultProcurement(session).catch(() => undefined);
-    });
-  }, [pathname, session]);
 
   useEffect(() => {
     // Home owns the initial critical request. Warm other views after leaving it.
