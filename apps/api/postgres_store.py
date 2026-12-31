@@ -6,6 +6,7 @@ separate from the existing Streamlit app's saved-BOM data.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -444,6 +445,7 @@ class PostgresWorkspaceStore:
                     raise WorkspaceAccessError(
                         f"analysis {analysis_id} could not be saved for workspace {wid}"
                     )
+                self._try_refresh_bento_summary(conn, analysis_id, wid)
                 conn.execute(
                     """
                     UPDATE migration_revisions
@@ -546,6 +548,72 @@ class PostgresWorkspaceStore:
                                (wid,)).fetchone()
             return int(row["generation"]) if row else 0
 
+    def _refresh_bento_summary(self, conn, analysis_id: str, wid: str) -> dict | None:
+        from apps.api.bento_summary import build_bento_summary, summary_is_current
+        from apps.api.decision_risk import apply_decision_risk
+        from apps.api.evidence_contract import annotate_report_parts
+
+        # Serialize rebuilds with report and decision invalidation on this row.
+        row = conn.execute(
+            "SELECT display_name, bento_summary FROM migration_analyses "
+            "WHERE id=%s AND workspace_id=%s FOR UPDATE", (analysis_id, wid),
+        ).fetchone()
+        if not row:
+            return None
+        cached = row["bento_summary"]
+        if isinstance(cached, str):
+            cached = json.loads(cached)
+        if isinstance(cached, dict) and summary_is_current(cached):
+            return cached
+        source = conn.execute(
+            "SELECT payload FROM migration_reports WHERE id=%s AND workspace_id=%s", (analysis_id, wid)
+        ).fetchone()
+        if not source:
+            return None
+        report = source["payload"]
+        if isinstance(report, str):
+            report = json.loads(report)
+        report = dict(report)
+        if row["display_name"]:
+            report["display_name"] = row["display_name"]
+        decisions = conn.execute(
+            "SELECT payload FROM migration_decision_records WHERE analysis_id=%s AND workspace_id=%s "
+            "ORDER BY created_at DESC", (analysis_id, wid),
+        ).fetchall()
+        records = [json.loads(d["payload"]) if isinstance(d["payload"], str) else d["payload"] for d in decisions]
+        summary = build_bento_summary(apply_decision_risk(annotate_report_parts(report), records, analysis_id))
+        encoded = json.dumps(json_safe(summary), allow_nan=False)
+        conn.execute(
+            "UPDATE migration_analyses SET bento_summary=%s::jsonb WHERE id=%s AND workspace_id=%s",
+            (encoded, analysis_id, wid),
+        )
+        return summary
+
+    def _try_refresh_bento_summary(self, conn, analysis_id: str, wid: str) -> None:
+        # A projection failure must not prevent saving the underlying report.
+        try:
+            with conn.transaction():
+                self._refresh_bento_summary(conn, analysis_id, wid)
+        except Exception:
+            logging.exception("Could not refresh Bento summary for analysis %s", analysis_id)
+
+    def get_bento_summary(self, analysis_id: str, *, workspace_id: str) -> dict | None:
+        from apps.api.bento_summary import summary_is_current
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT bento_summary FROM migration_analyses WHERE id=%s AND workspace_id=%s",
+                (analysis_id, wid),
+            ).fetchone()
+            if not row:
+                return None
+            cached = row["bento_summary"]
+            if isinstance(cached, str):
+                cached = json.loads(cached)
+            if isinstance(cached, dict) and summary_is_current(cached):
+                return cached
+            return self._refresh_bento_summary(conn, analysis_id, wid)
+
     def get_dashboard_preview(self, analysis_id: str, *, workspace_id: str, generation: int) -> dict | None:
         wid = self._require_workspace(workspace_id)
         with self._connect() as conn:
@@ -598,6 +666,13 @@ class PostgresWorkspaceStore:
             if row.get("display_name"):
                 result["display_name"] = row["display_name"]
             return result
+
+    @staticmethod
+    def _report_exists(conn, analysis_id: str, wid: str) -> bool:
+        row = conn.execute("SELECT workspace_id FROM migration_reports WHERE id=%s", (analysis_id,)).fetchone()
+        if row and row["workspace_id"] != wid:
+            raise WorkspaceAccessError(f"analysis {analysis_id} is not in workspace {wid}")
+        return bool(row)
 
     def rename_report_display(self, analysis_id: str, *, workspace_id: str, name: str) -> dict[str, Any] | None:
         wid = self._require_workspace(workspace_id)
@@ -959,6 +1034,8 @@ class PostgresWorkspaceStore:
                         json.dumps(saved),
                     ),
                 )
+                if analysis_id:
+                    self._try_refresh_bento_summary(conn, analysis_id, wid)
                 conn.commit()
             return saved
 
@@ -1075,9 +1152,11 @@ class PostgresWorkspaceStore:
     ) -> list[dict[str, Any]]:
         wid = self._require_workspace(workspace_id)
         aid = str(analysis_id or "").strip()
-        if not aid or not self.get_report(aid, workspace_id=wid):
+        if not aid:
             return []
         with self._connect() as conn:
+            if not self._report_exists(conn, aid, wid):
+                return []
             rows = conn.execute(
                 """
                 SELECT payload FROM migration_cost_decisions
@@ -1129,9 +1208,11 @@ class PostgresWorkspaceStore:
     ) -> list[dict[str, Any]]:
         wid = self._require_workspace(workspace_id)
         aid = str(analysis_id or "").strip()
-        if not aid or not self.get_report(aid, workspace_id=wid):
+        if not aid:
             return []
         with self._connect() as conn:
+            if not self._report_exists(conn, aid, wid):
+                return []
             rows = conn.execute(
                 """
                 SELECT payload FROM migration_supply_scenarios

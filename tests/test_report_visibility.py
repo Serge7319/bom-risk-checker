@@ -219,9 +219,10 @@ def test_production_direct_report_route_hides_internal_fixture(monkeypatch):
         },
     )
     monkeypatch.setattr(main, "is_production_runtime", lambda: True)
+    monkeypatch.setattr(main, "get_store", lambda: SimpleNamespace(backend="file"))
 
     response = asyncio.run(
-        main.reports_get(SimpleNamespace(path_params={"analysis_id": "qa"}))
+        main.reports_get(SimpleNamespace(path_params={"analysis_id": "qa"}, query_params={}))
     )
 
     assert response.status_code == 404

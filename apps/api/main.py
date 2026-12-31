@@ -21,7 +21,7 @@ from collections.abc import Callable, Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import partial, wraps
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 from urllib.parse import urlsplit
@@ -2079,6 +2079,31 @@ def _attach_supplier_runtime(report: dict) -> dict:
 
 
 @offload_sync_handler
+def report_summary_get(request: Request) -> JSONResponse:
+    ctx, denied = _auth_context(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    analysis_id = request.path_params["analysis_id"]
+    store = get_store()
+    try:
+        if getattr(store, "backend", "") == "postgres":
+            summary = store.get_bento_summary(analysis_id, workspace_id=ctx["workspace_id"])
+        else:
+            from apps.api.bento_summary import build_bento_summary
+            report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
+            summary = build_bento_summary(annotate_with_decisions(
+                report, store, ctx["workspace_id"], analysis_id
+            )) if report else None
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found"}, 404)
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    if not summary or (is_production_runtime() and is_internal_test_fixture_analysis(summary)):
+        return _json({"detail": "Report not found"}, 404)
+    return _json(_attach_supplier_runtime(summary))
+
+
+@offload_sync_handler
 def reports_get(request: Request) -> JSONResponse:
     ctx, denied = _auth_context(request)
     if denied or not ctx:
@@ -2086,6 +2111,27 @@ def reports_get(request: Request) -> JSONResponse:
     analysis_id = request.path_params["analysis_id"]
     dashboard = request.query_params.get("view") == "dashboard"
     store = get_store()
+    if not dashboard:
+        # Release the database connection before the CPU-heavy evidence projection.
+        # Auth uses Supabase's separate service and has already completed.
+        try:
+            scope = store.read_session() if getattr(store, "backend", "") == "postgres" else nullcontext()
+            with scope:
+                report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
+                if not report:
+                    return _json({"detail": "Report not found"}, 404)
+                records = store.list_decision_records(workspace_id=ctx["workspace_id"], analysis_id=analysis_id)
+                scenarios = store.list_supply_scenarios(workspace_id=ctx["workspace_id"], analysis_id=analysis_id)
+                costs = store.list_cost_decisions(workspace_id=ctx["workspace_id"], analysis_id=analysis_id)
+            from apps.api.decision_risk import apply_decision_risk
+            from apps.api.evidence_contract import annotate_report_parts
+            enriched = apply_decision_risk(annotate_report_parts(report), records, analysis_id)
+            enriched.update(supply_scenarios=scenarios, cost_decisions=costs)
+            return _json(_attach_supplier_runtime(enriched))
+        except WorkspaceAccessError:
+            return _json({"detail": "Report not found"}, 404)
+        except PersistenceNotConfiguredError as exc:
+            return _json({"detail": str(exc)}, 503)
     generation = None
     if dashboard and getattr(store, "backend", "") == "postgres":
         generation = store.dashboard_preview_generation(workspace_id=ctx["workspace_id"])
@@ -9296,6 +9342,7 @@ app = Starlette(
         Route("/report-presets/{preset_id}", report_preset_delete, methods=["DELETE"]),
         Route("/reports/{analysis_id}/export.csv", reports_csv_get, methods=["GET"]),
         Route("/reports/{analysis_id}/revisions", reports_revisions_get, methods=["GET"]),
+        Route("/reports/{analysis_id}/summary", report_summary_get, methods=["GET"]),
         Route("/reports/{analysis_id}/discovery-status", report_discovery_status_get, methods=["GET"]),
         Route("/reports/{analysis_id}/build", reports_build_post, methods=["POST"]),
         Route("/reports/{analysis_id}/export/{file_format}", reports_export, methods=["GET"]),
