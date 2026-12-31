@@ -23,13 +23,13 @@ test("report bootstrap starts only a matching signed-in read and consumes it onc
   runInNewContext(reportBootstrapScript, context);
   assert.equal(calls[0][0], "/api/report-summary?id=report-1");
   assert.equal(calls[0][1].headers.Authorization, "Bearer " + token);
-  const module = loadModule("../src/lib/reportBootstrap.ts", { window, Date });
-  assert.equal(await module.takeReportBootstrap(token, "/reports/report-1/summary") instanceof Object, true);
-  assert.equal(module.takeReportBootstrap(token, "/reports/report-1/summary"), null);
+  const bootstrapModule = loadModule("../src/lib/reportBootstrap.ts", { window, Date });
+  assert.equal(await bootstrapModule.takeReportBootstrap(token, "/reports/report-1/summary") instanceof Object, true);
+  assert.equal(bootstrapModule.takeReportBootstrap(token, "/reports/report-1/summary"), null);
   runInNewContext(reportBootstrapScript, { ...context, location: { pathname: "/reports/../admin" } });
   assert.equal(calls.length, 1);
   runInNewContext(reportBootstrapScript, context);
-  assert.equal(module.takeReportBootstrap("another-token", "/reports/report-1/summary"), null);
+  assert.equal(bootstrapModule.takeReportBootstrap("another-token", "/reports/report-1/summary"), null);
 });
 
 test("expired and mismatched sessions do not start report reads", () => {
