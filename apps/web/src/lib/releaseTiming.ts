@@ -139,3 +139,30 @@ export function useHomeSummaryTiming(ready: boolean): void {
     return () => { window.cancelAnimationFrame(first); window.cancelAnimationFrame(second); };
   }, [ready]);
 }
+
+/** Track an on-demand detail view separately from the initial page render. */
+export function markWorkspaceDetailOpen(view: string): void {
+  if (!enabled()) return;
+  const name = "cadivor:detail:" + view;
+  performance.clearMarks(name);
+  performance.mark(name);
+}
+
+export function useWorkspaceDetailTiming(view: string, ready: boolean): void {
+  useLayoutEffect(() => {
+    if (!ready || !enabled()) return;
+    const name = "cadivor:detail:" + view;
+    const mark = performance.getEntriesByName(name, "mark").at(-1);
+    if (!mark) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        console.info("[cadivor-release-timing]", JSON.stringify({
+          kind: "detail", view, readyMs: Math.round(performance.now() - mark.startTime),
+        }));
+        performance.clearMarks(name);
+      });
+    });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [view, ready]);
+}
