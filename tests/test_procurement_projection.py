@@ -90,6 +90,23 @@ class ProcurementProjectionPostgresTests(unittest.TestCase):
         self.assertIn("sql_01;dur=", response.headers["server-timing"])
         self.assertNotIn("migration_reports", response.headers["server-timing"])
 
+    def test_workspace_reads_persisted_compact_view_and_rebuilds_on_change(self):
+        from apps.api.procurement_projection import get_procurement_projection
+        full = {"ok": True, "parts": [{"mpn": "ABC", "manufacturer": "Test",
+                "quantity": 1, "evidence": {"large": "detail" * 1000}, "supplier_offers": []}]}
+        with patch("apps.api.migration_tools._build_procurement_payload", return_value=full) as build:
+            first = get_procurement_projection(self.store, self.wid, self.aid, workspace=True)
+            self.assertNotIn("evidence", first["parts"][0])
+            self.assertIn("default_catalog_plans", first)
+            with patch("apps.api.procurement_projection._refresh_age_labels", side_effect=AssertionError("full read")):
+                self.assertEqual(get_procurement_projection(self.store, self.wid, self.aid, workspace=True), first)
+            self.assertEqual(build.call_count, 1)
+            with self.store._connect() as conn:
+                conn.execute("""UPDATE migration_reports SET payload=payload || '{"filename":"changed.csv"}'::jsonb
+                    WHERE workspace_id=%s AND id=%s""", (self.wid, self.aid))
+            get_procurement_projection(self.store, self.wid, self.aid, workspace=True)
+            self.assertEqual(build.call_count, 2)
+
     def test_quote_and_live_evidence_invalidate(self):
         from apps.api.procurement_projection import _source, get_procurement_projection
         with patch("apps.api.migration_tools._build_procurement_payload", return_value={"ok": True}) as build:

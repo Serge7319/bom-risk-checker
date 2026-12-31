@@ -2108,7 +2108,8 @@ def _procurement_not_found(requested_id: str) -> dict[str, Any]:
     }
 
 
-def procurement_payload(*, workspace_id: str, analysis_id: str | None = None) -> dict[str, Any]:
+def procurement_payload(*, workspace_id: str, analysis_id: str | None = None,
+                        workspace_view: bool = False) -> dict[str, Any]:
     """Serve a versioned saved projection when the store supports it."""
     requested_id = str(analysis_id or "").strip()
     if not requested_id:
@@ -2119,11 +2120,15 @@ def procurement_payload(*, workspace_id: str, analysis_id: str | None = None) ->
     store = get_store()
     if getattr(store, "backend", "") == "postgres":
         from apps.api.procurement_projection import get_procurement_projection
-        return get_procurement_projection(store, workspace_id, requested_id)
+        return get_procurement_projection(store, workspace_id, requested_id, workspace=workspace_view)
     report = get_report(requested_id, workspace_id=workspace_id)
     if not report or (is_production_runtime() and is_internal_test_fixture_analysis(report)):
         return _procurement_not_found(requested_id)
-    return _build_procurement_payload(report)
+    payload = _build_procurement_payload(report)
+    if workspace_view:
+        from apps.api.procurement_projection import _workspace_payload
+        return _workspace_payload(payload)
+    return payload
 
 
 def _build_procurement_payload(report: dict[str, Any]) -> dict[str, Any]:

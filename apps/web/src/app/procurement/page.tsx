@@ -18,7 +18,7 @@ import {
 } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
 import {
-  buildBuyingPlan, buyingVendorSplit, canUseBuyingOffer, compareBuyingPlans,
+  buildBuyingPlan, restoreCatalogPlan, buyingVendorSplit, canUseBuyingOffer, compareBuyingPlans,
   formatBuyingPlanDelta, hasAlternateExecutableOffers, vendorSwitch, type BuyingStrategy,
 } from "@/lib/buyingStrategies";
 import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
@@ -644,6 +644,10 @@ function ProcurementPageInner() {
     }
   }
 
+  const savedCatalogPlans = buildCount === 1 && !savedQuotes.length
+    && edrEvidence.analysisId === activeAnalysisId && !edrEvidence.records.length
+    ? data?.default_catalog_plans as Record<string, unknown> | null | undefined : null;
+
   const procurementLines: ProcurementLine[] = useMemo(() => {
     const drafts = allParts.map((part) => {
       const key = partKey(part);
@@ -784,13 +788,16 @@ function ProcurementPageInner() {
       return { key, part, requiredPerBuild, requiredOrderQuantity, options, lifecycle, obsolete, eligible, riskOverride, hasQuote };
     });
 
-    const basket = buildBuyingPlan(drafts.map(draft => ({
+    const basketLines = drafts.map(draft => ({
       key: draft.key,
       eligible: draft.eligible,
       riskOverride: draft.riskOverride,
       options: draft.options,
-    })), (["lowest-cost", "fastest", "single-po", "resilient"].includes(sourcingPriority)
-      ? sourcingPriority === "lowest-cost" ? "low-cost" : sourcingPriority : "low-cost") as BuyingStrategy);
+    }));
+    const strategy = (["lowest-cost", "fastest", "single-po", "resilient"].includes(sourcingPriority)
+      ? sourcingPriority === "lowest-cost" ? "low-cost" : sourcingPriority : "low-cost") as BuyingStrategy;
+    const basket = restoreCatalogPlan(basketLines, strategy, savedCatalogPlans?.[strategy])
+      || buildBuyingPlan(basketLines, strategy);
 
     return drafts.map((draft): ProcurementLine => {
       const preferred = preferredSupplierByPart[draft.key]?.toLowerCase();
@@ -806,7 +813,7 @@ function ProcurementPageInner() {
         hasQuote: draft.hasQuote,
       };
     });
-  }, [allParts, buildCount, preferredSupplierByPart, savedQuotes, sourcingPriority, activeAnalysisId, data?.revision, edrEvidence, refreshedEdr]);
+  }, [allParts, buildCount, preferredSupplierByPart, savedQuotes, sourcingPriority, activeAnalysisId, data?.revision, edrEvidence, refreshedEdr, savedCatalogPlans]);
 
   const visibleProcurementLines = useMemo(() => {
     const query = filter.trim().toLowerCase();
@@ -838,8 +845,9 @@ function ProcurementPageInner() {
       options: line.options,
     }));
     return Object.fromEntries((["low-cost", "fastest", "resilient"] as BuyingStrategy[])
-      .map(strategy => [strategy, buildBuyingPlan(lines, strategy)])) as Record<BuyingStrategy, ReturnType<typeof buildBuyingPlan>>;
-  }, [procurementLines]);
+      .map(strategy => [strategy, restoreCatalogPlan(lines, strategy, savedCatalogPlans?.[strategy])
+        || buildBuyingPlan(lines, strategy)])) as Record<BuyingStrategy, ReturnType<typeof buildBuyingPlan>>;
+  }, [procurementLines, savedCatalogPlans]);
   const lowCostPlan = strategyPlans["low-cost"];
   const alternateOffersAvailable = hasAlternateExecutableOffers(procurementLines, lowCostPlan);
   const blockedPlanLines = procurementLines.length - lowCostPlan.ready;

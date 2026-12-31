@@ -21,7 +21,7 @@ from apps.api.sandbox_auth import is_production_runtime
 
 LOG = logging.getLogger(__name__)
 # Bump when the output contract, scoring, or evidence policy changes.
-VERSION = 1
+VERSION = 2
 
 # The workspace table and offer drawer use these fields. Detailed evidence
 # remains available from the full Procurement endpoint and the saved report.
@@ -50,13 +50,15 @@ def procurement_workspace_view(projection: dict | None) -> dict | None:
     for part in projection.get("parts") or []:
         if not isinstance(part, dict):
             continue
-        compact = {key: value for key, value in part.items() if key in _WORKSPACE_PART_FIELDS}
+        compact = {key: value for key, value in part.items()
+                   if key in _WORKSPACE_PART_FIELDS and value is not None}
         offers = []
         for offer in part.get("supplier_offers") or []:
             if not isinstance(offer, dict):
                 continue
-            item = {key: value for key, value in offer.items() if key in _WORKSPACE_OFFER_FIELDS}
-            if isinstance(offer.get("price_breaks"), list):
+            item = {key: value for key, value in offer.items()
+                    if key in _WORKSPACE_OFFER_FIELDS and value is not None and value != ""}
+            if isinstance(offer.get("price_breaks"), list) and offer["price_breaks"]:
                 item["price_breaks"] = [
                     {key: tier[key] for key in ("quantity", "unit_price") if key in tier}
                     for tier in offer["price_breaks"] if isinstance(tier, dict)
@@ -66,6 +68,15 @@ def procurement_workspace_view(projection: dict | None) -> dict | None:
         parts.append(compact)
     result["parts"] = parts
     return result
+
+
+def _workspace_payload(projection: dict) -> dict:
+    from apps.api.procurement_planning import catalog_default_plans
+
+    compact = procurement_workspace_view(projection)
+    if compact and compact.get("ok"):
+        compact["default_catalog_plans"] = catalog_default_plans(compact.get("parts") or [])
+    return compact
 
 
 def _now() -> datetime:
@@ -156,10 +167,11 @@ def _source(store, workspace_id: str, analysis_id: str) -> dict | None:
     return {"report": _decode(row["payload"]), "generation": row["generation"]} if row else None
 
 
-def _cached(store, workspace_id: str, analysis_id: str, key: str) -> dict | None:
+def _cached(store, workspace_id: str, analysis_id: str, key: str, *, workspace: bool = False) -> dict | None:
+    column = "workspace_payload" if workspace else "payload"
     with store._connect() as conn:
         row = conn.execute(
-            """SELECT p.payload FROM migration_procurement_projections p
+            f"""SELECT p.{column} AS payload FROM migration_procurement_projections p
                JOIN migration_procurement_projection_versions v
                  ON v.workspace_id=p.workspace_id AND v.analysis_id=p.analysis_id
                 AND v.generation=p.generation
@@ -167,10 +179,11 @@ def _cached(store, workspace_id: str, analysis_id: str, key: str) -> dict | None
                  AND p.cache_key=%s AND p.valid_until > NOW()""",
             (workspace_id, analysis_id, key),
         ).fetchone()
-    if not row:
+    if not row or row["payload"] is None:
         return None
     payload = _decode(row["payload"])
-    _refresh_age_labels(payload, now=_now())
+    if not workspace:
+        _refresh_age_labels(payload, now=_now())
     return payload
 
 
@@ -201,19 +214,21 @@ def _save(store, workspace_id: str, analysis_id: str, generation: int, key: str,
     from apps.api.json_safe import json_safe
 
     encoded = json.dumps(json_safe(payload), allow_nan=False)
+    workspace_encoded = json.dumps(json_safe(_workspace_payload(payload)), allow_nan=False)
     with store._connect() as conn:
         result = conn.execute(
             """INSERT INTO migration_procurement_projections
-                 (workspace_id, analysis_id, generation, cache_key, valid_until, payload)
-               SELECT %s, %s, %s, %s, %s, %s::jsonb
+                 (workspace_id, analysis_id, generation, cache_key, valid_until, payload, workspace_payload)
+               SELECT %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb
                FROM migration_procurement_projection_versions v
                WHERE v.workspace_id=%s AND v.analysis_id=%s AND v.generation=%s
                  AND %s > NOW()
                ON CONFLICT (workspace_id, analysis_id) DO UPDATE SET
                  generation=EXCLUDED.generation, cache_key=EXCLUDED.cache_key,
-                 valid_until=EXCLUDED.valid_until, payload=EXCLUDED.payload, built_at=NOW()
+                 valid_until=EXCLUDED.valid_until, payload=EXCLUDED.payload,
+                 workspace_payload=EXCLUDED.workspace_payload, built_at=NOW()
                WHERE migration_procurement_projections.generation <= EXCLUDED.generation""",
-            (workspace_id, analysis_id, generation, key, deadline, encoded,
+            (workspace_id, analysis_id, generation, key, deadline, encoded, workspace_encoded,
              workspace_id, analysis_id, generation, deadline),
         )
         return result.rowcount > 0
@@ -243,7 +258,7 @@ def _build(store, workspace_id: str, analysis_id: str, key: str) -> dict | None:
     return payload
 
 
-def get_procurement_projection(store, workspace_id: str, analysis_id: str) -> dict:
+def get_procurement_projection(store, workspace_id: str, analysis_id: str, *, workspace: bool = False) -> dict:
     """Fast path reads only the projection. A cold or expired entry is rebuilt."""
     from apps.api.migration_tools import _procurement_not_found
 
@@ -251,7 +266,7 @@ def get_procurement_projection(store, workspace_id: str, analysis_id: str) -> di
     key = _cache_key()
     read_started = time.perf_counter()
     try:
-        cached = _cached(store, wid, analysis_id, key)
+        cached = _cached(store, wid, analysis_id, key, workspace=workspace)
     finally:
         add_timing("procurement_cache_read", time.perf_counter() - read_started)
     if cached is not None:
@@ -263,12 +278,13 @@ def get_procurement_projection(store, workspace_id: str, analysis_id: str) -> di
     for _ in range(2):
         built = _build(store, wid, analysis_id, key)
         if built is not None:
-            return built
+            return _workspace_payload(built) if workspace else built
     source = _source(store, wid, analysis_id)
     if source is None or (is_production_runtime() and is_internal_test_fixture_analysis(source["report"])):
         return _procurement_not_found(analysis_id)
     from apps.api.migration_tools import _build_procurement_payload
-    return _build_procurement_payload(source["report"])
+    payload = _build_procurement_payload(source["report"])
+    return _workspace_payload(payload) if workspace else payload
 
 
 def rebuild_one(store) -> bool:

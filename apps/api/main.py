@@ -3766,9 +3766,9 @@ def procurement_workspace_get(request: Request) -> JSONResponse:
             visible_ids = [str(row.get("id") or "").strip() for row in reports if row.get("id")]
             requested_available = not requested or requested in visible_ids
             selected = requested if requested and requested_available else next(iter(visible_ids), "")
-            procurement = migration_tools.procurement_payload(workspace_id=wid, analysis_id=selected) if selected else None
-            from apps.api.procurement_projection import procurement_workspace_view
-            procurement = procurement_workspace_view(procurement)
+            procurement = migration_tools.procurement_payload(
+                workspace_id=wid, analysis_id=selected, workspace_view=True
+            ) if selected else None
             quotes = store.list_procurement_quotes(workspace_id=wid, analysis_id=selected) if selected else []
             records = store.list_decision_records(workspace_id=wid, analysis_id=selected) if selected else []
             if selected:

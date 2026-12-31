@@ -39,6 +39,7 @@ jobs:
             tests/test_nextjs_report_exports.py \
             tests/test_report_visibility.py \
             tests/test_procurement_workspace.py \
+            tests/test_procurement_planning.py \
             tests/test_bom_intake.py \
             tests/test_bom_intake_ui.py \
             tests/test_bom_validation_preview.py \
