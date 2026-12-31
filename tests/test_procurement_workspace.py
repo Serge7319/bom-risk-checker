@@ -19,7 +19,7 @@ def test_workspace_bundle_authorizes_once_and_selects_only_visible_ids(monkeypat
     store.list_procurement_quotes.return_value = [{"id": "quote"}]
     store.list_decision_records.return_value = [{"id": "decision"}]
     monkeypatch.setattr(main, "_get_visible_report_reference", lambda *a, **kw: {})
-    projection = Mock(return_value={"ok": True, "analysis_id": "b", "parts": [1]})
+    projection = Mock(return_value={"ok": True, "analysis_id": "b", "parts": [{"mpn": "ABC"}]})
     monkeypatch.setattr(main, "_auth_context", auth)
     monkeypatch.setattr(main, "get_store", lambda: store)
     monkeypatch.setattr(main.migration_tools, "procurement_payload", projection)
@@ -27,7 +27,7 @@ def test_workspace_bundle_authorizes_once_and_selects_only_visible_ids(monkeypat
     response = main.procurement_workspace_get.__wrapped__(request)
     body = json.loads(response.body)
     assert response.headers["cache-control"] == "private, no-store"
-    assert body["analysis_id"] == "b" and body["procurement"]["parts"] == [1]
+    assert body["analysis_id"] == "b" and body["procurement"]["parts"] == [{"mpn": "ABC", "supplier_offers": []}]
     assert body["quotes"] == [{"id": "quote"}] and body["records"] == [{"id": "decision"}]
     store.list_procurement_quotes.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
     store.list_decision_records.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
@@ -83,6 +83,23 @@ def test_workspace_bundle_carries_only_scoped_revision_evidence(monkeypatch):
     reference.assert_called_once_with("selected", workspace_id="verified")
     full_report.assert_called_once_with("selected", workspace_id="verified")
     carried.assert_called_once_with(report, "verified")
+
+
+def test_workspace_view_preserves_buying_inputs_and_drops_detail():
+    from apps.api.procurement_projection import procurement_workspace_view
+
+    offer = {"supplier": "Mouser", "offered_mpn": "ABC", "stock": 50, "stock_verified": True,
+             "price_breaks": [{"quantity": 1, "unit_price": 2, "currency": "USD"}], "raw": "large"}
+    source = {"analysis_id": "a", "parts": [{"mpn": "ABC", "manufacturer": "Maker", "quantity": 2,
+              "evidence_class": "live-authorized-supplier", "evidence": {"fields": {"large": True}},
+              "stock_evidence": [1], "supplier_offers": [offer]}]}
+    result = procurement_workspace_view(source)
+    part = result["parts"][0]
+    assert "evidence" not in part and "stock_evidence" not in part
+    assert part["quantity"] == 2 and part["supplier_offers"][0]["stock_verified"] is True
+    assert part["supplier_offers"][0]["price_breaks"] == [{"quantity": 1, "unit_price": 2}]
+    assert "raw" not in part["supplier_offers"][0]
+    assert "evidence" in source["parts"][0] and "raw" in offer
 
 
 def test_sql_round_trips_are_bounded_and_do_not_expose_sql():

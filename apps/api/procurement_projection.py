@@ -23,6 +23,50 @@ LOG = logging.getLogger(__name__)
 # Bump when the output contract, scoring, or evidence policy changes.
 VERSION = 1
 
+# The workspace table and offer drawer use these fields. Detailed evidence
+# remains available from the full Procurement endpoint and the saved report.
+_WORKSPACE_PART_FIELDS = frozenset({
+    "mpn", "MPN", "manufacturer", "Manufacturer", "description", "category",
+    "quantity", "quantity_per_parent", "lifecycle", "lifecycle_status",
+    "lifecycle_conflict", "risk_level", "recommendation", "supplier",
+    "lead_time_weeks", "price_source", "evidence_class",
+})
+_WORKSPACE_OFFER_FIELDS = frozenset({
+    "supplier", "distributor", "source", "offered_mpn", "mpn", "part_number",
+    "offered_manufacturer", "manufacturer", "currency", "product_url",
+    "retrieved_at", "stock", "region", "quote_reference", "unit_price",
+    "minimum_order_quantity", "pack_quantity", "lead_time_weeks", "evidence_class",
+    "is_current", "price_verified", "stock_verified", "lead_time_verified",
+    "price_break_quantity", "valid_until",
+})
+
+
+def procurement_workspace_view(projection: dict | None) -> dict | None:
+    """Keep the workspace response small while preserving buying and drawer inputs."""
+    if projection is None:
+        return None
+    result = dict(projection)
+    parts = []
+    for part in projection.get("parts") or []:
+        if not isinstance(part, dict):
+            continue
+        compact = {key: value for key, value in part.items() if key in _WORKSPACE_PART_FIELDS}
+        offers = []
+        for offer in part.get("supplier_offers") or []:
+            if not isinstance(offer, dict):
+                continue
+            item = {key: value for key, value in offer.items() if key in _WORKSPACE_OFFER_FIELDS}
+            if isinstance(offer.get("price_breaks"), list):
+                item["price_breaks"] = [
+                    {key: tier[key] for key in ("quantity", "unit_price") if key in tier}
+                    for tier in offer["price_breaks"] if isinstance(tier, dict)
+                ]
+            offers.append(item)
+        compact["supplier_offers"] = offers
+        parts.append(compact)
+    result["parts"] = parts
+    return result
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
