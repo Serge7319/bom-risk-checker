@@ -5,7 +5,8 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Shell } from "@/components/Shell";
 import { Icon, type IconName } from "@/components/Icons";
-import { ReportsPublicAudit } from "@/components/ReportsPublicAudit";
+import { lazy } from "react";
+const ReportsPublicAudit = lazy(() => import("@/components/ReportsPublicAudit").then(m => ({ default: m.ReportsPublicAudit })));
 import { LoadingCard } from "@/components/GapBanner";
 import { useRequireSession } from "@/lib/session";
 import { useReleaseTiming } from "@/lib/releaseTiming";
@@ -107,6 +108,15 @@ function Directory() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState("");
   const [renameTarget, setRenameTarget] = useState("");
+  const [auditReady, setAuditReady] = useState(false);
+  useEffect(() => {
+    if (busy || error || !session) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setAuditReady(true));
+    });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [busy, error, session]);
   const [moveTarget, setMoveTarget] = useState("");
   const [moveProject, setMoveProject] = useState("");
   useEffect(() => {
@@ -334,7 +344,9 @@ function Directory() {
           </div>}
         </>}
       </section>
-      <div className="rd-public-audit"><ReportsPublicAudit key={session.user_id || session.email} session={session} /></div>
+      {auditReady && <div className="rd-public-audit"><Suspense fallback={null}>
+        <ReportsPublicAudit key={session.user_id || session.email} session={session} />
+      </Suspense></div>}
       {toast && <div className="rd-toast" role="status">{toast}</div>}
     </div>
   </Shell>;
