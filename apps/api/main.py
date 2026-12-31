@@ -9259,7 +9259,25 @@ async def api_lifespan(app):
             # The normal request path can still open a connection on demand.
             logging.warning("Home read pool warm-up failed; using on-demand connections.")
 
+    stop_procurement = asyncio.Event()
+
+    async def procurement_projection_worker():
+        if not migration_database_url():
+            return
+        from apps.api.procurement_projection import rebuild_one
+
+        while not stop_procurement.is_set():
+            try:
+                await asyncio.to_thread(lambda: rebuild_one(get_store()))
+            except Exception:
+                logging.exception("Procurement projection worker failed")
+            try:
+                await asyncio.wait_for(stop_procurement.wait(), timeout=10)
+            except TimeoutError:
+                pass
+
     warm_task = asyncio.create_task(warm_home_connections())
+    procurement_task = asyncio.create_task(procurement_projection_worker())
     from apps.api import bom_discovery_jobs, product_activity_queue
     product_activity_queue.start()
     await start_supply_refresh_worker()
@@ -9270,6 +9288,8 @@ async def api_lifespan(app):
         product_activity_queue.stop()
         bom_discovery_jobs.stop_worker()
         await stop_supply_refresh_worker()
+        stop_procurement.set()
+        await procurement_task
         await warm_task
         await asyncio.to_thread(close_home_read_pools)
         await asyncio.to_thread(close_workspace_pools)
