@@ -9,7 +9,7 @@ import { PageHeader, PrimaryLink, SecondaryLink } from "@/components/PageHeader"
 import { fetchProcurementSummary, type ProcurementSummaryWorkspace } from "@/lib/api";
 import { cachedProcurementSummary, defaultProcurementAnalysis, rememberProcurementAnalysis } from "@/lib/procurementNavigation";
 import { useRequireSession } from "@/lib/session";
-import { useReleaseTiming } from "@/lib/releaseTiming";
+import { markWorkspaceDetailOpen, useReleaseTiming } from "@/lib/releaseTiming";
 import { PAGE_META } from "@/lib/routes";
 import type { ProcurementOpenAction } from "@/components/ProcurementWorkspace";
 
@@ -70,7 +70,7 @@ function ProcurementPageInner() {
       {loading && <LoadingCard label="Loading procurement coverage…" />}
       {error && <div className="cv-error">{error}</div>}
       {!loading && result?.summary && <ProcurementSummary summary={result.summary} reports={result.reports || []}
-        analysisId={result.analysis_id || ""} loading={false} onOpen={value => setAction(value || {})}
+        analysisId={result.analysis_id || ""} loading={false} onOpen={value => { markWorkspaceDetailOpen("procurement"); setAction(value || {}); }}
         onAnalysis={next => {
           if (next === id) return;
           setResult(null);
