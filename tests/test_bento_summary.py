@@ -9,6 +9,31 @@ from apps.api.bento_summary import build_bento_summary, summary_is_current
 
 
 class BentoSummaryTests(unittest.TestCase):
+    def test_report_cards_use_only_current_assessments(self):
+        from unittest.mock import patch
+        from apps.api.report_cards import list_report_cards
+        from apps.api.bento_summary import VERSION
+
+        class Store:
+            def list_reports(self, **kwargs):
+                self.options = kwargs
+                return [
+                    {"id": "current", "_report_assessment": {"health_score": 42},
+                     "_summary_state": {"version": VERSION, "valid_until": None}},
+                    {"id": "old", "health_score": 99, "_report_assessment": {"health_score": 99},
+                     "_summary_state": {"version": VERSION - 1}},
+                ]
+
+        store = Store()
+        with patch("apps.api.report_cards._schedule") as schedule:
+            rows = list_report_cards(store, "workspace")
+        self.assertEqual(store.options, {"workspace_id": "workspace", "include_assessment": True})
+        self.assertEqual(rows[0]["health_score"], 42)
+        self.assertIsNone(rows[1]["health_score"])
+        self.assertTrue(rows[1]["assessment_pending"])
+        self.assertNotIn("_summary_state", rows[0])
+        schedule.assert_called_once_with(store, "workspace", ["old"])
+
     def test_compact_metrics_and_unknowns(self):
         report = {
             "id": "report", "total_parts": 300, "high_risk_count": 100,
@@ -71,6 +96,10 @@ class BentoPostgresTests(unittest.TestCase):
             self.assertEqual(report["id"], "bento-test")
             first = store.get_bento_summary("bento-test", workspace_id="bento-workspace")
             self.assertEqual(first["bento_summary"]["row_count"], 1)
+            cards = store.list_reports(workspace_id="bento-workspace", include_assessment=True)
+            card = next(row for row in cards if row["id"] == "bento-test")
+            self.assertEqual(card["_report_assessment"]["total_parts"], 1)
+            self.assertEqual(store.list_reports(workspace_id="other-workspace", include_assessment=True), [])
             self.assertIsNone(store.get_bento_summary("bento-test", workspace_id="other-workspace"))
             with store.read_session():
                 with store._connect() as first_conn, store._connect() as second_conn:
