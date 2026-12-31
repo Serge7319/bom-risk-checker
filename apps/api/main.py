@@ -274,7 +274,9 @@ def _auth_context_impl(
             if home_read_only or workspace_read_only:
                 ctx = supabase_auth.resolve_bearer(
                     token, timings=timings, home_read_only=True,
-                    pooled_http=workspace_read_only and request.url.path == "/tools/procurement/workspace",
+                    # Read-only workspace and Home routes share the same verified
+                    # transport. Keep TLS connections alive without caching users.
+                    pooled_http=True,
                     on_home_workspace_verified=on_home_workspace_verified,
                 )
             else:
@@ -333,7 +335,7 @@ def _auth_context(*args, **kwargs):
     finally:
         add_request_timing("auth", time.perf_counter() - started)
         # These phases can overlap with one another and with auth.
-        for name in ("supabase_user", "identity", "account_wait", "membership", "billing_wait"):
+        for name in ("supabase_user", "runtime_check", "identity", "account_wait", "membership", "billing_wait"):
             if name in detail:
                 add_request_timing("auth_" + name, detail[name] / 1000)
         for name in ("auth_shared_wait", "auth_total"):
