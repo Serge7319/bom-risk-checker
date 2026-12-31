@@ -58,8 +58,22 @@ export function useReleaseTiming(path: string, ready: boolean): void {
           const serverTiming = Object.fromEntries((homeResource?.serverTiming || [])
             .filter(entry => ["supabase_user", "identity", "account_wait", "membership", "billing_wait", "auth_total", "dashboard_db", "dashboard_data"].includes(entry.name))
             .map(entry => [entry.name, Math.round(entry.duration)]));
+          const workspaceReads = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+            .filter(entry => {
+              const pathname = new URL(entry.name).pathname;
+              return pathname === "/api/procurement-summary" || pathname === "/api/report-directory" ||
+                pathname === "/api/report-summary" || pathname === "/report-directory" ||
+                pathname.startsWith("/tools/procurement/workspace") || /^\/reports\/[^/]+\/summary$/.test(pathname);
+            })
+            .map(entry => ({
+              startMs: Math.round(entry.startTime), endMs: Math.round(entry.responseEnd),
+              durationMs: Math.round(entry.duration),
+              serverTiming: Object.fromEntries((entry.serverTiming || [])
+                .filter(item => ["auth_ms", "db_query_ms", "compute_ms", "app"].includes(item.name))
+                .map(item => [item.name, Math.round(item.duration)])),
+            }));
           const measurement = {
-            kind: "document", path, readyMs,
+            kind: "document", path, readyMs, workspaceReads,
             homeFetchMs: fetchStart != null && fetchHeaders != null ? Math.round(fetchHeaders - fetchStart) : null,
             homeParsedMs: parsed == null ? null : Math.round(parsed),
             homeHydratedMs: hydrated == null ? null : Math.round(hydrated),

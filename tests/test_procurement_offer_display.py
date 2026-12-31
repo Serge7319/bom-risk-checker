@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROCUREMENT_PAGE = ROOT / "apps" / "web" / "src" / "app" / "procurement" / "page.tsx"
+PROCUREMENT_PAGE = ROOT / "apps" / "web" / "src" / "components" / "ProcurementWorkspace.tsx"
 
 
 class ProcurementOfferDisplayTests(unittest.TestCase):

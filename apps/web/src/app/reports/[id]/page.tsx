@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Shell } from "@/components/Shell";
+import { useReleaseTiming } from "@/lib/releaseTiming";
 import { invalidateWorkspaceQueries } from "@/lib/queryCache";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
 import { getReportRiskCounts } from "@/components/ReportOverview";
@@ -252,7 +253,7 @@ function ReportPageInner() {
     setHistoryRequested(false);
     setDecisionHistoryError("");
     let currentDecisionHistoryError = "";
-    const currentRecordsPromise = listDecisionRecords(session.access_token, params.id)
+    const loadCurrentRecords = () => listDecisionRecords(session.access_token, params.id)
       .then(({ records }) => {
         const currentRecords = records || [];
         if (active) setDecisions((current) => {
@@ -270,9 +271,13 @@ function ReportPageInner() {
         return [] as DecisionRecord[];
       });
     fetchReportDashboard(params.id, session.access_token)
-      .then((data) => {
+      .then(async (data) => {
         if (!active) return;
         setReport(data);
+        // Let the saved summary paint before requesting revision and decision history.
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        if (!active) return;
+        const currentRecordsPromise = loadCurrentRecords();
         const resolvedId = String(data.analysis_id || data.id || analysisKey);
         void (async () => {
           let revisions: ReportRevisionSummary[];
@@ -1067,6 +1072,7 @@ function ReportPageInner() {
     return () => { active = false; window.clearTimeout(timer); };
   }, [digikeyRuntime?.cooldown_until, session, discoveryId]);
 
+  useReleaseTiming("/reports/" + String(params.id || ""), Boolean(report));
   if (!session) return null;
 
   const meta = {

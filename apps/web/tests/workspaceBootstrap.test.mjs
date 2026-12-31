@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+function loadModule(path, globals = {}) {
+  const source = readFileSync(new URL(path, import.meta.url), "utf8");
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports = {};
+  runInNewContext(js, { exports, ...globals });
+  return exports;
+}
+
+test("report bootstrap starts only a matching signed-in read and consumes it once", async () => {
+  const { reportBootstrapScript } = loadModule("../src/lib/reportBootstrap.ts");
+  const token = "a." + Buffer.from(JSON.stringify({ sub: "user", exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url") + ".c";
+  const calls = [];
+  const window = {};
+  const context = { window, location: { pathname: "/reports/report-1" }, localStorage: {
+    getItem: () => JSON.stringify({ access_token: token, user_id: "user" }),
+  }, atob, fetch: (path, options) => { calls.push([path, options]); return Promise.resolve({ ok: true }); } };
+  runInNewContext(reportBootstrapScript, context);
+  assert.equal(calls[0][0], "/api/report-summary?id=report-1");
+  assert.equal(calls[0][1].headers.Authorization, "Bearer " + token);
+  const bootstrapModule = loadModule("../src/lib/reportBootstrap.ts", { window, Date });
+  assert.equal(await bootstrapModule.takeReportBootstrap(token, "/reports/report-1/summary") instanceof Object, true);
+  assert.equal(bootstrapModule.takeReportBootstrap(token, "/reports/report-1/summary"), null);
+  runInNewContext(reportBootstrapScript, { ...context, location: { pathname: "/reports/../admin" } });
+  assert.equal(calls.length, 1);
+  runInNewContext(reportBootstrapScript, context);
+  assert.equal(bootstrapModule.takeReportBootstrap("another-token", "/reports/report-1/summary"), null);
+});
+
+test("expired and mismatched sessions do not start report reads", () => {
+  const { reportBootstrapScript } = loadModule("../src/lib/reportBootstrap.ts");
+  for (const claims of [{ sub: "other", exp: Date.now() / 1000 + 600 }, { sub: "user", exp: 1 }]) {
+    const token = "a." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".c";
+    runInNewContext(reportBootstrapScript, {
+      window: {}, location: { pathname: "/reports" }, atob,
+      localStorage: { getItem: () => JSON.stringify({ access_token: token, user_id: "user" }) },
+      fetch: () => { throw Error("unexpected fetch"); },
+    });
+  }
+});
+
+test("workspace proxy requires a bearer and preserves private responses and timing", async () => {
+  let calls = 0;
+  const { workspaceRead } = loadModule("../src/lib/workspaceReadProxy.ts", {
+    process: { env: { CADIVOR_INTERNAL_API_BASE: "http://api.railway.internal", NEXT_PUBLIC_API_BASE: "https://api.example.com" } },
+    Response, Headers, AbortSignal, URL,
+    fetch: async (url, options) => {
+      calls++;
+      assert.equal(url, "http://api.railway.internal/report-directory");
+      assert.equal(options.redirect, "error");
+      return new Response('{"ok":true}', { headers: { "Server-Timing": "auth_ms;dur=12" } });
+    },
+  });
+  assert.equal((await workspaceRead(new Request("https://app.example"), "/report-directory")).status, 401);
+  assert.equal(calls, 0);
+  const response = await workspaceRead(new Request("https://app.example", { headers: { Authorization: "Bearer abc.def" } }), "/report-directory");
+  assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(response.headers.get("Server-Timing"), "auth_ms;dur=12");
+  assert.equal(await response.text(), '{"ok":true}');
+});
