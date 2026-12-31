@@ -1,4 +1,4 @@
-import { fetchProcurementWorkspace, procurementWorkspacePath, type ProcurementWorkspace, type Session } from "@/lib/api";
+import { fetchProcurementSummary, procurementSummaryPath, procurementWorkspacePath, type ProcurementSummaryWorkspace, type ProcurementWorkspace, type Session } from "@/lib/api";
 import { cachedQuery } from "@/lib/queryCache";
 import { readLastAnalysis } from "@/lib/session";
 
@@ -30,6 +30,10 @@ export function cachedProcurementWorkspace(token: string, id?: string) {
   return cachedQuery<ProcurementWorkspace>(token, procurementWorkspacePath(id));
 }
 
+export function cachedProcurementSummary(token: string, id?: string) {
+  return cachedQuery<ProcurementSummaryWorkspace>(token, procurementSummaryPath(id));
+}
+
 export async function warmDefaultProcurement(session: Session): Promise<void> {
-  await fetchProcurementWorkspace(session.access_token, defaultProcurementAnalysis(session) || undefined);
+  await fetchProcurementSummary(session.access_token, defaultProcurementAnalysis(session) || undefined);
 }

@@ -3,6 +3,7 @@ import { userFacingError } from "@/lib/display";
 import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
 import type { AdminHistory, HistoryBom } from "@/lib/adminIntelligence";
 import { takeHomeBootstrap, takeHomeSummaryBootstrap } from "@/lib/homeBootstrap";
+import { takeProcurementSummaryBootstrap } from "@/lib/procurementBootstrap";
 
 /** The deployed web service must set its matching API endpoint explicitly. */
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").trim().replace(/\/$/, "");
@@ -400,7 +401,9 @@ async function apiJsonNetwork<T>(
   // loading the Auth SDK before consuming this already-running request.
   const bootstrap = initialToken && getSession()?.access_token === initialToken
     ? path === "/workspace/home?view=dashboard" ? takeHomeBootstrap(initialToken)
-      : path === "/workspace/home?view=summary" ? takeHomeSummaryBootstrap(initialToken) : null
+      : path === "/workspace/home?view=summary" ? takeHomeSummaryBootstrap(initialToken)
+      : path.startsWith("/tools/procurement/workspace?") && new URLSearchParams(path.split("?")[1]).get("view") === "summary"
+        ? takeProcurementSummaryBootstrap(initialToken, new URLSearchParams(path.split("?")[1]).get("analysis_id") || "") : null
     : null;
   const earlyResponse = bootstrap ? await bootstrap : null;
   const token = earlyResponse ? initialToken : initialToken
@@ -422,10 +425,22 @@ async function apiJsonNetwork<T>(
     const detail = typeof payload.detail === "string" ? payload.detail : `Request failed (${res.status})`;
     throw new ApiError(detail, res.status, payload);
   }
-  const result = await res.json() as T;
+  const headersAt = timingStart === null ? 0 : performance.now();
+  let bodyMs = 0, parseMs = 0;
+  let result: T;
+  if (timingStart !== null) {
+    const body = await res.text();
+    const bodyAt = performance.now();
+    result = JSON.parse(body) as T;
+    bodyMs = Math.round(bodyAt - headersAt);
+    parseMs = Math.round(performance.now() - bodyAt);
+  } else {
+    result = await res.json() as T;
+  }
   if (timingStart !== null) {
     console.info("[cadivor-procurement-timing]", JSON.stringify({
       fetchAndParseMs: Math.round(performance.now() - timingStart),
+      headersMs: Math.round(headersAt - timingStart), bodyMs, parseMs,
       serverTiming: res.headers.get("Server-Timing") || "",
     }));
   }
@@ -1711,6 +1726,34 @@ export function procurementWorkspacePath(analysisId?: string) {
 
 export async function fetchProcurementWorkspace(token: string, analysisId?: string) {
   return apiJson<ProcurementWorkspace>(procurementWorkspacePath(analysisId), { token });
+}
+
+export type ProcurementSummary = {
+  requires_full: boolean;
+  analysis_id?: string;
+  project_name?: string;
+  bom_name?: string;
+  filename?: string;
+  revision?: string;
+  gap?: string;
+  plans?: Record<string, { ready: number; totals: Record<string, number>; suppliers: number }>;
+  parts?: Array<Record<string, unknown>>;
+};
+
+export type ProcurementSummaryWorkspace = {
+  ok: boolean;
+  reports: Array<Record<string, unknown>>;
+  analysis_id: string;
+  requested_analysis_available: boolean;
+  summary: ProcurementSummary | null;
+};
+
+export function procurementSummaryPath(analysisId?: string) {
+  return procurementWorkspacePath(analysisId) + (analysisId ? "&" : "?") + "view=summary";
+}
+
+export async function fetchProcurementSummary(token: string, analysisId?: string) {
+  return apiJson<ProcurementSummaryWorkspace>(procurementSummaryPath(analysisId), { token });
 }
 
 export type ProcurementQuote = {

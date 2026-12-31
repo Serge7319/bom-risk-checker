@@ -13,7 +13,8 @@ function loadNavigation() {
   const dependencies = {
     "@/lib/api": {
       procurementWorkspacePath: id => "/tools/procurement/workspace" + (id ? "?analysis_id=" + encodeURIComponent(id) : ""),
-      fetchProcurementWorkspace: async (token, id) => { calls.push(["workspace", token, id]); },
+      procurementSummaryPath: id => "/tools/procurement/workspace?" + (id ? "analysis_id=" + encodeURIComponent(id) + "&" : "") + "view=summary",
+      fetchProcurementSummary: async (token, id) => { calls.push(["summary", token, id]); },
     },
     "@/lib/queryCache": { cachedQuery: (token, path) => cache.get(token + path) },
     "@/lib/session": { readLastAnalysis: session => ({ analysis_id: session.last }) },
@@ -33,7 +34,7 @@ test("sidebar restores the last valid plan within the same session and workspace
   assert.equal(nav.defaultProcurementAnalysis(session, [{ id: "a" }]), "a");
   assert.equal(nav.defaultProcurementAnalysis(session, reports, "a"), "a");
   await nav.warmDefaultProcurement(session);
-  assert.deepEqual(JSON.parse(JSON.stringify(nav.calls)), [["workspace", "a", "b"]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(nav.calls)), [["summary", "a", "b"]]);
 });
 
 test("cached plans are scoped to the current access token and analysis", () => {

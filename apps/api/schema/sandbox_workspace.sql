@@ -849,6 +849,7 @@ CREATE TABLE IF NOT EXISTS migration_procurement_projections (
 );
 -- The workspace reads this smaller projection without transferring full evidence.
 ALTER TABLE migration_procurement_projections ADD COLUMN IF NOT EXISTS workspace_payload JSONB;
+ALTER TABLE migration_procurement_projections ADD COLUMN IF NOT EXISTS summary_payload JSONB;
 
 CREATE OR REPLACE FUNCTION cadivor_touch_procurement_projection(wid TEXT, aid TEXT)
 RETURNS void LANGUAGE plpgsql AS $$

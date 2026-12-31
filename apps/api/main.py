@@ -274,6 +274,7 @@ def _auth_context_impl(
             if home_read_only or workspace_read_only:
                 ctx = supabase_auth.resolve_bearer(
                     token, timings=timings, home_read_only=True,
+                    pooled_http=workspace_read_only and request.url.path == "/tools/procurement/workspace",
                     on_home_workspace_verified=on_home_workspace_verified,
                 )
             else:
@@ -3752,12 +3753,20 @@ def procurement_workspace_get(request: Request) -> JSONResponse:
     if len(requested) > 256:
         return _json({"detail": "Invalid analysis identifier"}, 400)
     wid = ctx["workspace_id"]
+    summary_view = request.query_params.get("view") == "summary"
+    summary = None
     try:
         store = get_store()
         postgres = getattr(store, "backend", "") == "postgres"
         # Reuse the connection for the selector and projection. A cold projection
         # can also write its version-checked cache entry in autocommit mode.
         with (store.read_session() if postgres else nullcontext()):
+            if summary_view and postgres:
+                from apps.api.procurement_projection import procurement_summary_context
+                context = procurement_summary_context(store, wid, requested, production=is_production_runtime())
+                response = _json({"ok": True, **context})
+                response.headers["Cache-Control"] = "private, no-store"
+                return response
             if postgres:
                 reports = store.list_procurement_analyses(workspace_id=wid, production=is_production_runtime())
             else:
@@ -3766,9 +3775,7 @@ def procurement_workspace_get(request: Request) -> JSONResponse:
             visible_ids = [str(row.get("id") or "").strip() for row in reports if row.get("id")]
             requested_available = not requested or requested in visible_ids
             selected = requested if requested and requested_available else next(iter(visible_ids), "")
-            procurement = migration_tools.procurement_payload(
-                workspace_id=wid, analysis_id=selected, workspace_view=True
-            ) if selected else None
+            procurement = None
             quotes = store.list_procurement_quotes(workspace_id=wid, analysis_id=selected) if selected else []
             records = store.list_decision_records(workspace_id=wid, analysis_id=selected) if selected else []
             if selected:
@@ -3777,10 +3784,25 @@ def procurement_workspace_get(request: Request) -> JSONResponse:
                     report = _get_visible_report(selected, workspace_id=wid)
                     if report:
                         records.extend(_carried_avl_for_report(report, wid))
+            if summary_view and selected:
+                if quotes or records or not postgres:
+                    summary = {"requires_full": True}
+                else:
+                    from apps.api.procurement_projection import get_procurement_summary
+                    summary = get_procurement_summary(store, wid, selected)
+            elif selected:
+                procurement = migration_tools.procurement_payload(
+                    workspace_id=wid, analysis_id=selected, workspace_view=True
+                )
     except WorkspaceAccessError:
         return _json({"detail": "Report not found"}, 404)
     except PersistenceNotConfiguredError as exc:
         return _json({"detail": str(exc)}, 503)
+    if summary_view:
+        response = _json({"ok": True, "reports": reports, "analysis_id": selected,
+                          "requested_analysis_available": requested_available, "summary": summary})
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
     response = _json({"ok": True, "reports": reports, "analysis_id": selected,
                       "requested_analysis_available": requested_available, "procurement": procurement,
                       "quotes": quotes, "records": records})
