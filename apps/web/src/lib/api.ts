@@ -356,7 +356,7 @@ function redirectToLoginAfterAuthFailure() {
   }
 }
 
-const workspaceQueryPaths = ["/tools/procurement", "/workspace/home", "/reports", "/projects", "/tools/monitoring", "/api/portfolio/summary", "/api/portfolio/details", "/report-directory"];
+const workspaceQueryPaths = ["/tools/procurement", "/tools/procurement/workspace", "/workspace/home", "/reports", "/projects", "/tools/monitoring", "/api/portfolio/summary", "/api/portfolio/details", "/report-directory"];
 async function apiJson<T>(path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
   const method = (init.method || "GET").toUpperCase();
   const cacheable = Boolean(init.token && method === "GET" &&
@@ -1678,6 +1678,22 @@ export async function notifyMonitoringAlert(
 export async function fetchProcurement(token: string, analysisId?: string) {
   const q = analysisId ? `?analysis_id=${encodeURIComponent(analysisId)}` : "";
   return apiJson<Record<string, unknown>>(`/tools/procurement${q}`, { token });
+}
+
+export type ProcurementWorkspace = {
+  ok: boolean;
+  reports: Array<Record<string, unknown>>;
+  analysis_id: string;
+  requested_analysis_available: boolean;
+  procurement: Record<string, unknown> | null;
+};
+
+export function procurementWorkspacePath(analysisId?: string) {
+  return "/tools/procurement/workspace" + (analysisId ? `?analysis_id=${encodeURIComponent(analysisId)}` : "");
+}
+
+export async function fetchProcurementWorkspace(token: string, analysisId?: string) {
+  return apiJson<ProcurementWorkspace>(procurementWorkspacePath(analysisId), { token });
 }
 
 export type ProcurementQuote = {

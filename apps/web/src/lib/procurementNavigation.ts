@@ -1,8 +1,6 @@
-import { fetchProcurement, listProcurementAnalyses, type Session } from "@/lib/api";
+import { fetchProcurementWorkspace, procurementWorkspacePath, type ProcurementWorkspace, type Session } from "@/lib/api";
 import { cachedQuery } from "@/lib/queryCache";
 import { readLastAnalysis } from "@/lib/session";
-
-type ReportDirectory = { reports: Array<Record<string, unknown>> };
 
 // Keep the last displayed plan within the current session. Never reuse it
 // across token changes or workspaces.
@@ -28,17 +26,10 @@ export function defaultProcurementAnalysis(
     : String(reports[0]?.id || "").trim();
 }
 
-export function cachedProcurementDirectory(token: string) {
-  return cachedQuery<ReportDirectory>(token, "/reports?view=selector")?.reports;
-}
-
-export function cachedProcurementAnalysis(session: Session, id: string) {
-  return id ? cachedQuery<Record<string, unknown>>(session.access_token,
-    `/tools/procurement?analysis_id=${encodeURIComponent(id)}`) : undefined;
+export function cachedProcurementWorkspace(token: string, id?: string) {
+  return cachedQuery<ProcurementWorkspace>(token, procurementWorkspacePath(id));
 }
 
 export async function warmDefaultProcurement(session: Session): Promise<void> {
-  const { reports } = await listProcurementAnalyses(session.access_token);
-  const id = defaultProcurementAnalysis(session, reports);
-  if (id) await fetchProcurement(session.access_token, id);
+  await fetchProcurementWorkspace(session.access_token, defaultProcurementAnalysis(session) || undefined);
 }

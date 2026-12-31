@@ -35,16 +35,15 @@ _WORKSPACE_POOLS: dict[str, Any] = {}
 
 def _timed_connection_class():
     psycopg, _ = _require_psycopg()
-    from apps.api.request_timing import add, count_query
+    from apps.api.request_timing import record_sql
 
     class TimedConnection(psycopg.Connection):
         def execute(self, *args, **kwargs):
             started = time.perf_counter()
-            count_query()
             try:
                 return super().execute(*args, **kwargs)
             finally:
-                add("db_sql", time.perf_counter() - started)
+                record_sql(time.perf_counter() - started, args[0] if args else kwargs.get("query"))
     return TimedConnection
 
 

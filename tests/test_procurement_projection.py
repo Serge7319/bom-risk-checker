@@ -73,6 +73,23 @@ class ProcurementProjectionPostgresTests(unittest.TestCase):
             self.assertEqual(get_procurement_projection(self.store, self.wid, self.aid)["filename"], "new.csv")
             self.assertEqual(build.call_count, 2)
 
+    def test_workspace_response_uses_scoped_postgres_and_reports_round_trips(self):
+        from starlette.testclient import TestClient
+        from apps.api import main, migration_tools
+        with patch.object(main, "_auth_context", return_value=({"workspace_id": self.wid}, None)) as auth, \
+             patch.object(main, "get_store", return_value=self.store), \
+             patch.object(migration_tools, "get_store", return_value=self.store):
+            response = TestClient(main.app).get(
+                "/tools/procurement/workspace",
+                params={"analysis_id": self.aid, "workspace_id": "another-workspace"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["analysis_id"], self.aid)
+        self.assertEqual(response.json()["procurement"]["parts"][0]["mpn"], "ABC")
+        self.assertEqual(auth.call_count, 1)
+        self.assertIn("sql_01;dur=", response.headers["server-timing"])
+        self.assertNotIn("migration_reports", response.headers["server-timing"])
+
     def test_quote_and_live_evidence_invalidate(self):
         from apps.api.procurement_projection import _source, get_procurement_projection
         with patch("apps.api.migration_tools._build_procurement_payload", return_value={"ok": True}) as build:
