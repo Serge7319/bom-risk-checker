@@ -22,6 +22,7 @@ export async function workspaceRead(request: Request, path: string): Promise<Res
   const bases = [...new Set([internal, publicBase].filter((base): base is string => Boolean(base)))];
   for (const base of bases) {
     try {
+      const started = performance.now();
       const upstream = await fetch(base + path, {
         headers: { Authorization: authorization, Accept: "application/json" },
         cache: "no-store", redirect: "error",
@@ -29,7 +30,11 @@ export async function workspaceRead(request: Request, path: string): Promise<Res
       });
       const headers = new Headers({ "Content-Type": "application/json", "Cache-Control": "private, no-store", Vary: "Authorization" });
       const timing = upstream.headers.get("Server-Timing");
-      if (timing) headers.set("Server-Timing", timing);
+      // This includes upstream processing and transport until response headers.
+      // The route label lets release checks distinguish internal and fallback paths.
+      const route = base === internal ? "internal" : "public";
+      const proxyTiming = `proxy_upstream;dur=${(performance.now() - started).toFixed(1)}, proxy_route;desc="${route}"`;
+      headers.set("Server-Timing", timing ? timing + ", " + proxyTiming : proxyTiming);
       return new Response(upstream.body, { status: upstream.status, headers });
     } catch { /* Try the configured public API if the internal route fails. */ }
   }
