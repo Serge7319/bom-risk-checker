@@ -13,8 +13,6 @@ import {
   createProcurementQuote,
   createProcurementQuotesBulk,
   fetchProcurementWorkspace,
-  listProcurementQuotes,
-  listDecisionRecords,
   fetchApprovedBuyingEvidence,
   type ProcurementQuote,
 } from "@/lib/api";
@@ -525,6 +523,11 @@ function ProcurementPageInner() {
     setReports(cached?.reports || []);
     setSelectedAnalysisId(cached?.analysis_id || preferredId);
     setData(cached?.procurement || null);
+    setSavedQuotes(cached?.quotes || []);
+    setEdrEvidence({ analysisId: cached?.analysis_id || "", records: cached?.records || [], error: "" });
+    setRefreshedEdr({ analysisId: "" , error: "" });
+    setQuoteError("");
+    setQuoteSaved("");
     setError("");
     setBusy(!cached);
 
@@ -534,6 +537,8 @@ function ProcurementPageInner() {
         setReports(workspace.reports || []);
         setSelectedAnalysisId(workspace.analysis_id || "");
         setData(workspace.procurement || null);
+        setSavedQuotes(workspace.quotes || []);
+        setEdrEvidence({ analysisId: workspace.analysis_id || "", records: workspace.records || [], error: "" });
         if (requestedAnalysisId && !workspace.requested_analysis_available) {
           router.replace(workspace.analysis_id
             ? `/procurement?analysis_id=${encodeURIComponent(workspace.analysis_id)}`
@@ -576,44 +581,6 @@ function ProcurementPageInner() {
     }
   }, [allParts, selectedPartKey, requestedPartNumber]);
 
-  // Avoid competing with the main projection while it is loading.
-  const quoteAnalysisId = data ? String(data.analysis_id || selectedAnalysisId || "") : "";
-
-  useEffect(() => {
-    if (!session || !quoteAnalysisId) {
-      setSavedQuotes([]);
-      return;
-    }
-    let active = true;
-    setSavedQuotes([]);
-    setQuoteError("");
-    setQuoteSaved("");
-    listProcurementQuotes(session.access_token, quoteAnalysisId)
-      .then(({ quotes }) => {
-        if (active) setSavedQuotes(quotes || []);
-      })
-      .catch((err) => {
-        if (active) setQuoteError(err instanceof Error ? err.message : "Unable to load saved quotes.");
-      });
-    return () => {
-      active = false;
-    };
-  }, [session, quoteAnalysisId]);
-
-  useEffect(() => {
-    if (!offersDialogPart) return;
-    const previousOverflow = document.body.style.overflow;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOffersDialogPart(null);
-    };
-    document.body.style.overflow = "hidden";
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [offersDialogPart]);
-
   const evidenceSummary = (data?.evidence_summary || {}) as Record<string, unknown>;
   const liveParts = Number(evidenceSummary.live_parts || 0);
   const sampleParts = Number(evidenceSummary.sample_parts || 0);
@@ -652,47 +619,30 @@ function ProcurementPageInner() {
     setExportMessage("");
   }, [activeAnalysisId]);
 
-  useEffect(() => {
-    if (!session || !data || !activeAnalysisId) {
-      setEdrEvidence({ analysisId: "", records: [], error: "" });
-      return;
-    }
-    let active = true;
-    const analysisId = activeAnalysisId;
-    listDecisionRecords(session.access_token, analysisId, true)
-      .then(({ records }) => {
-        if (active) setEdrEvidence({ analysisId, records: records || [], error: "" });
-      })
-      .catch(() => {
-        if (active) setEdrEvidence({ analysisId, records: [], error: "Engineering decisions could not be loaded. Approved alternates and overrides may be missing." });
-      });
-    return () => { active = false; };
-  }, [session, data, activeAnalysisId]);
+  const [refreshingEdr, setRefreshingEdr] = useState(false);
+  const approvedDecisionIds = edrEvidence.analysisId === activeAnalysisId
+    ? edrEvidence.records.filter(record => (record.decision || record.decision_type) === "approve_alternate")
+        .map(record => String(record.id || record.decision_id || "")).filter(Boolean)
+    : [];
 
-  useEffect(() => {
-    const analysisId = edrEvidence.analysisId;
-    if (!session || !analysisId || analysisId !== activeAnalysisId) return;
-    const ids = edrEvidence.records
-      .filter(record => (record.decision || record.decision_type) === "approve_alternate")
-      .map(record => String(record.id || record.decision_id || "")).filter(Boolean);
-    if (!ids.length) return;
-    let active = true;
-    const refresh = async () => {
+  // Supplier lookups are explicit so opening the workspace uses one request.
+  async function refreshApprovedAlternates() {
+    if (!session || !activeAnalysisId || !approvedDecisionIds.length || refreshingEdr) return;
+    const analysisId = activeAnalysisId;
+    setRefreshingEdr(true);
+    try {
       const evidence: RefreshedEdrEvidence = {};
-      try {
-        for (let i = 0; i < ids.length; i += 100) {
-          const result = await fetchApprovedBuyingEvidence(session.access_token, analysisId, ids.slice(i, i + 100));
-          Object.assign(evidence, result.evidence);
-          if (!active) return;
-        }
-        if (active) setRefreshedEdr({ analysisId, evidence, error: "" });
-      } catch {
-        if (active) setRefreshedEdr({ analysisId, error: "Approved alternate stock could not be refreshed. Recent saved evidence may still be available." });
+      for (let i = 0; i < approvedDecisionIds.length; i += 100) {
+        const result = await fetchApprovedBuyingEvidence(session.access_token, analysisId, approvedDecisionIds.slice(i, i + 100));
+        Object.assign(evidence, result.evidence);
       }
-    };
-    void refresh();
-    return () => { active = false; };
-  }, [session, activeAnalysisId, edrEvidence]);
+      setRefreshedEdr({ analysisId, evidence, error: "" });
+    } catch {
+      setRefreshedEdr({ analysisId, error: "Approved alternate stock could not be refreshed. Recent saved evidence may still be available." });
+    } finally {
+      setRefreshingEdr(false);
+    }
+  }
 
   const procurementLines: ProcurementLine[] = useMemo(() => {
     const drafts = allParts.map((part) => {
@@ -1513,6 +1463,12 @@ function ProcurementPageInner() {
               </article>;
             })}</div>
           </section>
+          {approvedDecisionIds.length > 0 ? <div className="cv-cost-inline-note">
+            <button type="button" className="cv-button small secondary" disabled={refreshingEdr}
+              onClick={() => void refreshApprovedAlternates()}>
+              {refreshingEdr ? "Refreshing approved alternates…" : "Refresh approved alternate supplier evidence"}
+            </button>
+          </div> : null}
           {edrEvidence.analysisId === activeAnalysisId && edrEvidence.error ? <div className="cv-cost-inline-note" role="status">{edrEvidence.error}</div> : null}
           {refreshedEdr.analysisId === activeAnalysisId && refreshedEdr.error ? <div className="cv-cost-inline-note" role="status">{refreshedEdr.error}</div> : null}
           {buyPlanMessage ? <div className="cv-cost-inline-note" role="status">{buyPlanMessage}</div> : null}

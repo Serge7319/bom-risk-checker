@@ -372,6 +372,15 @@ async function apiJsonNetwork<T>(
   init: RequestInit & { token?: string } = {},
 ): Promise<T> {
   assertApiBaseConfigured();
+  let timingStart: number | null = null;
+  if (typeof window !== "undefined" && path.split("?")[0] === "/tools/procurement/workspace") {
+    try {
+      const choice = new URLSearchParams(window.location.search).get("releaseTiming");
+      if (choice === "1" || (choice !== "0" && window.sessionStorage.getItem("cadivor-release-timing") === "1")) {
+        timingStart = performance.now();
+      }
+    } catch { /* Diagnostics must never prevent a request. */ }
+  }
   const { token: initialToken, ...requestInit } = init;
   const send = (token?: string) => {
     const headers = new Headers(requestInit.headers || {});
@@ -414,6 +423,12 @@ async function apiJsonNetwork<T>(
     throw new ApiError(detail, res.status, payload);
   }
   const result = await res.json() as T;
+  if (timingStart !== null) {
+    console.info("[cadivor-procurement-timing]", JSON.stringify({
+      fetchAndParseMs: Math.round(performance.now() - timingStart),
+      serverTiming: res.headers.get("Server-Timing") || "",
+    }));
+  }
   if (path === "/workspace/home?view=dashboard" && typeof performance !== "undefined") {
     performance.mark("cadivor:home-data-parsed");
   }
@@ -1686,6 +1701,8 @@ export type ProcurementWorkspace = {
   analysis_id: string;
   requested_analysis_available: boolean;
   procurement: Record<string, unknown> | null;
+  quotes: ProcurementQuote[];
+  records: DecisionRecord[];
 };
 
 export function procurementWorkspacePath(analysisId?: string) {
