@@ -36,8 +36,10 @@ class RequestTimingMiddleware:
                 if timings["app"] >= 1000:
                     # Log the route template when available, avoiding IDs and query strings.
                     route = scope.get("route")
+                    endpoint = scope.get("endpoint")
+                    route_name = getattr(route, "path", None) or getattr(endpoint, "__name__", "unresolved")
                     LOG.warning("slow_request method=%s route=%s timings_ms=%s",
-                                scope.get("method"), getattr(route, "path", "unresolved"),
+                                scope.get("method"), route_name,
                                 {key: round(value, 1) for key, value in timings.items()})
             await send(message)
         try:

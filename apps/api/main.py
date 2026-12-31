@@ -1664,7 +1664,12 @@ def reports_list(request: Request) -> JSONResponse:
         return denied or _json({"detail": "Unauthorized"}, 401)
     persistence = describe_persistence()
     try:
-        reports = list_reports(workspace_id=ctx["workspace_id"])
+        store = get_store()
+        if getattr(store, "backend", "") == "postgres":
+            from apps.api.report_cards import list_report_cards
+            reports = list_report_cards(store, ctx["workspace_id"])
+        else:
+            reports = list_reports(workspace_id=ctx["workspace_id"])
     except PersistenceNotConfiguredError as exc:
         return _json({"detail": str(exc)}, 503)
     reports = customer_visible_analyses(
