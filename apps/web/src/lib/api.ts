@@ -86,6 +86,16 @@ export type Report = AnalyzeSummary & {
   summary_message?: string;
   parts: Array<Record<string, unknown>>;
   dashboard_preview?: boolean;
+  bento_summary?: {
+    version: number;
+    lifecycle: { active: number; nrnd: number; obsolete: number; unknown: number };
+    compliance: Record<string, { pass_count: number; warning: number; unknown: number }>;
+    cost: { total: number; priced: number; currency: string; complete: boolean };
+    stock: { longest: number | null; zeroStock: number; singleSource: number };
+    stock_bars: number[];
+    top_risk_parts: Array<Record<string, unknown>>;
+    row_count: number;
+  };
   cost_decisions?: Array<{
     id: string;
     analysis_id: string;
@@ -1003,7 +1013,7 @@ export async function fetchReport(analysisId: string, token: string): Promise<Re
 }
 
 export async function fetchReportDashboard(analysisId: string, token: string): Promise<Report> {
-  return apiJson(`/reports/${encodeURIComponent(analysisId)}?view=dashboard`, { token });
+  return apiJson(`/reports/${encodeURIComponent(analysisId)}/summary`, { token });
 }
 
 export type ReportExportFormat = "pdf" | "csv" | "xlsx" | "plm-csv";
