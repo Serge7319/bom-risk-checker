@@ -12,6 +12,23 @@ from starlette.responses import JSONResponse
 from apps.api.request_timing import RequestTimingMiddleware, add, count_query
 
 
+@pytest.mark.parametrize("workspace_read_only", [False, True])
+def test_workspace_reads_skip_billing_without_changing_other_auth(monkeypatch, workspace_read_only):
+    from apps.api import main
+    from types import SimpleNamespace
+
+    resolve = Mock(return_value=SimpleNamespace(as_dict=lambda: {"workspace_id": "w"}))
+    monkeypatch.setattr(main, "_use_supabase_auth", lambda: True)
+    monkeypatch.setattr(main.supabase_auth, "resolve_bearer", resolve)
+    request = SimpleNamespace(headers={"authorization": "Bearer token"},
+                              query_params={}, url=SimpleNamespace(path="/reports"))
+    context, denied = main._auth_context_impl(
+        request, skip_entitlements=True, workspace_read_only=workspace_read_only
+    )
+    assert context["workspace_id"] == "w" and denied is None
+    assert resolve.call_args.kwargs.get("home_read_only", False) is workspace_read_only
+
+
 def test_timing_counts_sizes_and_durations():
     sent = []
 
