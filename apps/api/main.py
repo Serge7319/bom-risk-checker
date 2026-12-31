@@ -335,6 +335,9 @@ def _auth_context(*args, **kwargs):
         for name in ("supabase_user", "identity", "account_wait", "membership", "billing_wait"):
             if name in detail:
                 add_request_timing("auth_" + name, detail[name] / 1000)
+        for name in ("auth_shared_wait", "auth_total"):
+            if name in detail:
+                add_request_timing(name, detail[name] / 1000)
 
 
 
@@ -3737,6 +3740,41 @@ async def datasheet_qa_post(request: Request) -> JSONResponse:
         return _json({"detail": str(exc)}, 400)
     status = 200 if result.get("ok") else 400
     return _json(result, status)
+
+
+@offload_sync_handler
+def procurement_workspace_get(request: Request) -> JSONResponse:
+    """Return the selector and one visible projection after a single authorization."""
+    ctx, denied = _auth_context(request, skip_entitlements=True, workspace_read_only=True)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    requested = (request.query_params.get("analysis_id") or "").strip()
+    if len(requested) > 256:
+        return _json({"detail": "Invalid analysis identifier"}, 400)
+    wid = ctx["workspace_id"]
+    try:
+        store = get_store()
+        postgres = getattr(store, "backend", "") == "postgres"
+        # Reuse the connection for the selector and projection. A cold projection
+        # can also write its version-checked cache entry in autocommit mode.
+        with (store.read_session() if postgres else nullcontext()):
+            if postgres:
+                reports = store.list_procurement_analyses(workspace_id=wid, production=is_production_runtime())
+            else:
+                reports = [{key: row.get(key) for key in ("id", "project_name", "bom_name", "filename", "revision")}
+                           for row in list_reports(workspace_id=wid)]
+            visible_ids = [str(row.get("id") or "").strip() for row in reports if row.get("id")]
+            requested_available = not requested or requested in visible_ids
+            selected = requested if requested and requested_available else next(iter(visible_ids), "")
+            procurement = migration_tools.procurement_payload(workspace_id=wid, analysis_id=selected) if selected else None
+    except WorkspaceAccessError:
+        return _json({"detail": "Report not found"}, 404)
+    except PersistenceNotConfiguredError as exc:
+        return _json({"detail": str(exc)}, 503)
+    response = _json({"ok": True, "reports": reports, "analysis_id": selected,
+                      "requested_analysis_available": requested_available, "procurement": procurement})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @offload_sync_handler
@@ -9464,6 +9502,7 @@ app = Starlette(
         Route("/decision-approvals/{token}/respond", decision_record_approver_respond, methods=["POST"]),
         Route("/tools/datasheet-qa", datasheet_qa_post, methods=["POST"]),
         Route("/tools/supplier-runtime", supplier_runtime_get, methods=["GET"]),
+        Route("/tools/procurement/workspace", procurement_workspace_get, methods=["GET"]),
         Route("/tools/procurement", procurement_get, methods=["GET"]),
         Route("/tools/procurement/quotes", procurement_quotes_get, methods=["GET"]),
         Route("/tools/procurement/quotes", procurement_quotes_post, methods=["POST"]),

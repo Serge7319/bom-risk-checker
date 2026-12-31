@@ -1,0 +1,79 @@
+"""The Procurement workspace response is scoped once and never trusts a client workspace."""
+import asyncio
+import json
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from apps.api import main
+from apps.api.request_timing import RequestTimingMiddleware, record_sql
+
+
+def test_workspace_bundle_authorizes_once_and_selects_only_visible_ids(monkeypatch):
+    auth = Mock(return_value=({"workspace_id": "verified-workspace"}, None))
+    store = Mock(backend="postgres")
+    store.read_session.return_value = nullcontext()
+    store.list_procurement_analyses.return_value = [{"id": "a"}, {"id": "b"}]
+    projection = Mock(return_value={"ok": True, "analysis_id": "b", "parts": [1]})
+    monkeypatch.setattr(main, "_auth_context", auth)
+    monkeypatch.setattr(main, "get_store", lambda: store)
+    monkeypatch.setattr(main.migration_tools, "procurement_payload", projection)
+    request = SimpleNamespace(query_params={"analysis_id": "b", "workspace_id": "untrusted"})
+    response = main.procurement_workspace_get.__wrapped__(request)
+    body = json.loads(response.body)
+    assert response.headers["cache-control"] == "private, no-store"
+    assert body["analysis_id"] == "b" and body["procurement"]["parts"] == [1]
+    auth.assert_called_once_with(request, skip_entitlements=True, workspace_read_only=True)
+    store.list_procurement_analyses.assert_called_once_with(workspace_id="verified-workspace", production=main.is_production_runtime())
+    projection.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
+
+    projection.reset_mock()
+    request.query_params["analysis_id"] = "other-workspace"
+    body = json.loads(main.procurement_workspace_get.__wrapped__(request).body)
+    assert body["requested_analysis_available"] is False
+    assert body["analysis_id"] == "a"
+    projection.assert_called_once_with(workspace_id="verified-workspace", analysis_id="a")
+
+
+def test_workspace_bundle_denied_and_empty(monkeypatch):
+    denied = main._json({"detail": "Unauthorized"}, 401)
+    monkeypatch.setattr(main, "_auth_context", lambda *a, **kw: (None, denied))
+    store = Mock(backend="postgres")
+    monkeypatch.setattr(main, "get_store", lambda: store)
+    request = SimpleNamespace(query_params={})
+    assert main.procurement_workspace_get.__wrapped__(request) is denied
+    store.list_procurement_analyses.assert_not_called()
+
+    monkeypatch.setattr(main, "_auth_context", lambda *a, **kw: ({"workspace_id": "w"}, None))
+    store.read_session.return_value = nullcontext()
+    store.list_procurement_analyses.return_value = []
+    projection = Mock()
+    monkeypatch.setattr(main.migration_tools, "procurement_payload", projection)
+    body = json.loads(main.procurement_workspace_get.__wrapped__(request).body)
+    assert body["analysis_id"] == "" and body["procurement"] is None
+    projection.assert_not_called()
+
+
+def test_sql_round_trips_are_bounded_and_do_not_expose_sql():
+    from starlette.responses import JSONResponse
+    from apps.api.request_timing import MAX_SQL_SAMPLES
+
+    sent = []
+    async def app(scope, receive, send):
+        for _ in range(MAX_SQL_SAMPLES + 2):
+            record_sql(0.012, "SELECT secret FROM private WHERE token='sensitive'")
+        record_sql(0.003, "unexpected sensitive text")
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(RequestTimingMiddleware(app)({"type": "http", "method": "GET"}, None, send))
+    header = dict(sent[0]["headers"])[b"server-timing"].decode()
+    assert 'db_queries;desc="35"' in header
+    assert 'sql_01;dur=12.0;desc="SELECT"' in header
+    assert 'sql_samples_omitted;desc="3"' in header
+    assert "secret" not in header and "sensitive" not in header
+    assert 'db_query_ms;dur=411.0' in header

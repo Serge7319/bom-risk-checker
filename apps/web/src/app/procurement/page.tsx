@@ -12,11 +12,10 @@ import { PageHeader, PrimaryLink, SecondaryLink } from "@/components/PageHeader"
 import {
   createProcurementQuote,
   createProcurementQuotesBulk,
-  fetchProcurement,
+  fetchProcurementWorkspace,
   listProcurementQuotes,
   listDecisionRecords,
   fetchApprovedBuyingEvidence,
-  listProcurementAnalyses,
   type ProcurementQuote,
 } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
@@ -28,7 +27,7 @@ import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type Ref
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
 import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
-import { cachedProcurementAnalysis, cachedProcurementDirectory, defaultProcurementAnalysis, rememberProcurementAnalysis } from "@/lib/procurementNavigation";
+import { cachedProcurementWorkspace, defaultProcurementAnalysis, rememberProcurementAnalysis } from "@/lib/procurementNavigation";
 
 function analysisLabel(row: Record<string, unknown>) {
   const project = userFacingLabel(row.project_name, "");
@@ -465,12 +464,12 @@ function ProcurementPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialId = session
-    ? defaultProcurementAnalysis(session, cachedProcurementDirectory(session.access_token),
-        (searchParams.get("analysis_id") || "").trim())
+    ? defaultProcurementAnalysis(session, undefined, (searchParams.get("analysis_id") || "").trim())
     : "";
+  const initialWorkspace = session ? cachedProcurementWorkspace(session.access_token, initialId || undefined) : undefined;
   const [data, setData] = useState<Record<string, unknown> | null>(() =>
-    session ? cachedProcurementAnalysis(session, initialId) || null : null);
-  const [reports, setReports] = useState<Array<Record<string, unknown>>>([]);
+    initialWorkspace?.procurement || null);
+  const [reports, setReports] = useState<Array<Record<string, unknown>>>(initialWorkspace?.reports || []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(!data);
   const [filter, setFilter] = useState("");
@@ -483,7 +482,7 @@ function ProcurementPageInner() {
   const [vendorSwitches, setVendorSwitches] = useState<Record<string, { from: string; to: string }>>({});
   const [buyPlanMessage, setBuyPlanMessage] = useState("");
   const [exportMessage, setExportMessage] = useState("");
-  const [selectedAnalysisId, setSelectedAnalysisId] = useState(initialId);
+  const [selectedAnalysisId, setSelectedAnalysisId] = useState(initialWorkspace?.analysis_id || initialId);
   const [selectedPartKey, setSelectedPartKey] = useState("");
   const [comparisonQuantity, setComparisonQuantity] = useState("");
   const [savedQuotes, setSavedQuotes] = useState<ProcurementQuote[]>([]);
@@ -521,125 +520,38 @@ function ProcurementPageInner() {
   useEffect(() => {
     if (!session) return;
     let active = true;
-    let loadVersion = 0;
-    let reportsResolved = false;
-    let pendingProcurementError = "";
-    const accessToken = session.access_token;
-    const cachedReports = cachedProcurementDirectory(accessToken);
-    const preferredId = defaultProcurementAnalysis(session, cachedReports, requestedAnalysisId);
-    if (cachedReports) setReports(cachedReports);
-    const cachedFor = (id: string) => cachedProcurementAnalysis(session, id);
-
-    setSelectedAnalysisId(preferredId);
+    const preferredId = defaultProcurementAnalysis(session, undefined, requestedAnalysisId);
+    const cached = cachedProcurementWorkspace(session.access_token, preferredId || undefined);
+    setReports(cached?.reports || []);
+    setSelectedAnalysisId(cached?.analysis_id || preferredId);
+    setData(cached?.procurement || null);
     setError("");
-    const cached = preferredId ? cachedFor(preferredId) : undefined;
-    setData(cached || null);
     setBusy(!cached);
 
-    const loadAnalysis = async (analysisId: string) => {
-      const id = analysisId.trim();
-      const requestVersion = ++loadVersion;
-      if (!id) {
-        setData(null);
-        setBusy(false);
-        return;
-      }
-      const cachedForId = cachedFor(id);
-      if (cachedForId) {
-        setData(cachedForId);
-        setError(cachedForId.ok === false ? String(cachedForId.gap || "Procurement could not load that analysis.") : "");
-        setBusy(false);
-      } else {
-        setData(null);
-        setError("");
-        setBusy(true);
-      }
-
-      try {
-        const procurement = await fetchProcurement(accessToken, id);
-        if (!active || requestVersion !== loadVersion) return;
-        setData(procurement);
-        if (procurement.ok !== false) rememberProcurementAnalysis(session, id);
-        setError(
-          procurement.ok === false
-            ? String(procurement.gap || "Procurement could not load that analysis.")
-            : "",
-        );
-      } catch (err) {
-        if (!active || requestVersion !== loadVersion) return;
-        const message = err instanceof Error ? err.message : "Procurement data could not be loaded.";
-        if (cachedForId) {
-          setData(cachedForId);
-        } else {
-          setData(null);
-        }
-        if (reportsResolved) setError(message);
-        else pendingProcurementError = message;
-      } finally {
-        if (active && requestVersion === loadVersion) setBusy(false);
-      }
-    };
-
-    // Start the selected analysis immediately. Reports load independently, so
-    // the slower directory request cannot hold the main Procurement view.
-    if (preferredId) void loadAnalysis(preferredId);
-    else setBusy(true);
-
-    void listProcurementAnalyses(accessToken)
-      .then(({ reports: reportRows }) => {
+    void fetchProcurementWorkspace(session.access_token, preferredId || undefined)
+      .then((workspace) => {
         if (!active) return;
-        reportsResolved = true;
-        const visibleReports = (reportRows || []) as Array<Record<string, unknown>>;
-        setReports(visibleReports);
-        const availableIds = new Set(
-          visibleReports.map((row) => String(row.id || "").trim()).filter(Boolean),
-        );
-        const safeAnalysisId = availableIds.has(preferredId)
-          ? preferredId
-          : String(visibleReports[0]?.id || "").trim();
-
-        if (safeAnalysisId !== preferredId) {
-          setSelectedAnalysisId(safeAnalysisId);
-          if (requestedAnalysisId) {
-            router.replace(safeAnalysisId
-              ? `/procurement?analysis_id=${encodeURIComponent(safeAnalysisId)}`
-              : "/procurement");
-          } else if (safeAnalysisId) {
-            void loadAnalysis(safeAnalysisId);
-          }
-          if (!safeAnalysisId) {
-            loadVersion += 1;
-            setData(null);
-            setBusy(false);
-            setError("");
-          }
-          return;
+        setReports(workspace.reports || []);
+        setSelectedAnalysisId(workspace.analysis_id || "");
+        setData(workspace.procurement || null);
+        if (requestedAnalysisId && !workspace.requested_analysis_available) {
+          router.replace(workspace.analysis_id
+            ? `/procurement?analysis_id=${encodeURIComponent(workspace.analysis_id)}`
+            : "/procurement");
         }
-
-        setSelectedAnalysisId(safeAnalysisId);
-        if (pendingProcurementError) setError(pendingProcurementError);
-        if (!safeAnalysisId) {
-          setData(null);
-          setBusy(false);
-          setError("");
+        const procurement = workspace.procurement;
+        if (procurement && procurement.ok !== false) {
+          rememberProcurementAnalysis(session, workspace.analysis_id);
         }
+        setError(procurement?.ok === false
+          ? String(procurement.gap || "Procurement could not load that analysis.") : "");
       })
       .catch((err) => {
-        if (!active) return;
-        reportsResolved = true;
-        setReports([]);
-        if (!preferredId) {
-          setBusy(false);
-          setError(err instanceof Error ? err.message : "Saved analyses could not be loaded.");
-        } else if (pendingProcurementError) {
-          setError(pendingProcurementError);
-        }
-      });
+        if (active) setError(err instanceof Error ? err.message : "Procurement data could not be loaded.");
+      })
+      .finally(() => { if (active) setBusy(false); });
 
-    return () => {
-      active = false;
-      loadVersion += 1;
-    };
+    return () => { active = false; };
   }, [session, requestedAnalysisId, router]);
 
   const allParts = useMemo(
