@@ -146,6 +146,16 @@ def supabase_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClie
 
     monkeypatch.setattr("supabase.create_client", _fake_client)
 
+    def _fake_auth_transport(method: str, path: str, token: str):
+        if method == "GET" and path == "/auth/v1/user":
+            return fake.get_user(token).user
+        if method == "POST" and path == "/rest/v1/rpc/cadivor_admin_runtime_access":
+            fake.get_user(token)
+            return _fake_rpc("cadivor_admin_runtime_access").execute().data
+        raise AssertionError(f"Unexpected auth transport path: {path}")
+
+    monkeypatch.setattr(supabase_auth, "_workspace_auth_request", _fake_auth_transport)
+
     def _ensure_profile(supabase, auth_user, **_kwargs):
         del supabase
         user_id = str(getattr(auth_user, "id", "") or "")
