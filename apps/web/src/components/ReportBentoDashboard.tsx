@@ -266,6 +266,10 @@ export function ReportBentoDashboard(props: Props) {
   }, [onRequestFullReport]);
 
   const parts = useMemo(() => list(report.parts), [report.parts]);
+  const summary = report.dashboard_preview ? report.bento_summary : undefined;
+  useEffect(() => {
+    if (fullTableOpen && report.dashboard_preview) void loadDetails();
+  }, [fullTableOpen, report.dashboard_preview, loadDetails]);
   const riskCounts = useMemo(() => getReportRiskCounts(report), [report]);
   const reportId = String(report.analysis_id || report.id);
   useEffect(() => {
@@ -294,11 +298,12 @@ export function ReportBentoDashboard(props: Props) {
     void open();
     return () => { active = false; };
   }, [initialDecisionPanel, reportId, report.dashboard_preview, loadDetails]);
-  const flaggedParts = useMemo(() => parts
+  const flaggedParts = useMemo(() => (summary ? summary.top_risk_parts : parts)
     .filter((part) => riskRank(part) >= 2)
-    .sort((a, b) => riskRank(b) - riskRank(a) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1)), [parts]);
+    .sort((a, b) => riskRank(b) - riskRank(a) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1)), [parts, summary]);
   const riskParts = flaggedParts.slice(0, 4);
   const lifecycleCounts = useMemo(() => {
+    if (summary) return summary.lifecycle;
     const result = { active: 0, nrnd: 0, obsolete: 0, unknown: 0 };
     for (const part of parts) {
       const value = String(part.Lifecycle || part.lifecycle || "").toLowerCase();
@@ -309,10 +314,14 @@ export function ReportBentoDashboard(props: Props) {
       else result.unknown += 1;
     }
     return result;
-  }, [parts]);
+  }, [parts, summary]);
   const complianceCounts = useMemo(() => {
     const topics = ["RoHS", "REACH", "PFAS"] as const;
     return topics.map((topic) => {
+      if (summary?.compliance[topic]) {
+        const counts = summary.compliance[topic];
+        return { topic, pass: counts.pass_count, warning: counts.warning, unknown: counts.unknown };
+      }
       let pass = 0; let warning = 0; let unknown = 0;
       for (const part of parts) {
         const value = complianceState(part, topic).toLowerCase();
@@ -324,8 +333,9 @@ export function ReportBentoDashboard(props: Props) {
       }
       return { topic, pass, warning, unknown };
     });
-  }, [parts]);
+  }, [parts, summary]);
   const estimatedCost = useMemo(() => {
+    if (summary) return summary.cost;
     let total = 0;
     let priced = 0;
     const currencies = new Set<string>();
@@ -341,8 +351,9 @@ export function ReportBentoDashboard(props: Props) {
       }
     }
     return { total, priced, currency: currencies.size === 1 ? Array.from(currencies)[0] : currencies.size ? "Mixed" : "USD", complete: priced === parts.length && parts.length > 0 };
-  }, [parts]);
+  }, [parts, summary]);
   const stockStats = useMemo(() => {
+    if (summary) return summary.stock;
     const leadTimes = parts.map((part) => numberValue(fieldValue(part, "Lead Time Weeks", "lead_time_weeks"))).filter((value): value is number => value !== null);
     const zeroStock = parts.filter((part) => numberValue(fieldValue(part, "Total Market Stock", "Stock", "stock", "total_market_stock")) === 0).length;
     const singleSource = parts.filter((part) => {
@@ -350,15 +361,16 @@ export function ReportBentoDashboard(props: Props) {
       return rows.length === 1;
     }).length;
     return { longest: leadTimes.length ? Math.max(...leadTimes) : null, zeroStock, singleSource };
-  }, [parts]);
+  }, [parts, summary]);
   const totalParts = numberValue(report.total_parts) ?? parts.length;
   const scoreRaw = Number(report.health_score);
   const healthScore = report.health_score !== null && report.health_score !== undefined && String(report.health_score).trim() !== "" && Number.isFinite(scoreRaw) ? Math.max(0, Math.min(100, scoreRaw)) : null;
   const lifecycleRisk = lifecycleCounts.obsolete + lifecycleCounts.nrnd > 0 ? "Review" : lifecycleCounts.unknown > 0 ? "Unverified" : "Clear";
   const complianceRisk = complianceCounts.some((topic) => topic.warning > 0) ? "Review" : complianceCounts.some((topic) => topic.unknown > 0) ? "Unknown" : "Clear";
-  const liveRows = Math.min(parts.length, numberValue(report.evidence_summary?.live_count) ?? parts.filter(verifiedEvidence).length);
+  const rowCount = summary?.row_count ?? parts.length;
+  const liveRows = Math.min(rowCount, numberValue(report.evidence_summary?.live_count) ?? parts.filter(verifiedEvidence).length);
   const reportedMissing = (numberValue(report.evidence_summary?.missing_count) ?? 0) + (numberValue(report.evidence_summary?.unverified_count) ?? 0);
-  const missingRows = Math.min(parts.length, Math.max(reportedMissing, parts.length - liveRows));
+  const missingRows = Math.min(rowCount, Math.max(reportedMissing, rowCount - liveRows));
   const openDecisions = flaggedParts.filter((part) => {
     const decision = latestDecisionFor(decisions, partMpn(part));
     return !decision || decision.decision === "hold_for_review" || decision.decision === "defer_for_validation";
@@ -394,7 +406,7 @@ export function ReportBentoDashboard(props: Props) {
     setDrawer(key);
     setActivePart(null);
     setSearch("");
-    if (report.dashboard_preview && !["summary", "risk", "monitoring", "revisions"].includes(key)) void loadDetails();
+    if (report.dashboard_preview && !["summary", "monitoring", "revisions"].includes(key)) void loadDetails();
   }, [report.dashboard_preview, loadDetails]);
 
   const openPart = useCallback((part: Part) => {
@@ -582,7 +594,7 @@ export function ReportBentoDashboard(props: Props) {
 
         <Card title="Lead time & stock" eyebrow="SOURCING EXPOSURE" onClick={() => openDrawer("sourcing")}>
           <div className="cv-bento-kpi-row"><span><small>Longest lead time</small><strong>{stockStats.longest === null ? "—" : `${stockStats.longest} wks`}</strong></span><span><small>Zero stock</small><strong>{stockStats.zeroStock}</strong></span><span><small>Single source</small><strong>{stockStats.singleSource}</strong></span></div>
-          <div className="cv-bento-mini-bars" aria-hidden="true">{parts.slice(0, 10).map((part, index) => { const stock = numberValue(fieldValue(part, "Total Market Stock", "Stock", "stock")) ?? 0; const height = Math.max(5, Math.min(100, Math.log10(stock + 1) * 27)); return <i key={`${partMpn(part)}-${index}`} style={{ height: `${height}%` }} />; })}</div>
+          <div className="cv-bento-mini-bars" aria-hidden="true">{summary ? summary.stock_bars.map((height, index) => <i key={index} style={{ height: `${height}%` }} />) : parts.slice(0, 10).map((part, index) => { const stock = numberValue(fieldValue(part, "Total Market Stock", "Stock", "stock")) ?? 0; const height = Math.max(5, Math.min(100, Math.log10(stock + 1) * 27)); return <i key={`${partMpn(part)}-${index}`} style={{ height: `${height}%` }} />; })}</div>
           <small className="cv-bento-disclaimer">Saved evidence snapshot · not a fresh supplier check</small>
         </Card>
 
@@ -625,7 +637,7 @@ export function ReportBentoDashboard(props: Props) {
             </header>
             {drawer !== "decisions" ? <div className="cv-bento-drawer-toolbar"><label><span>Filter components</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, manufacturer, status" /></label><button type="button" className="cv-button secondary" onClick={() => { setDrawer(null); setActivePart(null); }}>Close</button></div> : null}
             <div className="cv-bento-drawer-body">
-              {report.dashboard_preview && !["summary", "risk", "monitoring", "revisions"].includes(drawer) ? (
+              {report.dashboard_preview && !["summary", "monitoring", "revisions"].includes(drawer) ? (
                 <div role="status">{detailLoadError ? <><p>Component details could not load.</p><button type="button" className="cv-button secondary" onClick={() => void loadDetails()}>Retry</button></> : "Loading saved component details…"}</div>
               ) : <>
               {drawer === "summary" ? <SummaryDetail report={report} parts={parts} riskCounts={riskCounts} cost={estimatedCost} lifecycleRisk={lifecycleRisk} complianceRisk={complianceRisk} /> : null}
@@ -699,7 +711,7 @@ export function ReportBentoDashboard(props: Props) {
           <section className="cv-bento-full-table" role="dialog" aria-modal="true" aria-label="Full BOM table">
             <header className="cv-bento-drawer-head"><div><span className="cv-bento-eyebrow">FULL COMPONENT DATA</span><h2>{cleanUserText(report.bom_name || report.filename || "BOM report")}</h2><p>Rev {cleanUserText(report.revision || "—")} · {totalParts} components · saved analysis snapshot</p></div><button type="button" className="cv-bento-close" aria-label="Close full BOM table" onClick={onFullTableClose}>×</button></header>
             <div className="cv-bento-drawer-toolbar"><label><span>Search BOM</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search MPN, manufacturer, status" /></label></div>
-            <VirtualPartTable parts={filteredParts} onOpenPart={openPart} decisions={decisions} />
+            {report.dashboard_preview ? <div role="status">{detailLoadError ? <><p>Component details could not load.</p><button type="button" className="cv-button secondary" onClick={() => void loadDetails()}>Retry</button></> : "Loading saved component details…"}</div> : <VirtualPartTable parts={filteredParts} onOpenPart={openPart} decisions={decisions} />}
           </section>
         </div>
       ) : null}
@@ -730,11 +742,12 @@ function riskReasons(part: Part): string[] {
 
 function SummaryDetail({ report, parts, riskCounts, cost, lifecycleRisk, complianceRisk }: { report: Report; parts: Part[]; riskCounts: ReturnType<typeof getReportRiskCounts>; cost: { total: number; priced: number; currency: string; complete: boolean }; lifecycleRisk: string; complianceRisk: string }) {
   const score = Number(report.health_score);
+  const count = report.bento_summary?.row_count ?? parts.length;
   const scoreExists = report.health_score !== null && report.health_score !== undefined && Number.isFinite(score);
   return <div className="cv-bento-detail-grid">
     <div className="cv-bento-stat-tile"><span>Overall health</span><strong>{scoreExists ? `${score}/100` : "Not scored"}</strong><small>{cleanUserText(report.health_status || "Needs verification")}</small></div>
-    <div className="cv-bento-stat-tile"><span>Components</span><strong>{parts.length}</strong><small>{riskCounts.unassessed} need verification</small></div>
-    <div className="cv-bento-stat-tile"><span>Estimated BOM value</span><strong>{cost.complete && cost.currency !== "Mixed" ? new Intl.NumberFormat(undefined, { style: "currency", currency: cost.currency }).format(cost.total) : "Incomplete"}</strong><small>{cost.priced} of {parts.length} rows have verified price evidence</small></div>
+    <div className="cv-bento-stat-tile"><span>Components</span><strong>{count}</strong><small>{riskCounts.unassessed} need verification</small></div>
+    <div className="cv-bento-stat-tile"><span>Estimated BOM value</span><strong>{cost.complete && cost.currency !== "Mixed" ? new Intl.NumberFormat(undefined, { style: "currency", currency: cost.currency }).format(cost.total) : "Incomplete"}</strong><small>{cost.priced} of {count} rows have verified price evidence</small></div>
     <div className="cv-bento-stat-tile"><span>Lifecycle risk</span><strong>{lifecycleRisk}</strong><small>{riskCounts.high} high · {riskCounts.medium} medium · {riskCounts.low} low risk</small></div>
     <div className="cv-bento-stat-tile"><span>Compliance evidence</span><strong>{complianceRisk}</strong><small>Supplier declarations require source review</small></div>
     <div className="cv-bento-stat-tile"><span>Revision</span><strong>{cleanUserText(report.revision || "—")}</strong><small>Created {displayDate(report.created_at)}</small></div>
