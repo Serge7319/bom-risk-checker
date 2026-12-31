@@ -582,6 +582,9 @@ class PostgresWorkspaceStore:
         ).fetchall()
         records = [json.loads(d["payload"]) if isinstance(d["payload"], str) else d["payload"] for d in decisions]
         summary = build_bento_summary(apply_decision_risk(annotate_report_parts(report), records, analysis_id))
+        # Persist the same evidence assessment previously computed on each list read.
+        from apps.api.synthetic_analyze import assess_saved_report
+        summary["report_assessment"] = assess_saved_report(report)
         encoded = json.dumps(json_safe(summary), allow_nan=False)
         conn.execute(
             "UPDATE migration_analyses SET bento_summary=%s::jsonb WHERE id=%s AND workspace_id=%s",
@@ -844,9 +847,18 @@ class PostgresWorkspaceStore:
             ).fetchall()
         return [str(row["revision"] or "") for row in rows]
 
-    def list_reports(self, *, workspace_id: str) -> list[dict[str, Any]]:
+    def list_reports(self, *, workspace_id: str, include_assessment: bool = False) -> list[dict[str, Any]]:
         wid = self._require_workspace(workspace_id)
         with self._connect() as conn:
+            projection = """,
+                a.bento_summary->'report_assessment' AS _report_assessment,
+                jsonb_build_object('version', a.bento_summary->'bento_summary'->'version',
+                    'valid_until', a.bento_summary->'bento_summary'->'valid_until') AS _summary_state
+            """ if include_assessment else ", r.payload->>'summary_message' AS summary_message, r.payload->>'needs_verification_count' AS needs_verification_count"
+            report_join = "" if include_assessment else """
+                LEFT JOIN migration_reports AS r
+                  ON r.id = a.id AND r.workspace_id = a.workspace_id
+            """
             rows = conn.execute(
                 """
                 SELECT a.id, a.workspace_id, a.project_id, a.bom_id, a.revision_id,
@@ -854,14 +866,12 @@ class PostgresWorkspaceStore:
                        rev.created_at AS revision_created_at, coalesce(s.internal_fixture, false) AS internal_test_fixture,
                        a.updated_at, a.health_score, a.health_status, a.high_risk_count,
                        a.medium_risk_count, a.low_risk_count, a.total_parts, a.mode,
-                       a.has_hierarchy, a.top_rolled_risk, p.name AS project_label,
-                       r.payload->>'summary_message' AS summary_message,
-                       r.payload->>'needs_verification_count' AS needs_verification_count
+                       a.has_hierarchy, a.top_rolled_risk, p.name AS project_label
+                """ + projection + """
                 FROM migration_analyses AS a
                 LEFT JOIN migration_projects AS p
                   ON p.id = a.project_id AND p.workspace_id = a.workspace_id
-                LEFT JOIN migration_reports AS r
-                  ON r.id = a.id AND r.workspace_id = a.workspace_id
+                """ + report_join + """
                 LEFT JOIN migration_boms b ON b.id = a.bom_id AND b.workspace_id = a.workspace_id
                 LEFT JOIN migration_revisions rev ON rev.id = a.revision_id AND rev.workspace_id = a.workspace_id
                 LEFT JOIN migration_portfolio_snapshots s ON s.analysis_id = a.id AND s.workspace_id = a.workspace_id
