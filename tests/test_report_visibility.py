@@ -170,7 +170,8 @@ def test_production_reports_endpoint_hides_internal_fixture_rows(monkeypatch):
             "revision": "A",
         },
     ]
-    monkeypatch.setattr(main, "_auth_context", lambda _request: ({"workspace_id": "w"}, None))
+    monkeypatch.setattr(main, "_auth_context", lambda _request, **_kwargs: ({"workspace_id": "w"}, None))
+    monkeypatch.setattr(main, "get_store", lambda: None)
     monkeypatch.setattr(main, "describe_persistence", lambda: {"backend": "postgres"})
     monkeypatch.setattr(main, "list_reports", lambda *, workspace_id: rows)
     monkeypatch.setattr(main, "is_production_runtime", lambda: True)

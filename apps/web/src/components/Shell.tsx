@@ -188,7 +188,9 @@ export function Shell({
 
   useEffect(() => {
     // Home owns the initial critical request. Warm other views after leaving it.
-    if (pathname === "/") return;
+    // These pages already load their own data. Background workspace reads
+    // compete with the report and procurement critical requests.
+    if (pathname === "/" || pathname.startsWith("/reports") || pathname.startsWith("/procurement")) return;
     let cancelled = false;
     const warm = async () => {
       const requests = [

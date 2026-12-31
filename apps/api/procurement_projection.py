@@ -191,7 +191,9 @@ def _build(store, workspace_id: str, analysis_id: str, key: str) -> dict | None:
         else:
             payload = _build_procurement_payload(report)
     finally:
-        add_timing("procurement_build", time.perf_counter() - build_started)
+        elapsed = time.perf_counter() - build_started
+        add_timing("procurement_build", elapsed)
+        add_timing("compute", elapsed)
     if not _save(store, workspace_id, analysis_id, source["generation"], key, deadline, payload):
         return None
     return payload

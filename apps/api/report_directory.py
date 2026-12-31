@@ -68,14 +68,10 @@ def directory(*, store: Any, workspace_id: str, production: bool) -> list[dict]:
     if getattr(store, "backend", "") == "postgres":
         cached_sql = (Path(__file__).parent / "schema" / "report_directory_cached.sql").read_text()
         with store._connect() as conn:
-            version = conn.execute(
-                "SELECT generation FROM migration_report_directory_versions WHERE workspace_id = %s",
-                (workspace_id,),
-            ).fetchone()
-            generation = int(version["generation"]) if version else 0
-            cached = conn.execute(cached_sql, {"workspace": workspace_id, "generation": generation}).fetchall()
+            cached = conn.execute(cached_sql, {"workspace": workspace_id}).fetchall()
+            generation = int(cached[0]["_generation"]) if cached else 0
             if all(row["cached_id"] is not None for row in cached):
-                rows = [{k: v for k, v in row.items() if k != "cached_id"} for row in cached]
+                rows = [{k: v for k, v in row.items() if k not in {"cached_id", "_generation"}} for row in cached]
             else:
                 # The first read after an evidence change builds the scalar projection.
                 # A concurrent change advances the generation and invalidates this build.

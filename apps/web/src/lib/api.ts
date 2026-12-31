@@ -1236,6 +1236,14 @@ export async function downloadWorkspaceActivityExport(token: string): Promise<vo
   );
 }
 
+export async function listProcurementAnalyses(token: string) {
+  return apiJson<{ ok: boolean; reports: Array<Record<string, unknown>> }>("/reports?view=selector", { token });
+}
+
+export async function fetchSupplierRuntime(token: string) {
+  return apiJson<NonNullable<Report["supplier_runtime"]>>("/tools/supplier-runtime", { token });
+}
+
 export async function listReports(token: string) {
   return apiJson<{
     ok: boolean;
