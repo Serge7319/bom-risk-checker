@@ -35,11 +35,12 @@ _WORKSPACE_POOLS: dict[str, Any] = {}
 
 def _timed_connection_class():
     psycopg, _ = _require_psycopg()
-    from apps.api.request_timing import add
+    from apps.api.request_timing import add, count_query
 
     class TimedConnection(psycopg.Connection):
         def execute(self, *args, **kwargs):
             started = time.perf_counter()
+            count_query()
             try:
                 return super().execute(*args, **kwargs)
             finally:
@@ -847,6 +848,40 @@ class PostgresWorkspaceStore:
             ).fetchall()
         return [str(row["revision"] or "") for row in rows]
 
+    def get_report_reference(self, analysis_id: str, *, workspace_id: str) -> dict | None:
+        """Return authorization and revision-link metadata without component evidence."""
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT jsonb_build_object(
+                       'id', r.id, 'analysis_id', r.id,
+                       'bom_id', r.payload->'bom_id', 'revision', r.payload->'revision',
+                       'derived_from_analysis_id', r.payload->'derived_from_analysis_id',
+                       'used_decision_ids', r.payload->'used_decision_ids',
+                       'applied_decision_ids', r.payload->'applied_decision_ids',
+                       'internal_test_fixture', r.payload->'internal_test_fixture',
+                       'is_test_fixture', r.payload->'is_test_fixture'
+                   ) AS reference FROM migration_reports r
+                   WHERE r.id=%s AND r.workspace_id=%s""", (analysis_id, wid)
+            ).fetchone()
+        return dict(row["reference"]) if row else None
+
+    def list_procurement_analyses(self, *, workspace_id: str, production: bool) -> list[dict]:
+        """Read selector labels only, without report or assessment JSON."""
+        wid = self._require_workspace(workspace_id)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT a.id, coalesce(p.name, a.project_name) AS project_name,
+                          coalesce(b.name, a.bom_name, a.filename) AS bom_name, a.revision
+                   FROM migration_analyses a
+                   LEFT JOIN migration_projects p ON p.id=a.project_id AND p.workspace_id=a.workspace_id
+                   LEFT JOIN migration_boms b ON b.id=a.bom_id AND b.workspace_id=a.workspace_id
+                   LEFT JOIN migration_portfolio_snapshots s ON s.analysis_id=a.id AND s.workspace_id=a.workspace_id
+                   WHERE a.workspace_id=%s AND (NOT %s OR NOT coalesce(s.internal_fixture, false))
+                   ORDER BY a.created_at DESC, a.id DESC""", (wid, production)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_reports(self, *, workspace_id: str, include_assessment: bool = False) -> list[dict[str, Any]]:
         wid = self._require_workspace(workspace_id)
         with self._connect() as conn:
@@ -1048,6 +1083,46 @@ class PostgresWorkspaceStore:
                     self._try_refresh_bento_summary(conn, analysis_id, wid)
                 conn.commit()
             return saved
+
+    def report_ancestor_ids(self, *, workspace_id: str, bom_id: str, parent_id: str,
+                            production: bool) -> list[str]:
+        """Follow revision links in one scoped query, with cycle and depth limits."""
+        wid = self._require_workspace(workspace_id)
+        if not parent_id:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """WITH RECURSIVE chain AS (
+                     SELECT r.id, r.payload->>'derived_from_analysis_id' AS parent,
+                            ARRAY[r.id] AS visited, 1 AS depth
+                     FROM migration_reports r
+                     WHERE r.workspace_id=%s AND r.id=%s AND r.payload->>'bom_id'=%s
+                       AND (NOT %s OR (coalesce(r.payload->'internal_test_fixture', 'false'::jsonb) <> 'true'::jsonb
+                         AND coalesce(r.payload->'is_test_fixture', 'false'::jsonb) <> 'true'::jsonb))
+                     UNION ALL
+                     SELECT r.id, r.payload->>'derived_from_analysis_id', c.visited || r.id, c.depth+1
+                     FROM chain c JOIN migration_reports r ON r.id=c.parent
+                     WHERE r.workspace_id=%s AND r.payload->>'bom_id'=%s AND c.depth<12
+                       AND NOT r.id=ANY(c.visited)
+                       AND (NOT %s OR (coalesce(r.payload->'internal_test_fixture', 'false'::jsonb) <> 'true'::jsonb
+                         AND coalesce(r.payload->'is_test_fixture', 'false'::jsonb) <> 'true'::jsonb))
+                   ) SELECT id FROM chain ORDER BY depth""",
+                (wid, parent_id, bom_id, production, wid, bom_id, production),
+            ).fetchall()
+        return [row["id"] for row in rows]
+
+    def list_decision_records_for_analyses(self, *, workspace_id: str, analysis_ids: set[str]) -> list[dict]:
+        wid = self._require_workspace(workspace_id)
+        if not analysis_ids:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT payload FROM migration_decision_records
+                   WHERE workspace_id=%s AND analysis_id=ANY(%s)
+                   ORDER BY created_at DESC""", (wid, list(analysis_ids)),
+            ).fetchall()
+        return [json.loads(row["payload"]) if isinstance(row["payload"], str) else dict(row["payload"])
+                for row in rows if isinstance(row["payload"], (dict, str))]
 
     def list_decision_records(
         self, *, workspace_id: str, analysis_id: str | None = None

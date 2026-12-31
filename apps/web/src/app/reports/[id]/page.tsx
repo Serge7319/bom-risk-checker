@@ -16,6 +16,7 @@ import {
   downloadGuidedReport,
   fetchReport,
   fetchReportDashboard,
+  fetchSupplierRuntime,
   fetchDiscoveryStatus,
   fetchReportRevisions,
   getDecisionCandidates,
@@ -161,6 +162,8 @@ function ReportPageInner() {
   )];
   const openDecisionPanel = searchParams.get("panel") === "decisions";
   const [report, setReport] = useState<Report | null>(null);
+  const [supplierRuntime, setSupplierRuntime] = useState<Report["supplier_runtime"]>();
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [noticeNow, setNoticeNow] = useState(() => Date.now());
   const [reportRevisions, setReportRevisions] = useState<ReportRevisionSummary[]>([]);
   const [decisions, setDecisions] = useState<DecisionRecord[]>([]);
@@ -1021,7 +1024,20 @@ function ReportPageInner() {
   const deferredRequests = report?.supplier_pipeline?.deferred_requests ?? Object.values(report?.supplier_pipeline?.providers || {})
     .flatMap((stages) => Object.values(stages))
     .reduce((total, counts) => total + (counts.locally_deferred || 0), 0);
-  const digikeyRuntime = report?.supplier_runtime?.digikey;
+  useEffect(() => {
+    setSupplierRuntime(undefined);
+    setTelemetryOpen(false);
+  }, [params.id, session?.access_token]);
+  useEffect(() => {
+    if (!session || !report?.supplier_pipeline || report.supplier_runtime ||
+        (!telemetryOpen && !deferredRequests)) return;
+    let active = true;
+    void fetchSupplierRuntime(session.access_token)
+      .then(value => { if (active) setSupplierRuntime(value); })
+      .catch(() => { /* Live quota status is optional for the saved report. */ });
+    return () => { active = false; };
+  }, [session, report?.supplier_pipeline, report?.supplier_runtime, telemetryOpen, deferredRequests]);
+  const digikeyRuntime = (report?.supplier_runtime || supplierRuntime)?.digikey;
   const notice = supplierReportNotice(digikeyRuntime?.cooldown_until, deferredRequests, noticeNow);
   const currentDecisionIds = new Set(decisions.map((decision) => String(decision.id || decision.decision_id || "")).filter(Boolean));
   const approvedCurrentAlternates = revisionDecisionRecords.filter((decision) =>
@@ -1168,7 +1184,7 @@ function ReportPageInner() {
       ) : null}
 
       {report?.supplier_pipeline && session.platform_role === "admin" ? (
-        <details className="cv-card pad" style={{ marginBottom: 14 }}>
+        <details className="cv-card pad" style={{ marginBottom: 14 }} onToggle={event => setTelemetryOpen(event.currentTarget.open)}>
           <summary style={{ cursor: "pointer", fontWeight: 600 }}>Supplier analysis telemetry</summary>
           <p className="cv-card-subtitle" style={{ marginTop: 8 }}>
             {Object.entries(report.supplier_pipeline.stage_ms || {}).map(([stage, ms]) =>

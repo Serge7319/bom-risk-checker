@@ -16,7 +16,7 @@ import {
   listProcurementQuotes,
   listDecisionRecords,
   fetchApprovedBuyingEvidence,
-  listReports,
+  listProcurementAnalyses,
   type ProcurementQuote,
 } from "@/lib/api";
 import { cleanUserText, userFacingLabel } from "@/lib/display";
@@ -583,7 +583,7 @@ function ProcurementPageInner() {
     if (preferredId) void loadAnalysis(preferredId);
     else setBusy(true);
 
-    void listReports(accessToken)
+    void listProcurementAnalyses(accessToken)
       .then(({ reports: reportRows }) => {
         if (!active) return;
         reportsResolved = true;
@@ -662,7 +662,8 @@ function ProcurementPageInner() {
     }
   }, [allParts, selectedPartKey, requestedPartNumber]);
 
-  const quoteAnalysisId = requestedAnalysisId || selectedAnalysisId;
+  // Avoid competing with the main projection while it is loading.
+  const quoteAnalysisId = data ? String(data.analysis_id || selectedAnalysisId || "") : "";
 
   useEffect(() => {
     if (!session || !quoteAnalysisId) {
@@ -738,7 +739,7 @@ function ProcurementPageInner() {
   }, [activeAnalysisId]);
 
   useEffect(() => {
-    if (!session || !activeAnalysisId) {
+    if (!session || !data || !activeAnalysisId) {
       setEdrEvidence({ analysisId: "", records: [], error: "" });
       return;
     }
@@ -752,7 +753,7 @@ function ProcurementPageInner() {
         if (active) setEdrEvidence({ analysisId, records: [], error: "Engineering decisions could not be loaded. Approved alternates and overrides may be missing." });
       });
     return () => { active = false; };
-  }, [session, activeAnalysisId]);
+  }, [session, data, activeAnalysisId]);
 
   useEffect(() => {
     const analysisId = edrEvidence.analysisId;

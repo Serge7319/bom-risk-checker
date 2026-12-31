@@ -12,7 +12,7 @@ function loadNavigation() {
   const exports = {};
   const dependencies = {
     "@/lib/api": {
-      listReports: async token => { calls.push(["reports", token]); return { reports: [{ id: "a" }, { id: "b" }] }; },
+      listProcurementAnalyses: async token => { calls.push(["reports", token]); return { reports: [{ id: "a" }, { id: "b" }] }; },
       fetchProcurement: async (token, id) => { calls.push(["plan", token, id]); },
     },
     "@/lib/queryCache": { cachedQuery: (token, path) => cache.get(token + path) },

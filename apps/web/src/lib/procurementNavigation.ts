@@ -1,4 +1,4 @@
-import { fetchProcurement, listReports, type Session } from "@/lib/api";
+import { fetchProcurement, listProcurementAnalyses, type Session } from "@/lib/api";
 import { cachedQuery } from "@/lib/queryCache";
 import { readLastAnalysis } from "@/lib/session";
 
@@ -29,7 +29,7 @@ export function defaultProcurementAnalysis(
 }
 
 export function cachedProcurementDirectory(token: string) {
-  return cachedQuery<ReportDirectory>(token, "/reports")?.reports;
+  return cachedQuery<ReportDirectory>(token, "/reports?view=selector")?.reports;
 }
 
 export function cachedProcurementAnalysis(session: Session, id: string) {
@@ -38,7 +38,7 @@ export function cachedProcurementAnalysis(session: Session, id: string) {
 }
 
 export async function warmDefaultProcurement(session: Session): Promise<void> {
-  const { reports } = await listReports(session.access_token);
+  const { reports } = await listProcurementAnalyses(session.access_token);
   const id = defaultProcurementAnalysis(session, reports);
   if (id) await fetchProcurement(session.access_token, id);
 }

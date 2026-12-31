@@ -1380,12 +1380,10 @@ def _resolve_bearer_uncached(
     read_snapshot = getattr(store, "auth_identity_snapshot", None)
     if not callable(read_snapshot) and store.is_revoked(fingerprint):
         raise AuthError("Token revoked")
-    # Home's account-state RPC is read-only and independently validates the
-    # bearer. Start it alongside Supabase get_user, with bounded concurrency.
-    # Its result is never used until user, MFA and revocation checks pass.
-    runtime_future = (
-        _start_runtime_access(access_token) if home_read_only and callable(read_snapshot) else None
-    )
+    # The account-state RPC is read-only and independently validates the
+    # bearer. Overlap it with get_user on all protected reads. Its result is
+    # never used until user, MFA and revocation checks pass.
+    runtime_future = _start_runtime_access(access_token) if callable(read_snapshot) else None
     client = _client()
     auth_started = time.perf_counter()
     try:
@@ -1406,8 +1404,6 @@ def _resolve_bearer_uncached(
     if callable(read_snapshot):
         # Both reads are independent and read-only. No membership provisioning
         # or billing request occurs until revocation has been checked.
-        if not home_read_only:
-            runtime_future = _start_runtime_access(access_token)
         snapshot_started = time.perf_counter()
         identity_snapshot = (
             read_snapshot(user_id, email, fingerprint, pooled=True) if home_read_only

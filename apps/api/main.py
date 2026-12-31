@@ -162,6 +162,16 @@ def _get_visible_report(analysis_id: str, *, workspace_id: str) -> dict[str, Any
     return report
 
 
+def _get_visible_report_reference(analysis_id: str, *, workspace_id: str) -> dict | None:
+    store = get_store()
+    if getattr(store, "backend", "") != "postgres":
+        return _get_visible_report(analysis_id, workspace_id=workspace_id)
+    reference = store.get_report_reference(analysis_id, workspace_id=workspace_id)
+    if reference and is_production_runtime() and is_internal_test_fixture_analysis(reference):
+        return None
+    return reference
+
+
 def _refresh_project_report_summaries(
     projects: list[dict[str, Any]], reports: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -219,7 +229,11 @@ _origins = [
 
 
 def _json(data: Any, status_code: int = 200) -> JSONResponse:
-    return JSONResponse(data, status_code=status_code)
+    started = time.perf_counter()
+    try:
+        return JSONResponse(data, status_code=status_code)
+    finally:
+        add_request_timing("compute", time.perf_counter() - started)
 
 
 def _use_supabase_auth() -> bool:
@@ -308,10 +322,18 @@ def _auth_context_impl(
 
 def _auth_context(*args, **kwargs):
     started = time.perf_counter()
+    detail = kwargs.get("timings")
+    if detail is None:
+        detail = {}
+        kwargs["timings"] = detail
     try:
         return _auth_context_impl(*args, **kwargs)
     finally:
         add_request_timing("auth", time.perf_counter() - started)
+        # These phases can overlap with one another and with auth.
+        for name in ("supabase_user", "identity", "account_wait", "membership", "billing_wait"):
+            if name in detail:
+                add_request_timing("auth_" + name, detail[name] / 1000)
 
 
 
@@ -1623,7 +1645,7 @@ async def _analyze_bom_form(
 
 @offload_sync_handler
 def report_directory_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request)
+    ctx, denied = _auth_context(request, skip_entitlements=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     try:
@@ -1659,9 +1681,22 @@ async def report_display_update(request: Request) -> JSONResponse:
 
 @offload_sync_handler
 def reports_list(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request)
+    ctx, denied = _auth_context(request, skip_entitlements=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
+    if request is not None and request.query_params.get("view") == "selector":
+        try:
+            store = get_store()
+            if getattr(store, "backend", "") == "postgres":
+                reports = store.list_procurement_analyses(
+                    workspace_id=ctx["workspace_id"], production=is_production_runtime()
+                )
+            else:
+                reports = [{key: row.get(key) for key in ("id", "project_name", "bom_name", "filename", "revision")}
+                           for row in list_reports(workspace_id=ctx["workspace_id"])]
+            return _json({"ok": True, "reports": reports})
+        except PersistenceNotConfiguredError as exc:
+            return _json({"detail": str(exc)}, 503)
     persistence = describe_persistence()
     try:
         store = get_store()
@@ -2085,7 +2120,7 @@ def _attach_supplier_runtime(report: dict) -> dict:
 
 @offload_sync_handler
 def report_summary_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request)
+    ctx, denied = _auth_context(request, skip_entitlements=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = request.path_params["analysis_id"]
@@ -2105,7 +2140,20 @@ def report_summary_get(request: Request) -> JSONResponse:
         return _json({"detail": str(exc)}, 503)
     if not summary or (is_production_runtime() and is_internal_test_fixture_analysis(summary)):
         return _json({"detail": "Report not found"}, 404)
-    return _json(_attach_supplier_runtime(summary))
+    return _json(summary)
+
+
+@offload_sync_handler
+def supplier_runtime_get(request: Request) -> JSONResponse:
+    ctx, denied = _auth_context(request)
+    if denied or not ctx:
+        return denied or _json({"detail": "Unauthorized"}, 401)
+    try:
+        from integrations.supplier_request_manager import shared_state
+        return _json({"digikey": shared_state().quota_status("digikey")})
+    except Exception:
+        logging.warning("Supplier quota status unavailable for report")
+        return _json({"detail": "Supplier status unavailable"}, 503)
 
 
 @offload_sync_handler
@@ -2846,13 +2894,22 @@ def _carried_avl_for_report(report: dict, workspace_id: str) -> list[dict]:
     bom_id = str(report.get("bom_id") or "")
     if not bom_id or not (report.get("used_decision_ids") or report.get("applied_decision_ids")):
         return []
+    store = get_store()
+    if getattr(store, "backend", "") == "postgres":
+        ancestors = set(store.report_ancestor_ids(
+            workspace_id=workspace_id, bom_id=bom_id,
+            parent_id=str(report.get("derived_from_analysis_id") or ""),
+            production=is_production_runtime(),
+        ))
+        records = store.list_decision_records_for_analyses(workspace_id=workspace_id, analysis_ids=ancestors)
+        return carried_avl_records(report, ancestors, records)
     ancestors: set[str] = set()
     cursor = report
     for _ in range(12):
         parent_id = str(cursor.get("derived_from_analysis_id") or "")
         if not parent_id or parent_id in ancestors:
             break
-        parent = _get_visible_report(parent_id, workspace_id=workspace_id)
+        parent = _get_visible_report_reference(parent_id, workspace_id=workspace_id)
         if not parent or str(parent.get("bom_id") or "") != bom_id:
             break
         ancestors.add(parent_id)
@@ -2865,20 +2922,24 @@ def _carried_avl_for_report(report: dict, workspace_id: str) -> list[dict]:
 
 @offload_sync_handler
 def decision_records_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request)
+    ctx, denied = _auth_context(request, skip_entitlements=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = (request.query_params.get("analysis_id") or "").strip()
     try:
-        report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"]) if analysis_id else None
+        report = _get_visible_report_reference(analysis_id, workspace_id=ctx["workspace_id"]) if analysis_id else None
         if analysis_id and not report:
             return _json({"detail": "Report not found"}, 404)
         records = get_store().list_decision_records(
             workspace_id=ctx["workspace_id"],
             analysis_id=analysis_id or None,
         )
-        if report and request.query_params.get("include_avl_backups") == "true":
-            records.extend(_carried_avl_for_report(report, ctx["workspace_id"]))
+        if (report and request.query_params.get("include_avl_backups") == "true"
+                and (report.get("used_decision_ids") or report.get("applied_decision_ids"))):
+            # Carrying approvals needs the installed parts of this revision.
+            full_report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
+            if full_report:
+                records.extend(_carried_avl_for_report(full_report, ctx["workspace_id"]))
         if not analysis_id and is_production_runtime():
             visible_ids = {
                 str(row.get("id") or row.get("analysis_id") or "")
@@ -3679,7 +3740,7 @@ async def datasheet_qa_post(request: Request) -> JSONResponse:
 
 @offload_sync_handler
 def procurement_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request)
+    ctx, denied = _auth_context(request, skip_entitlements=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = request.query_params.get("analysis_id") or None
@@ -3786,7 +3847,7 @@ def _valid_quote_url(value: Any) -> str:
 
 @offload_sync_handler
 def procurement_quotes_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request)
+    ctx, denied = _auth_context(request, skip_entitlements=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = (request.query_params.get("analysis_id") or "").strip()
@@ -3795,7 +3856,10 @@ def procurement_quotes_get(request: Request) -> JSONResponse:
     if not analysis_id:
         return _json({"detail": "Select a saved BOM analysis before loading quotes."}, 400)
     try:
-        report = _get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
+        # Listing quotes needs only report visibility. Load component evidence
+        # only when validating an explicitly requested part identity.
+        report = (_get_visible_report(analysis_id, workspace_id=ctx["workspace_id"])
+                  if requested_mpn else _get_visible_report_reference(analysis_id, workspace_id=ctx["workspace_id"]))
         if not report:
             return _json({"detail": "Report not found"}, 404)
         if requested_mpn:
@@ -9398,6 +9462,7 @@ app = Starlette(
         Route("/decision-approvals/{token}", decision_record_approver_get, methods=["GET"]),
         Route("/decision-approvals/{token}/respond", decision_record_approver_respond, methods=["POST"]),
         Route("/tools/datasheet-qa", datasheet_qa_post, methods=["POST"]),
+        Route("/tools/supplier-runtime", supplier_runtime_get, methods=["GET"]),
         Route("/tools/procurement", procurement_get, methods=["GET"]),
         Route("/tools/procurement/quotes", procurement_quotes_get, methods=["GET"]),
         Route("/tools/procurement/quotes", procurement_quotes_post, methods=["POST"]),
