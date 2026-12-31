@@ -1353,14 +1353,21 @@ def logout(access_token: str) -> None:
         pass
 
 
-def _start_runtime_access(access_token: str, *, pooled_http: bool = False) -> Future | None:
+def _start_runtime_access(
+    access_token: str, *, pooled_http: bool = False, timings: dict[str, float] | None = None,
+) -> Future | None:
     """Overlap the read-only account check with the identity query when capacity permits."""
     if not _AUTH_READ_SLOTS.acquire(blocking=False):
         return None
+    def read_access():
+        started = time.perf_counter()
+        try:
+            return (_workspace_runtime_access if pooled_http else require_active_account)(access_token)
+        finally:
+            if timings is not None:
+                timings["runtime_check"] = round((time.perf_counter() - started) * 1000, 1)
     try:
-        future = _AUTH_READ_EXECUTOR.submit(
-            _workspace_runtime_access if pooled_http else require_active_account, access_token
-        )
+        future = _AUTH_READ_EXECUTOR.submit(read_access)
     except BaseException:
         _AUTH_READ_SLOTS.release()
         raise
@@ -1427,7 +1434,7 @@ def _resolve_bearer_uncached(
     # The account-state RPC is read-only and independently validates the
     # bearer. Overlap it with get_user on all protected reads. Its result is
     # never used until user, MFA and revocation checks pass.
-    runtime_future = (_start_runtime_access(access_token, pooled_http=True) if pooled_http
+    runtime_future = (_start_runtime_access(access_token, pooled_http=True, timings=timings) if pooled_http
                       else _start_runtime_access(access_token)) if callable(read_snapshot) else None
     auth_started = time.perf_counter()
     try:
