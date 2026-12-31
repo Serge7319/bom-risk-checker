@@ -768,3 +768,58 @@ BEGIN
   END IF;
 END
 $$;
+
+-- Versioned, compact report dashboard. Invalidate only the affected analysis.
+ALTER TABLE migration_analyses ADD COLUMN IF NOT EXISTS bento_summary JSONB;
+
+CREATE OR REPLACE FUNCTION cadivor_invalidate_bento_report() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE migration_analyses SET bento_summary = NULL
+  WHERE id = NEW.id AND workspace_id = NEW.workspace_id;
+  RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION cadivor_invalidate_bento_decision() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'INSERT' AND OLD.analysis_id IS NOT NULL THEN
+    UPDATE migration_analyses SET bento_summary = NULL
+    WHERE id = OLD.analysis_id AND workspace_id = OLD.workspace_id;
+  END IF;
+  IF TG_OP <> 'DELETE' AND NEW.analysis_id IS NOT NULL THEN
+    UPDATE migration_analyses SET bento_summary = NULL
+    WHERE id = NEW.analysis_id AND workspace_id = NEW.workspace_id;
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION cadivor_invalidate_bento_metadata() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE migration_analyses SET bento_summary = NULL
+  WHERE id = NEW.id AND workspace_id = NEW.workspace_id AND bento_summary IS NOT NULL;
+  RETURN NULL;
+END
+$$;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'cadivor_bento_report_dirty'
+      AND tgrelid = 'migration_reports'::regclass) THEN
+    CREATE TRIGGER cadivor_bento_report_dirty AFTER INSERT OR UPDATE OF payload ON migration_reports
+      FOR EACH ROW EXECUTE FUNCTION cadivor_invalidate_bento_report();
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'cadivor_bento_decision_dirty'
+      AND tgrelid = 'migration_decision_records'::regclass) THEN
+    CREATE TRIGGER cadivor_bento_decision_dirty AFTER INSERT OR UPDATE OR DELETE ON migration_decision_records
+      FOR EACH ROW EXECUTE FUNCTION cadivor_invalidate_bento_decision();
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'cadivor_bento_metadata_dirty'
+      AND tgrelid = 'migration_analyses'::regclass) THEN
+    CREATE TRIGGER cadivor_bento_metadata_dirty AFTER UPDATE OF display_name, project_name, bom_name, revision
+      ON migration_analyses FOR EACH ROW EXECUTE FUNCTION cadivor_invalidate_bento_metadata();
+  END IF;
+END
+$$;
