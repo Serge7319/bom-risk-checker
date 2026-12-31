@@ -3,6 +3,7 @@ import { userFacingError } from "@/lib/display";
 import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
 import type { AdminHistory, HistoryBom } from "@/lib/adminIntelligence";
 import { takeHomeBootstrap, takeHomeSummaryBootstrap } from "@/lib/homeBootstrap";
+import { takeReportBootstrap } from "@/lib/reportBootstrap";
 import { takeProcurementSummaryBootstrap } from "@/lib/procurementBootstrap";
 
 /** The deployed web service must set its matching API endpoint explicitly. */
@@ -400,7 +401,8 @@ async function apiJsonNetwork<T>(
   // checked for expiry before dispatch. The API still verifies it. Avoid
   // loading the Auth SDK before consuming this already-running request.
   const bootstrap = initialToken && getSession()?.access_token === initialToken
-    ? path === "/workspace/home?view=dashboard" ? takeHomeBootstrap(initialToken)
+    ? (path === "/report-directory" || /^\/reports\/[A-Za-z0-9_-]{1,256}\/summary$/.test(path)) ? takeReportBootstrap(initialToken, path)
+      : path === "/workspace/home?view=dashboard" ? takeHomeBootstrap(initialToken)
       : path === "/workspace/home?view=summary" ? takeHomeSummaryBootstrap(initialToken)
       : path.startsWith("/tools/procurement/workspace?") && new URLSearchParams(path.split("?")[1]).get("view") === "summary"
         ? takeProcurementSummaryBootstrap(initialToken, new URLSearchParams(path.split("?")[1]).get("analysis_id") || "") : null
