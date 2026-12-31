@@ -10,7 +10,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-VERSION = 1
+VERSION = 2
 _META = frozenset({
     "id", "analysis_id", "filename", "created_at", "updated_at", "total_parts",
     "health_score", "health_status", "assessment_coverage", "needs_verification_count",
