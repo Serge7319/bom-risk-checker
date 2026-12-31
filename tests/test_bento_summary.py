@@ -59,8 +59,8 @@ class BentoPostgresTests(unittest.TestCase):
         from apps.api.postgres_store import PostgresWorkspaceStore, close_workspace_pools
         url = os.environ["CADIVOR_TEST_BENTO_POSTGRES_URL"]
         parsed = urlparse(url)
-        if parsed.hostname != "127.0.0.1" or parsed.port != 55439:
-            self.fail("This test requires the dedicated local test database on port 55439")
+        if parsed.hostname != "127.0.0.1" or parsed.path not in {"/bento_second", "/cadivor_test"}:
+            self.fail("This test requires a dedicated local test database")
         store = PostgresWorkspaceStore(url)
         try:
             report = store.upsert_analysis_report(
