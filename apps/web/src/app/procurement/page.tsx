@@ -97,6 +97,7 @@ type ComparisonRow = {
 };
 
 type ProcurementTab = "all" | "action" | "ready" | "early" | "quotes";
+const PROCUREMENT_PAGE_SIZE = 25;
 type BuyingOffer = {
   supplier: string;
   currency: string;
@@ -476,6 +477,7 @@ function ProcurementPageInner() {
   const [orderBuilds, setOrderBuilds] = useState("1");
   const [sourcingPriority, setSourcingPriority] = useState("lowest-cost");
   const [activeTab, setActiveTab] = useState<ProcurementTab>("all");
+  const [linePage, setLinePage] = useState(0);
   const [selectedBuyKeys, setSelectedBuyKeys] = useState<string[]>([]);
   const [preferredSupplierByPart, setPreferredSupplierByPart] = useState<Record<string, string>>({});
   const [vendorSwitches, setVendorSwitches] = useState<Record<string, { from: string; to: string }>>({});
@@ -957,6 +959,11 @@ function ProcurementPageInner() {
       return true;
     });
   }, [activeTab, filter, procurementLines]);
+  const linePageCount = Math.max(1, Math.ceil(visibleProcurementLines.length / PROCUREMENT_PAGE_SIZE));
+  const currentLinePage = Math.min(linePage, linePageCount - 1);
+  const pageLines = visibleProcurementLines.slice(
+    currentLinePage * PROCUREMENT_PAGE_SIZE, (currentLinePage + 1) * PROCUREMENT_PAGE_SIZE
+  );
 
   const planChoices: Array<{ strategy: BuyingStrategy; label: string; description: string }> = [
     { strategy: "low-cost", label: "Low-Cost Plan", description: "Lowest recorded extended prices" },
@@ -1455,6 +1462,7 @@ function ProcurementPageInner() {
                 onChange={(event) => {
                   const nextId = event.target.value;
                   setSelectedAnalysisId(nextId);
+                  setLinePage(0);
                   router.replace(nextId ? "/procurement?analysis_id=" + encodeURIComponent(nextId) : "/procurement");
                 }}
               >
@@ -1514,7 +1522,7 @@ function ProcurementPageInner() {
             <input
               className="cv-procurement-filter"
               value={filter}
-              onChange={(event) => setFilter(event.target.value)}
+              onChange={(event) => { setFilter(event.target.value); setLinePage(0); }}
               placeholder="Filter MPN, manufacturer, or supplier"
               aria-label="Filter procurement lines"
             />
@@ -1626,7 +1634,7 @@ function ProcurementPageInner() {
                 ["early", "Order Early / Long Lead", procurementLines.filter((line) => line.longLead).length],
                 ["quotes", "Saved Quotes", procurementLines.filter((line) => line.hasQuote).length],
               ] as Array<[ProcurementTab, string, number]>).map(([tab, label, count]) => (
-                <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>
+                <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} className={activeTab === tab ? "active" : ""} onClick={() => { setActiveTab(tab); setLinePage(0); }}>
                   {label} ({count})
                 </button>
               ))}
@@ -1642,7 +1650,7 @@ function ProcurementPageInner() {
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleProcurementLines.map((line) => {
+                    {pageLines.map((line) => {
                       const part = line.part;
                       const offer = line.selectedOffer;
                       const key = line.key;
@@ -1721,6 +1729,15 @@ function ProcurementPageInner() {
             ) : (
               <EmptyState icon="procure" title={filter ? "No sourcing rows match this filter" : "No lines in this view"} body={filter ? "Try another part number, manufacturer, lifecycle, or coverage term." : "Choose another pill tab or record an incoming supplier quote."} />
             )}
+            {linePageCount > 1 ? (
+              <nav aria-label="Procurement line pages" className="cv-cost-workbench-actions">
+                <button type="button" className="cv-button small secondary" disabled={currentLinePage === 0} onClick={() => setLinePage(currentLinePage - 1)}>Previous</button>
+                <span className="cv-data-note">
+                  Lines {currentLinePage * PROCUREMENT_PAGE_SIZE + 1}–{Math.min((currentLinePage + 1) * PROCUREMENT_PAGE_SIZE, visibleProcurementLines.length)} of {visibleProcurementLines.length}
+                </span>
+                <button type="button" className="cv-button small secondary" disabled={currentLinePage >= linePageCount - 1} onClick={() => setLinePage(currentLinePage + 1)}>Next</button>
+              </nav>
+            ) : null}
             <p className="cv-cost-workbench-footnote">Cadivor prepares a reviewable plan only. The CSV export does not submit an order or create a binding supplier commitment.</p>
           </section>
 

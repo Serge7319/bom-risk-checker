@@ -1332,10 +1332,10 @@ def resolve_bearer(
 ) -> AuthContext:
     # Share only concurrent verification of the same bearer. No successful
     # authentication result is reused after the verification completes.
-    if home_read_only or on_home_workspace_verified:
+    if on_home_workspace_verified:
         return _resolve_bearer_uncached(access_token, timings=timings, home_read_only=home_read_only,
                                        on_home_workspace_verified=on_home_workspace_verified)
-    key = _token_fingerprint(access_token)
+    key = ("read:" if home_read_only else "full:") + _token_fingerprint(access_token)
     with _VERIFY_LOCK:
         future = _VERIFY_INFLIGHT.get(key)
         leader = future is None
@@ -1347,7 +1347,7 @@ def resolve_bearer(
     if leader:
         measured: dict[str, float] = {}
         try:
-            result = _resolve_bearer_uncached(access_token, timings=measured)
+            result = _resolve_bearer_uncached(access_token, timings=measured, home_read_only=home_read_only)
             future.set_result((result, measured))
         except BaseException as exc:
             future.set_exception(exc)

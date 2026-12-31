@@ -259,7 +259,8 @@ def describe_auth() -> dict[str, Any]:
 
 def _auth_context_impl(
     request: Request, *, enforce_maintenance: bool = True, timings: dict[str, float] | None = None,
-    home_read_only: bool = False, skip_entitlements: bool = False, on_home_workspace_verified: Callable[[str], None] | None = None,
+    home_read_only: bool = False, skip_entitlements: bool = False, workspace_read_only: bool = False,
+    on_home_workspace_verified: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     """Verify bearer JWT and derive workspace from membership (never from client)."""
     authorization = request.headers.get("authorization") or ""
@@ -270,7 +271,7 @@ def _auth_context_impl(
     _ = request.query_params.get("workspace_id")
     try:
         if _use_supabase_auth():
-            if home_read_only:
+            if home_read_only or workspace_read_only:
                 ctx = supabase_auth.resolve_bearer(
                     token, timings=timings, home_read_only=True,
                     on_home_workspace_verified=on_home_workspace_verified,
@@ -1645,7 +1646,7 @@ async def _analyze_bom_form(
 
 @offload_sync_handler
 def report_directory_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request, skip_entitlements=True)
+    ctx, denied = _auth_context(request, skip_entitlements=True, workspace_read_only=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     try:
@@ -1681,7 +1682,7 @@ async def report_display_update(request: Request) -> JSONResponse:
 
 @offload_sync_handler
 def reports_list(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request, skip_entitlements=True)
+    ctx, denied = _auth_context(request, skip_entitlements=True, workspace_read_only=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     if request is not None and request.query_params.get("view") == "selector":
@@ -2120,7 +2121,7 @@ def _attach_supplier_runtime(report: dict) -> dict:
 
 @offload_sync_handler
 def report_summary_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request, skip_entitlements=True)
+    ctx, denied = _auth_context(request, skip_entitlements=True, workspace_read_only=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = request.path_params["analysis_id"]
@@ -2922,7 +2923,7 @@ def _carried_avl_for_report(report: dict, workspace_id: str) -> list[dict]:
 
 @offload_sync_handler
 def decision_records_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request, skip_entitlements=True)
+    ctx, denied = _auth_context(request, skip_entitlements=True, workspace_read_only=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = (request.query_params.get("analysis_id") or "").strip()
@@ -3740,7 +3741,7 @@ async def datasheet_qa_post(request: Request) -> JSONResponse:
 
 @offload_sync_handler
 def procurement_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request, skip_entitlements=True)
+    ctx, denied = _auth_context(request, skip_entitlements=True, workspace_read_only=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = request.query_params.get("analysis_id") or None
@@ -3847,7 +3848,7 @@ def _valid_quote_url(value: Any) -> str:
 
 @offload_sync_handler
 def procurement_quotes_get(request: Request) -> JSONResponse:
-    ctx, denied = _auth_context(request, skip_entitlements=True)
+    ctx, denied = _auth_context(request, skip_entitlements=True, workspace_read_only=True)
     if denied or not ctx:
         return denied or _json({"detail": "Unauthorized"}, 401)
     analysis_id = (request.query_params.get("analysis_id") or "").strip()
