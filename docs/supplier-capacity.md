@@ -9,9 +9,10 @@ make the admission count slightly higher than actual requests.
 
 ## Configuration
 
-The conservative internal default is 1,000 admissions per provider per UTC
-day for DigiKey, Mouser, and Newark. This is a safety setting and does not
-represent a vendor entitlement. Set
+The default UTC-day budgets are 20,000 admissions for Mouser and 1,000 each
+for DigiKey and Newark. Mouser has approved 100 Search API calls per minute.
+The shared pacer limits Mouser to 1.5 calls per second, or 90 per minute.
+Set
 `CADIVOR_DIGIKEY_DAILY_REQUEST_BUDGET`,
 `CADIVOR_MOUSER_DAILY_REQUEST_BUDGET`, and
 `CADIVOR_NEWARK_DAILY_REQUEST_BUDGET` to approved allowances when confirmed.
@@ -43,6 +44,10 @@ Responses are matched to the exact MPN and manufacturer. A full, potentially
 truncated response falls back to an individual exact query for missing matches.
 Set `CADIVOR_MOUSER_BATCH_ENABLED=0` to use individual exact requests.
 Supplier pacing, budgets and cooldowns continue to apply to each HTTP call.
+The BOM workflow finishes the Mouser pass before checking fallback sources.
+DigiKey is used for missing identities, unknown or conflicting lifecycles,
+and explicit quote refreshes. Known obsolete parts do not require a DigiKey
+call solely because of their lifecycle or stock level.
 
 The shared coordinator requires `CADIVOR_MIGRATION_DATABASE_URL` in Railway.
 Do not clear provider cooldowns or increase pacing to bypass vendor limits.

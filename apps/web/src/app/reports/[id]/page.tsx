@@ -1298,7 +1298,7 @@ function ReportPageInner() {
               </p>
               {forceSupplierRefresh ? (
                 <p className="cv-small-note" role="status">
-                  Re-verification checks DigiKey availability first and requests fresh supplier evidence for the new revision. This uses live API quota.
+                  Re-verification requests fresh supplier evidence for the new revision. DigiKey is checked for missing or unresolved parts. This uses live API quota.
                 </p>
               ) : null}
 

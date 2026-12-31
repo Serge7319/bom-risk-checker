@@ -388,20 +388,6 @@ def analyze_upload(
     collector = telemetry.SupplierTelemetry()
     from integrations.supplier_capacity import workspace_scope
     with telemetry.collect(collector), workspace_scope(workspace_id):
-        if force_supplier_refresh:
-            # Check one real DigiKey response before spending a full BOM's quota.
-            # The normal shared pacing and cooldown rules still apply.
-            with telemetry.stage("preflight"):
-                try:
-                    from integrations.digikey_client import search_digikey_by_part_number
-                    first = df.iloc[0]
-                    probe = search_digikey_by_part_number(str(first.get("mpn") or first.get("mpn_normalized") or ""))
-                    if not isinstance(probe, dict) or probe.get("error"):
-                        raise RuntimeError("DigiKey preflight failed")
-                except Exception as exc:
-                    raise SupplierPreflightUnavailable(
-                        "DigiKey is unavailable or cooling down. Wait for the supplier retry window, then re-verify."
-                    ) from exc
         with telemetry.stage("primary"):
             report = analyze_dataframe(
                 df,

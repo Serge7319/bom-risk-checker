@@ -12,6 +12,17 @@ from starlette.testclient import TestClient
 from apps.api import supplier_admin
 from integrations import supplier_health as health
 from integrations import supplier_request_manager as manager
+from integrations.supplier_capacity import daily_budget, interactive_limit
+
+
+def test_approved_daily_budgets(monkeypatch):
+    for provider in ("MOUSER", "DIGIKEY", "NEWARK"):
+        monkeypatch.delenv(f"CADIVOR_{provider}_DAILY_REQUEST_BUDGET", raising=False)
+    assert daily_budget("mouser") == 20000
+    assert interactive_limit(daily_budget("mouser")) == 18000
+    assert daily_budget("digikey") == daily_budget("newark") == 1000
+    assert daily_budget("mouser", 1000) == 1000
+    assert daily_budget("mouser", 20000) == 20000
 
 
 def test_header_parsing_requires_valid_pair_and_preserves_reset():

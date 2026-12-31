@@ -27,6 +27,13 @@ def capturing_deferrals():
     return _DEFERRALS.get() is not None
 
 
+def replay_deferrals(reasons):
+    """Associate a prefetched lookup's deferrals with its BOM identity."""
+    current = _DEFERRALS.get()
+    if current is not None:
+        current.extend(reasons)
+
+
 class SupplierTelemetry:
     def __init__(self, previous=None):
         self.lock = threading.Lock()

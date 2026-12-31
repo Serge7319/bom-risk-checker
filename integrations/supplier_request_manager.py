@@ -180,7 +180,7 @@ def retry_after_seconds(headers, default: float = 2.0) -> float:
 
 def provider_interval(provider: str) -> float:
     name = "".join(c for c in provider.upper() if c.isalnum())
-    default = "1.8" if name == "DIGIKEY" else "0.48" if name == "MOUSER" else "2"
+    default = "1.8" if name == "DIGIKEY" else "1.5" if name == "MOUSER" else "2"
     raw = os.getenv(f"CADIVOR_{name}_REQUESTS_PER_SECOND", default)
     try:
         rate = float(raw)
@@ -190,9 +190,9 @@ def provider_interval(provider: str) -> float:
         raise ValueError(f"Invalid rate configuration for {name}") from None
     # DigiKey Product Information publishes 120 requests/minute. Leave
     # headroom below that quota; response headers can still defer requests.
-    # Mouser publishes 30 Search API calls/minute. Leave a small margin
-    # and enforce the ceiling even if an older deployment sets a higher rate.
-    ceiling = {"DIGIKEY": 1.8, "MOUSER": 0.48}.get(name, rate)
+    # Mouser approved 100 Search API calls/minute. Keep a 10% buffer
+    # even if deployment configuration requests a higher rate.
+    ceiling = {"DIGIKEY": 1.8, "MOUSER": 1.5}.get(name, rate)
     return 1.0 / min(rate, ceiling)
 
 

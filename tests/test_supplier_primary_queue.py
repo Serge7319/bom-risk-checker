@@ -25,7 +25,9 @@ def local_state(monkeypatch):
 
 def test_mouser_pacing_respects_published_limit(monkeypatch):
     monkeypatch.setenv("CADIVOR_MOUSER_REQUESTS_PER_SECOND", "2")
-    assert manager.provider_interval("Mouser") >= 60 / 30
+    assert manager.provider_interval("Mouser") == pytest.approx(60 / 90)
+    monkeypatch.delenv("CADIVOR_MOUSER_REQUESTS_PER_SECOND")
+    assert manager.provider_interval("Mouser") == pytest.approx(60 / 90)
     monkeypatch.setenv("CADIVOR_MOUSER_REQUESTS_PER_SECOND", "0.25")
     assert manager.provider_interval("Mouser") == 4
 
