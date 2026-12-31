@@ -63,7 +63,10 @@ class ProcurementProjectionPostgresTests(unittest.TestCase):
             self.assertEqual(get_procurement_projection(self.store, self.wid, self.aid)["filename"], "test.csv")
             self.assertEqual(get_procurement_projection(self.store, self.wid, self.aid)["filename"], "test.csv")
             self.assertEqual(build.call_count, 1)
-            self.assertFalse(get_procurement_projection(self.store, "other-workspace", self.aid)["ok"])
+            from apps.api.workspace_store import WorkspaceAccessError
+            with self.assertRaises(WorkspaceAccessError):
+                get_procurement_projection(self.store, "other-workspace", self.aid)
+            self.assertFalse(get_procurement_projection(self.store, self.wid, "missing-analysis")["ok"])
             with self.store._connect() as conn:
                 conn.execute("""UPDATE migration_reports SET payload=payload || '{"filename":"new.csv"}'::jsonb
                     WHERE workspace_id=%s AND id=%s""", (self.wid, self.aid))

@@ -106,6 +106,9 @@ def _source(store, workspace_id: str, analysis_id: str) -> dict | None:
                WHERE r.workspace_id=%s AND r.id=%s""",
             (workspace_id, analysis_id),
         ).fetchone()
+        if row is None:
+            # Preserve the store's access-denied behavior for another workspace.
+            store._report_exists(conn, analysis_id, workspace_id)
     return {"report": _decode(row["payload"]), "generation": row["generation"]} if row else None
 
 
