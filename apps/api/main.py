@@ -3767,12 +3767,21 @@ def procurement_workspace_get(request: Request) -> JSONResponse:
             requested_available = not requested or requested in visible_ids
             selected = requested if requested and requested_available else next(iter(visible_ids), "")
             procurement = migration_tools.procurement_payload(workspace_id=wid, analysis_id=selected) if selected else None
+            quotes = store.list_procurement_quotes(workspace_id=wid, analysis_id=selected) if selected else []
+            records = store.list_decision_records(workspace_id=wid, analysis_id=selected) if selected else []
+            if selected:
+                reference = _get_visible_report_reference(selected, workspace_id=wid)
+                if reference and (reference.get("used_decision_ids") or reference.get("applied_decision_ids")):
+                    report = _get_visible_report(selected, workspace_id=wid)
+                    if report:
+                        records.extend(_carried_avl_for_report(report, wid))
     except WorkspaceAccessError:
         return _json({"detail": "Report not found"}, 404)
     except PersistenceNotConfiguredError as exc:
         return _json({"detail": str(exc)}, 503)
     response = _json({"ok": True, "reports": reports, "analysis_id": selected,
-                      "requested_analysis_available": requested_available, "procurement": procurement})
+                      "requested_analysis_available": requested_available, "procurement": procurement,
+                      "quotes": quotes, "records": records})
     response.headers["Cache-Control"] = "private, no-store"
     return response
 

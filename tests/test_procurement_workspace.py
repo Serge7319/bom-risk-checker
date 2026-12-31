@@ -16,6 +16,9 @@ def test_workspace_bundle_authorizes_once_and_selects_only_visible_ids(monkeypat
     store = Mock(backend="postgres")
     store.read_session.return_value = nullcontext()
     store.list_procurement_analyses.return_value = [{"id": "a"}, {"id": "b"}]
+    store.list_procurement_quotes.return_value = [{"id": "quote"}]
+    store.list_decision_records.return_value = [{"id": "decision"}]
+    monkeypatch.setattr(main, "_get_visible_report_reference", lambda *a, **kw: {})
     projection = Mock(return_value={"ok": True, "analysis_id": "b", "parts": [1]})
     monkeypatch.setattr(main, "_auth_context", auth)
     monkeypatch.setattr(main, "get_store", lambda: store)
@@ -25,6 +28,9 @@ def test_workspace_bundle_authorizes_once_and_selects_only_visible_ids(monkeypat
     body = json.loads(response.body)
     assert response.headers["cache-control"] == "private, no-store"
     assert body["analysis_id"] == "b" and body["procurement"]["parts"] == [1]
+    assert body["quotes"] == [{"id": "quote"}] and body["records"] == [{"id": "decision"}]
+    store.list_procurement_quotes.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
+    store.list_decision_records.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
     auth.assert_called_once_with(request, skip_entitlements=True, workspace_read_only=True)
     store.list_procurement_analyses.assert_called_once_with(workspace_id="verified-workspace", production=main.is_production_runtime())
     projection.assert_called_once_with(workspace_id="verified-workspace", analysis_id="b")
@@ -54,6 +60,29 @@ def test_workspace_bundle_denied_and_empty(monkeypatch):
     body = json.loads(main.procurement_workspace_get.__wrapped__(request).body)
     assert body["analysis_id"] == "" and body["procurement"] is None
     projection.assert_not_called()
+
+
+def test_workspace_bundle_carries_only_scoped_revision_evidence(monkeypatch):
+    store = Mock(backend="postgres")
+    store.read_session.return_value = nullcontext()
+    store.list_procurement_analyses.return_value = [{"id": "selected"}]
+    store.list_procurement_quotes.return_value = []
+    store.list_decision_records.return_value = [{"id": "current"}]
+    report = {"id": "selected", "used_decision_ids": ["ancestor"]}
+    monkeypatch.setattr(main, "_auth_context", lambda *a, **kw: ({"workspace_id": "verified"}, None))
+    monkeypatch.setattr(main, "get_store", lambda: store)
+    monkeypatch.setattr(main.migration_tools, "procurement_payload", lambda **kw: {"ok": True})
+    reference = Mock(return_value=report)
+    full_report = Mock(return_value=report)
+    carried = Mock(return_value=[{"id": "carried"}])
+    monkeypatch.setattr(main, "_get_visible_report_reference", reference)
+    monkeypatch.setattr(main, "_get_visible_report", full_report)
+    monkeypatch.setattr(main, "_carried_avl_for_report", carried)
+    response = main.procurement_workspace_get.__wrapped__(SimpleNamespace(query_params={"workspace_id": "other"}))
+    assert json.loads(response.body)["records"] == [{"id": "current"}, {"id": "carried"}]
+    reference.assert_called_once_with("selected", workspace_id="verified")
+    full_report.assert_called_once_with("selected", workspace_id="verified")
+    carried.assert_called_once_with(report, "verified")
 
 
 def test_sql_round_trips_are_bounded_and_do_not_expose_sql():
