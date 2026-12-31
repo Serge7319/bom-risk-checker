@@ -27,7 +27,7 @@ import {
 import { approvedEdrOffers, hasScopedRiskOverride, type BuyingDecision, type RefreshedEdrEvidence } from "@/lib/edrBuyingEvidence";
 import { PAGE_META } from "@/lib/routes";
 import { useRequireSession } from "@/lib/session";
-import { measureSimulationChange, useReleaseTiming } from "@/lib/releaseTiming";
+import { measureSimulationChange, useWorkspaceDetailTiming } from "@/lib/releaseTiming";
 import { cachedProcurementSummary, cachedProcurementWorkspace, defaultProcurementAnalysis, rememberProcurementAnalysis } from "@/lib/procurementNavigation";
 
 function analysisLabel(row: Record<string, unknown>) {
@@ -1352,7 +1352,7 @@ export function ProcurementWorkspace({ initialAction }: { initialAction?: Procur
     setFullRequest(true);
   }
 
-  useReleaseTiming("/procurement", Boolean(data || summary) && !busy);
+  useWorkspaceDetailTiming("procurement", Boolean(data) && !busy);
 
   if (!session) return null;
 
