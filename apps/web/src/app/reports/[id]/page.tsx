@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Shell } from "@/components/Shell";
-import { useReleaseTiming } from "@/lib/releaseTiming";
+import { markWorkspaceDetailOpen, useReleaseTiming, useWorkspaceDetailTiming } from "@/lib/releaseTiming";
 import { invalidateWorkspaceQueries } from "@/lib/queryCache";
 import { PageHeader, SecondaryLink } from "@/components/PageHeader";
 import { getReportRiskCounts } from "@/components/ReportOverview";
@@ -222,6 +222,7 @@ function ReportPageInner() {
     if (!session) return null;
     const id = String(params.id || "");
     if (!fullReportCache.current || fullReportCache.current.id !== id) {
+      markWorkspaceDetailOpen("report-components");
       fullReportCache.current = { id, promise: fetchReport(id, session.access_token) };
     }
     const pending = fullReportCache.current;
@@ -1073,6 +1074,7 @@ function ReportPageInner() {
   }, [digikeyRuntime?.cooldown_until, session, discoveryId]);
 
   useReleaseTiming("/reports/" + String(params.id || ""), Boolean(report));
+  useWorkspaceDetailTiming("report-components", Boolean(report && !report.dashboard_preview));
   if (!session) return null;
 
   const meta = {
