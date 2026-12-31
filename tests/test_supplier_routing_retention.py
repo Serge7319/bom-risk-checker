@@ -42,12 +42,26 @@ def test_mouser_workspace_requires_separate_report_rights(monkeypatch):
 
 
 @pytest.mark.parametrize("changes", [
-    {"lifecycle_status": "Unknown"}, {"lifecycle_status": "Obsolete"},
-    {"stock_total": None}, {"unit_price": None}, {"stock_total": 0},
-    {"lead_time_weeks": 26}, {"manufacturer": "Other"}, {"manufacturer_part_number": "OTHER"},
+    {"lifecycle_status": "Unknown"}, {"lifecycle_status": ""},
+    {"manufacturer": "Other"}, {"manufacturer_part_number": "OTHER"},
 ])
-def test_incomplete_or_risky_evidence_targets_digikey(changes):
+def test_missing_or_unresolved_identity_targets_digikey(changes):
     assert agg._needs_digikey_target([offer("Newark", **changes)], "ABC-12", "Texas Instruments")
+
+
+@pytest.mark.parametrize("changes", [
+    {"lifecycle_status": "Obsolete"}, {"lifecycle_status": "NRND"},
+    {"stock_total": None}, {"unit_price": None}, {"stock_total": 0}, {"lead_time_weeks": 26},
+])
+def test_known_lifecycle_does_not_spend_digikey_on_commercial_risk(changes):
+    assert not agg._needs_digikey_target([offer("Mouser", **changes)], "ABC-12", "Texas Instruments", "High")
+
+
+def test_missing_and_conflicting_evidence_target_digikey():
+    assert agg._needs_digikey_target([], "ABC-12", "Texas Instruments")
+    assert agg._needs_digikey_target(
+        [offer("Mouser"), offer("Newark", lifecycle_status="Obsolete")], "ABC-12", "Texas Instruments"
+    )
 
 
 def test_routing_order_and_forced_refresh(monkeypatch):
@@ -61,7 +75,28 @@ def test_routing_order_and_forced_refresh(monkeypatch):
     assert calls == ["Mouser", "Newark", "DigiKey"]
     calls.clear()
     agg.get_supplier_results("ABC-12", manufacturer="Texas Instruments", risk_hint="High")
-    assert calls[-1] == "DigiKey"
+    assert calls == ["Mouser", "Newark"]
+
+
+def test_bom_prefetch_reuses_only_scoped_mouser_result(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agg, "_supplier_lookup_callable", lambda name: None if name == "Nexar Supply" else object())
+    monkeypatch.setattr(agg, "_safe_supplier_lookup", lambda name, *args: calls.append(name) or offer(name))
+    key, entry = agg.prefetch_mouser_primary("ABC-12", "Texas Instruments")
+    with agg.mouser_prefetch_scope({key: entry}):
+        agg.get_supplier_results("ABC-12", manufacturer="Texas Instruments")
+    assert calls == ["Mouser", "Newark"]
+    calls.clear()
+    agg.get_supplier_results("ABC-12", manufacturer="Texas Instruments")
+    assert calls == ["Mouser", "Newark"]
+
+
+def test_prefetched_deferrals_reach_bom_recovery(monkeypatch):
+    monkeypatch.setattr(agg, "_supplier_lookup_callable", lambda _: None)
+    key = agg._mouser_identity("ABC-12", "Texas Instruments")
+    with agg.mouser_prefetch_scope({key: (offer("Mouser"), ("Mouser",))}), agg.telemetry.capture_deferrals() as reasons:
+        agg.get_supplier_results("ABC-12", manufacturer="Texas Instruments")
+    assert reasons == ["Mouser"]
 
 
 def test_missing_lifecycle_is_unknown():

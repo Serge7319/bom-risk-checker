@@ -784,9 +784,35 @@ def analyze_rows(
         configured_workers = 12
     workers = min(max(1, min(configured_workers, 16)), len(groups))
     from integrations.mouser_client import mouser_primary_batches
+    from integrations.supplier_aggregator import mouser_prefetch_scope, prefetch_mouser_primary
+    from src.bom_parser import bom_metadata_text
     snapshot_parts = {}
     deferred_keys = set()
-    with mouser_primary_batches(), ThreadPoolExecutor(max_workers=workers) as executor:
+    prefetched_mouser = {}
+    with mouser_primary_batches(), mouser_prefetch_scope(prefetched_mouser), ThreadPoolExecutor(max_workers=workers) as executor:
+        def prefetch_row(row):
+            mpn = str(row.get("mpn") or row.get("mpn_normalized") or "").strip()
+            maker = bom_metadata_text(
+                row.get("manufacturer"), row.get("manufacturer_name"), row.get("mfr"), row.get("mfg")
+            )
+            return prefetch_mouser_primary(mpn, maker, force_refresh=force_supplier_refresh)
+
+        # Finish the batched Mouser pass before spending any fallback quota.
+        primary = [
+            telemetry.submit(executor, prefetch_row, records[indices[0]])
+            for indices in groups.values()
+            if not (resume_snapshot and discovery_identity(records[indices[0]]) in resume_snapshot["parts"]
+                    and discovery_identity(records[indices[0]]) not in resume_snapshot["deferred"])
+        ]
+        for future in as_completed(primary):
+            try:
+                entry = future.result()
+                if entry:
+                    key, value = entry
+                    prefetched_mouser[key] = value
+            except Exception:
+                # The normal lookup path can recover or record the failure.
+                pass
         futures = {
             telemetry.submit(executor, load_supplier_evidence, indices[0], records[indices[0]]): indices
             for indices in groups.values()

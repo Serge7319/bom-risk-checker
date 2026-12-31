@@ -1,4 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from integrations import supplier_telemetry as telemetry
 from integrations.supplier_request_manager import (
     _PRIMARY_EXACT as _PRIMARY_QUERY_ONLY,
@@ -60,6 +62,49 @@ from src.alternative_classification import (
 from src.secrets import get_secret
 from src.part_images import normalize_supplier_image_url
 from src.normalizer import normalize_part_number
+
+_MOUSER_PREFETCH = ContextVar("mouser_bom_prefetch", default=None)
+
+
+def _mouser_identity(part_number, manufacturer):
+    return (str(part_number or "").strip().casefold(), str(manufacturer or "").strip().casefold())
+
+
+@contextmanager
+def mouser_prefetch_scope(results):
+    """Keep exact results only for the duration of this BOM analysis."""
+    token = _MOUSER_PREFETCH.set(results)
+    try:
+        yield
+    finally:
+        _MOUSER_PREFETCH.reset(token)
+
+
+def _measured_supplier_lookup(name, lookup, part_number, request_id, manufacturer, retry_limit):
+    telemetry.event(name, "lookup_started")
+    result = _safe_supplier_lookup(name, lookup, part_number, request_id, manufacturer, retry_limit)
+    telemetry.event(name, "lookup_" + str(result.get("provider_status") or "UNKNOWN").lower())
+    if result.get("local_deferral_reason") == "cooldown":
+        telemetry.event(name, "lookup_local_cooldown")
+    elif result.get("local_deferral_reason"):
+        telemetry.event(name, "lookup_local_queue")
+    return result
+
+
+def prefetch_mouser_primary(part_number, manufacturer="", *, force_refresh=False):
+    """Run the same authorized exact lookup before other BOM providers."""
+    from integrations.supplier_diagnostics import resolve_supplier_diagnostic_request_id
+    from integrations.supplier_request_manager import supplier_cache_bypass
+
+    lookup = _supplier_lookup_callable("Mouser")
+    if lookup is None or not str(part_number or "").strip():
+        return None
+    with supplier_primary_query_only(), (supplier_cache_bypass() if force_refresh else nullcontext()):
+        with telemetry.capture_deferrals() as reasons:
+            result = _measured_supplier_lookup(
+                "Mouser", lookup, part_number, resolve_supplier_diagnostic_request_id(), manufacturer, 0
+            )
+    return _mouser_identity(part_number, manufacturer), (result, tuple(reasons))
 
 
 # Supplier lookups fan out across BOM rows and providers. Keep a process-wide
@@ -835,25 +880,23 @@ def get_supplier_results(
     ]
 
     def measured_lookup(source_name, lookup):
-        telemetry.event(source_name, "lookup_started")
-        result = _safe_supplier_lookup(
+        return _measured_supplier_lookup(
             source_name, lookup, part_number, resolved_request_id, requested_mfr, retry_limit
         )
-        status = str(result.get("provider_status") or "UNKNOWN").lower()
-        telemetry.event(source_name, "lookup_" + status)
-        if result.get("local_deferral_reason") == "cooldown":
-            telemetry.event(source_name, "lookup_local_cooldown")
-        elif result.get("local_deferral_reason"):
-            telemetry.event(source_name, "lookup_local_queue")
-        return result
 
     # Exact lookups are ordered so the scarce DigiKey allowance is spent
-    # only on gaps and higher-risk identities. Each adapter still applies
+    # only on missing or unresolved identities. Each adapter still applies
     # its shared pacing and budget controls.
     by_name = dict(suppliers)
     results = []
     for name in ("Mouser", "Newark"):
-        if by_name[name] is None:
+        prefetched = _MOUSER_PREFETCH.get() if name == "Mouser" else None
+        key = _mouser_identity(part_number, requested_mfr)
+        if prefetched is not None and key in prefetched:
+            result, reasons = prefetched[key]
+            telemetry.replay_deferrals(reasons)
+            results.append(dict(result))
+        elif by_name[name] is None:
             from integrations.supplier_capacity import current_scope
             restricted = name == "Mouser" and current_scope() and os.getenv("CADIVOR_MOUSER_REPORT_RETENTION_APPROVED") != "1"
             results.append({"source": name, "provider_status": "SKIPPED_BY_POLICY" if restricted else "NOT_CONFIGURED",
@@ -874,14 +917,11 @@ def get_supplier_results(
 
 def _needs_digikey_target(results, part_number, requested_manufacturer, risk_hint=None):
     """Only exact, identity-matched evidence can satisfy the routing guard."""
-    import math
     from apps.api.manufacturer_identity import manufacturers_match
 
     def exact(value):
         return str(value or "").strip().casefold()
 
-    if exact(risk_hint) in {"high", "critical", "high risk", "critical risk"}:
-        return True
     wanted = exact(part_number)
     valid = []
     for row in results:
@@ -900,23 +940,9 @@ def _needs_digikey_target(results, part_number, requested_manufacturer, risk_hin
            for row in valid[1:]):
         return True
     lifecycle = {_canonical_lifecycle(row.get("lifecycle_status")) for row in valid} - {""}
-    if lifecycle != {"Active"}:
-        return True
-    # Zero stock or a long lead time can elevate risk even with Active lifecycle.
-    for row in valid:
-        stock = parse_stock_total(row.get("stock_total"))
-        try:
-            lead = float(row.get("lead_time_weeks"))
-        except (TypeError, ValueError):
-            lead = 0
-        if stock == 0 or lead >= 26:
-            return True
-    def has_price(row):
-        price = row.get("unit_price")
-        return (not isinstance(price, bool) and isinstance(price, (int, float))
-                and math.isfinite(price) and price > 0)
-    return not (any(has_price(row) for row in valid)
-                and any(parse_stock_total(row.get("stock_total")) is not None for row in valid))
+    # A known obsolete or NRND part is still verified. Conflicting or
+    # unrecognized lifecycle evidence needs an independent lookup.
+    return len(lifecycle) != 1 or not lifecycle <= {"Active", "NRND", "Obsolete", "Replacement Suggested"}
 
 
 def _two_verified_active_offers(results, part_number, requested_manufacturer):
@@ -1729,12 +1755,13 @@ def refresh_best_part_data(
     *,
     supplier_retry_limit: int | None = None,
     risk_hint: str | None = None,
+    force_digikey: bool = False,
 ) -> dict:
     """Bypass shared evidence reads for an explicit live refresh."""
     from integrations.supplier_request_manager import supplier_cache_bypass
     with supplier_cache_bypass():
         return _get_best_part_data_uncached(
-            part_number, manufacturer, supplier_retry_limit=supplier_retry_limit, force_digikey=True, risk_hint=risk_hint
+            part_number, manufacturer, supplier_retry_limit=supplier_retry_limit, force_digikey=force_digikey, risk_hint=risk_hint
         )
 
 

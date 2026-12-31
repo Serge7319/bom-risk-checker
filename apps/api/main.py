@@ -2576,7 +2576,7 @@ async def monitoring_live_preview(request: Request) -> JSONResponse:
         from integrations.supplier_aggregator import refresh_best_part_data
         from apps.api.manufacturer_identity import manufacturers_match
         with workspace_scope(ctx["workspace_id"]), supplier_live_preview(), supplier_primary_query_only():
-            data = refresh_best_part_data(raw_mpn, manufacturer=maker, supplier_retry_limit=0)
+            data = refresh_best_part_data(raw_mpn, manufacturer=maker, supplier_retry_limit=0, force_digikey=True)
         offers = []
         for row in data.get("all_supplier_results") or []:
             if (not isinstance(row, dict) or row.get("provider_status") != "AVAILABLE"

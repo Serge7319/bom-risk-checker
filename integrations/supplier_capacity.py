@@ -15,7 +15,7 @@ from datetime import timedelta
 
 _SCOPE = ContextVar("supplier_workspace_scope", default=None)
 # Internal safety budgets, not claims about vendor entitlements.
-_DEFAULT_DAILY = {"digikey": 1000, "mouser": 1000, "newark": 1000}
+_DEFAULT_DAILY = {"digikey": 1000, "mouser": 20000, "newark": 1000}
 
 
 @contextmanager

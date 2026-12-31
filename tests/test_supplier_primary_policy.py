@@ -176,16 +176,16 @@ from apps.api import legacy_supplier_workflow as workflow
 from integrations import digikey_client
 
 
-def test_unavailable_digikey_stops_before_full_bom(monkeypatch):
+def test_reverification_does_not_probe_digikey_before_routing(monkeypatch):
     frame = pd.DataFrame([{"mpn": "ABC", "manufacturer": "Maker"}])
     intake = SimpleNamespace(dataframe=lambda: frame)
     monkeypatch.setattr(analysis, "parse_bom_intake", lambda *a, **kw: intake)
     monkeypatch.setattr(analysis, "_require_analyzable", lambda _: None)
     monkeypatch.setattr(digikey_client, "search_digikey_by_part_number",
-                        lambda _: (_ for _ in ()).throw(RuntimeError("rate limited")))
+                        lambda _: pytest.fail("Unexpected DigiKey probe"))
     monkeypatch.setattr(analysis, "analyze_dataframe",
-                        lambda *a, **kw: pytest.fail("Full BOM started during cooldown"))
-    with pytest.raises(analysis.SupplierPreflightUnavailable):
+                        lambda *a, **kw: (_ for _ in ()).throw(ValueError("Reached routing")))
+    with pytest.raises(ValueError, match="Reached routing"):
         analysis.analyze_upload(filename="bom.csv", payload=b"test", workspace_id="test",
                                 persist=False, force_supplier_refresh=True)
 
