@@ -185,28 +185,50 @@ def procurement_summary_context(store, workspace_id: str, requested: str, *, pro
                  EXISTS(SELECT 1 FROM migration_procurement_quotes q, chosen c
                    WHERE q.workspace_id=%s AND q.analysis_id=c.id) OR
                  EXISTS(SELECT 1 FROM migration_decision_records d, chosen c
-                   WHERE d.workspace_id=%s AND d.analysis_id=c.id) OR
-                 EXISTS(SELECT 1 FROM migration_reports r, chosen c
-                   WHERE r.workspace_id=%s AND r.id=c.id AND (
-                     coalesce(r.payload->'used_decision_ids', 'null'::jsonb)
-                       NOT IN ('null'::jsonb, '[]'::jsonb, '{}'::jsonb, '""'::jsonb, 'false'::jsonb, '0'::jsonb)
-                     OR coalesce(r.payload->'applied_decision_ids', 'null'::jsonb)
-                       NOT IN ('null'::jsonb, '[]'::jsonb, '{}'::jsonb, '""'::jsonb, 'false'::jsonb, '0'::jsonb)
-                   )) AS has_overlays,
-                 (SELECT p.summary_payload FROM migration_procurement_projections p
+                   WHERE d.workspace_id=%s AND d.analysis_id=c.id) AS has_overlays,
+                 (SELECT jsonb_build_object('payload', p.summary_payload, 'generation', p.generation)
+                    FROM migration_procurement_projections p
                     JOIN migration_procurement_projection_versions v
                       ON v.workspace_id=p.workspace_id AND v.analysis_id=p.analysis_id AND v.generation=p.generation
                     JOIN chosen c ON c.id=p.analysis_id
                    WHERE p.workspace_id=%s AND p.cache_key=%s AND p.valid_until > NOW()) AS summary""",
-            (wid, production, requested, wid, wid, wid, wid, _cache_key()),
+            (wid, production, requested, wid, wid, wid, _cache_key()),
         ).fetchone()
     reports = row["reports"]
     selected = row["selected"] or ""
-    summary = row["summary"]
+    cached = row["summary"] or {}
+    summary = cached.get("payload")
     if selected and row["has_overlays"]:
         summary = {"requires_full": True}
     elif selected and summary is None:
         summary = get_procurement_summary(store, wid, selected)
+    if selected and summary and not summary.get("requires_full"):
+        links = summary.get("_has_decision_links")
+        if links is None:
+            # Older projections need one report reference read. Future requests
+            # use the generation-scoped flag without decompressing report JSON.
+            reference = store.get_report_reference(selected, workspace_id=wid)
+            if reference is None or cached.get("generation") is None:
+                summary = {"requires_full": True}
+            else:
+                links = bool(reference.get("used_decision_ids") or reference.get("applied_decision_ids"))
+                with store._connect() as conn:
+                    updated = conn.execute(
+                        """UPDATE migration_procurement_projections p
+                           SET summary_payload=jsonb_set(p.summary_payload, '{_has_decision_links}', %s::jsonb)
+                           WHERE p.workspace_id=%s AND p.analysis_id=%s AND p.generation=%s
+                             AND p.summary_payload IS NOT NULL
+                             AND EXISTS(SELECT 1 FROM migration_procurement_projection_versions v
+                               WHERE v.workspace_id=p.workspace_id AND v.analysis_id=p.analysis_id
+                                 AND v.generation=p.generation)""",
+                        (json.dumps(links), wid, selected, cached["generation"]),
+                    ).rowcount
+                if not updated:
+                    summary = {"requires_full": True}
+        if links:
+            summary = {"requires_full": True}
+        elif summary:
+            summary = {k: v for k, v in summary.items() if k != "_has_decision_links"}
     return {"reports": reports, "analysis_id": selected,
             "requested_analysis_available": not requested or any(r["id"] == requested for r in reports),
             "summary": summary}
@@ -343,13 +365,16 @@ def _refresh_age_labels(payload: dict, *, now: datetime) -> None:
 
 
 def _save(store, workspace_id: str, analysis_id: str, generation: int, key: str,
-          deadline: datetime, payload: dict) -> bool:
+          deadline: datetime, payload: dict, *, report: dict | None = None) -> bool:
     from apps.api.json_safe import json_safe
 
     encoded = json.dumps(json_safe(payload), allow_nan=False)
     workspace = _workspace_payload(payload)
     workspace_encoded = json.dumps(json_safe(workspace), allow_nan=False)
-    summary_encoded = json.dumps(json_safe(_workspace_summary(workspace)), allow_nan=False)
+    summary = _workspace_summary(workspace)
+    if report is not None:
+        summary["_has_decision_links"] = bool(report.get("used_decision_ids") or report.get("applied_decision_ids"))
+    summary_encoded = json.dumps(json_safe(summary), allow_nan=False)
     with store._connect() as conn:
         result = conn.execute(
             """INSERT INTO migration_procurement_projections
@@ -388,7 +413,7 @@ def _build(store, workspace_id: str, analysis_id: str, key: str) -> dict | None:
         elapsed = time.perf_counter() - build_started
         add_timing("procurement_build", elapsed)
         add_timing("compute", elapsed)
-    if not _save(store, workspace_id, analysis_id, source["generation"], key, deadline, payload):
+    if not _save(store, workspace_id, analysis_id, source["generation"], key, deadline, payload, report=report):
         return None
     return payload
 
@@ -465,3 +490,4 @@ def rebuild_one(store) -> bool:
                 (failed, wid, aid, token),
             )
     return True
+

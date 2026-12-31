@@ -48,6 +48,24 @@ def test_summary_context_is_scoped_and_invalidated():
             result = procurement_summary_context(store, wid, aid, production=True)
             assert result["summary"]["plans"]["low-cost"]["totals"] == {"USD": 6}
             assert result["requested_analysis_available"] is True
+            with patch.object(store, "get_report_reference", side_effect=AssertionError("unexpected report read")):
+                assert procurement_summary_context(store, wid, aid, production=True)["summary"] == result["summary"]
+            # An existing summary from before the link flag was introduced
+            # is checked once and then uses the same fast path.
+            with store._connect() as conn:
+                conn.execute("""UPDATE migration_procurement_projections
+                    SET summary_payload=summary_payload - '_has_decision_links'
+                    WHERE workspace_id=%s AND analysis_id=%s""", (wid, aid))
+            with patch.object(store, "get_report_reference", wraps=store.get_report_reference) as reference:
+                assert procurement_summary_context(store, wid, aid, production=True)["summary"] == result["summary"]
+                assert reference.call_count == 1
+                procurement_summary_context(store, wid, aid, production=True)
+                assert reference.call_count == 1
+            with store._connect() as conn:
+                conn.execute("""UPDATE migration_procurement_projections
+                    SET summary_payload=jsonb_set(summary_payload, '{_has_decision_links}', 'true')
+                    WHERE workspace_id=%s AND analysis_id=%s""", (wid, aid))
+            assert procurement_summary_context(store, wid, aid, production=True)["summary"]["requires_full"] is True
             other = procurement_summary_context(store, "another-workspace", aid, production=True)
             assert other["reports"] == [] and other["summary"] is None
             assert other["requested_analysis_available"] is False
