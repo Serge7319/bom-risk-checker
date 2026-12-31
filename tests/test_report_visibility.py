@@ -262,7 +262,7 @@ def test_missing_or_hidden_monitoring_analysis_returns_empty_workspace_state(mon
 def test_procurement_page_does_not_show_empty_synthetic_preview_counter():
     source = (
         Path(__file__).resolve().parents[1]
-        / "apps/web/src/app/procurement/page.tsx"
+        / "apps/web/src/components/ProcurementWorkspace.tsx"
     ).read_text(encoding="utf-8")
 
     assert "synthetic/preview:" not in source
