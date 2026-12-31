@@ -97,7 +97,7 @@ export function Shell({
         queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
         queryFn: () => fetchWorkspaceHome(session.access_token),
       });
-    }, 150);
+    }, 2000);
     return () => window.clearTimeout(timer);
   }, [pathname, queryClient, router, session]);
 
