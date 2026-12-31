@@ -1,0 +1,267 @@
+"""Persisted Procurement Advisor results over saved, workspace-scoped evidence.
+
+The database generation covers report and quote changes. Time boundaries cover
+supplier evidence that can change classification without a database write.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from apps.api.evidence_contract import _CURRENT_FIELD_MAX_AGE_SECONDS
+from apps.api.legacy_supplier_workflow import configured_supplier_count
+from apps.api.report_visibility import is_internal_test_fixture_analysis
+from apps.api.request_timing import add as add_timing
+from apps.api.sandbox_auth import is_production_runtime
+
+LOG = logging.getLogger(__name__)
+# Bump when the output contract, scoring, or evidence policy changes.
+VERSION = 1
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _cache_key() -> str:
+    # The number of configured suppliers affects the response's mode and gap.
+    return f"{VERSION}:{int(is_production_runtime())}:{configured_supplier_count()}"
+
+
+def _timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def evidence_deadline(report: dict, *, now: datetime) -> datetime:
+    """Find the earliest possible evidence transition, including future readings.
+
+    Examine nested offers and stock/lifecycle observations as well as row-level
+    timestamps. The conservative set of limits follows the evidence contract.
+    """
+    deadline = datetime(9999, 1, 1, tzinfo=timezone.utc)
+    limits = set(_CURRENT_FIELD_MAX_AGE_SECONDS.values())
+    pending: list[Any] = [report.get("parts") or [], report.get("supply_risk_live_evidence") or {}]
+    seen: set[datetime] = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(item, (dict, list, tuple)):
+                    pending.append(item)
+                elif isinstance(item, str) and isinstance(key, str) and (
+                    "offer" in key.casefold() or "evidence" in key.casefold()
+                ) and item.lstrip().startswith(("[", "{")):
+                    try:
+                        pending.append(json.loads(item))
+                    except (ValueError, TypeError):
+                        pass
+                elif isinstance(key, str) and (
+                    key.casefold().replace(" ", "_").endswith("retrieved_at")
+                    or key.casefold().replace(" ", "_") in {
+                        "sourcing_updated_at", "updated_at", "timestamp", "observed_at"
+                    }
+                ):
+                    stamp = _timestamp(item)
+                    if stamp is not None:
+                        seen.add(stamp)
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+    for stamp in seen:
+        if stamp > now:
+            deadline = min(deadline, stamp)
+        for limit in limits:
+            # Price and stock selection can use fractional seconds, so expire
+            # at the earliest boundary even when another rule rounds down.
+            try:
+                boundary = stamp + timedelta(seconds=limit)
+            except OverflowError:
+                continue
+            if now < boundary:
+                deadline = min(deadline, boundary)
+    return deadline
+
+
+def _decode(value: Any) -> dict:
+    return json.loads(value) if isinstance(value, str) else dict(value)
+
+
+def _source(store, workspace_id: str, analysis_id: str) -> dict | None:
+    # Read the payload and its generation in the same database snapshot.
+    with store._connect() as conn:
+        row = conn.execute(
+            """SELECT r.payload, v.generation FROM migration_reports r
+               JOIN migration_procurement_projection_versions v
+                 ON v.workspace_id=r.workspace_id AND v.analysis_id=r.id
+               WHERE r.workspace_id=%s AND r.id=%s""",
+            (workspace_id, analysis_id),
+        ).fetchone()
+    return {"report": _decode(row["payload"]), "generation": row["generation"]} if row else None
+
+
+def _cached(store, workspace_id: str, analysis_id: str, key: str) -> dict | None:
+    with store._connect() as conn:
+        row = conn.execute(
+            """SELECT p.payload FROM migration_procurement_projections p
+               JOIN migration_procurement_projection_versions v
+                 ON v.workspace_id=p.workspace_id AND v.analysis_id=p.analysis_id
+                AND v.generation=p.generation
+               WHERE p.workspace_id=%s AND p.analysis_id=%s
+                 AND p.cache_key=%s AND p.valid_until > NOW()""",
+            (workspace_id, analysis_id, key),
+        ).fetchone()
+    if not row:
+        return None
+    payload = _decode(row["payload"])
+    _refresh_age_labels(payload, now=_now())
+    return payload
+
+
+def _refresh_age_labels(payload: dict, *, now: datetime) -> None:
+    """Keep the displayed age of cached evidence accurate between transitions."""
+    for part in payload.get("parts") or []:
+        fields = ((part.get("evidence") or {}).get("fields") or {}) if isinstance(part, dict) else {}
+        for field in fields.values() if isinstance(fields, dict) else ():
+            if not isinstance(field, dict) or "age_seconds" not in field:
+                continue
+            stamp = _timestamp(field.get("retrieved_at"))
+            if stamp is None or stamp > now:
+                continue
+            age = int((now - stamp).total_seconds())
+            field["age_seconds"] = age
+            gap = field.get("gap")
+            if isinstance(gap, str) and field.get("freshness") == "stale":
+                hours = age // 3600
+                label = f"{hours} hours" if hours < 48 else f"{age // 86400} days"
+                field["gap"] = re.sub(
+                    r"Supplier snapshot is \d+ (?:hours|days) old;",
+                    f"Supplier snapshot is {label} old;", gap,
+                )
+
+
+def _save(store, workspace_id: str, analysis_id: str, generation: int, key: str,
+          deadline: datetime, payload: dict) -> bool:
+    from apps.api.json_safe import json_safe
+
+    encoded = json.dumps(json_safe(payload), allow_nan=False)
+    with store._connect() as conn:
+        result = conn.execute(
+            """INSERT INTO migration_procurement_projections
+                 (workspace_id, analysis_id, generation, cache_key, valid_until, payload)
+               SELECT %s, %s, %s, %s, %s, %s::jsonb
+               FROM migration_procurement_projection_versions v
+               WHERE v.workspace_id=%s AND v.analysis_id=%s AND v.generation=%s
+                 AND %s > NOW()
+               ON CONFLICT (workspace_id, analysis_id) DO UPDATE SET
+                 generation=EXCLUDED.generation, cache_key=EXCLUDED.cache_key,
+                 valid_until=EXCLUDED.valid_until, payload=EXCLUDED.payload, built_at=NOW()
+               WHERE migration_procurement_projections.generation <= EXCLUDED.generation""",
+            (workspace_id, analysis_id, generation, key, deadline, encoded,
+             workspace_id, analysis_id, generation, deadline),
+        )
+        return result.rowcount > 0
+
+
+def _build(store, workspace_id: str, analysis_id: str, key: str) -> dict | None:
+    from apps.api.migration_tools import _build_procurement_payload, _procurement_not_found
+
+    source = _source(store, workspace_id, analysis_id)
+    if source is None:
+        return None
+    report = source["report"]
+    started = _now()
+    deadline = evidence_deadline(report, now=started)
+    build_started = time.perf_counter()
+    try:
+        if is_production_runtime() and is_internal_test_fixture_analysis(report):
+            payload = _procurement_not_found(analysis_id)
+        else:
+            payload = _build_procurement_payload(report)
+    finally:
+        add_timing("procurement_build", time.perf_counter() - build_started)
+    if not _save(store, workspace_id, analysis_id, source["generation"], key, deadline, payload):
+        return None
+    return payload
+
+
+def get_procurement_projection(store, workspace_id: str, analysis_id: str) -> dict:
+    """Fast path reads only the projection. A cold or expired entry is rebuilt."""
+    from apps.api.migration_tools import _procurement_not_found
+
+    wid = store._require_workspace(workspace_id)
+    key = _cache_key()
+    read_started = time.perf_counter()
+    try:
+        cached = _cached(store, wid, analysis_id, key)
+    finally:
+        add_timing("procurement_cache_read", time.perf_counter() - read_started)
+    if cached is not None:
+        add_timing("procurement_cache_hit", 0)
+        return cached
+    add_timing("procurement_cache_miss", 0)
+    # A concurrent evidence update or expiry can invalidate a build. Retry
+    # against the new snapshot once, then return a fresh uncached result.
+    for _ in range(2):
+        built = _build(store, wid, analysis_id, key)
+        if built is not None:
+            return built
+    source = _source(store, wid, analysis_id)
+    if source is None or (is_production_runtime() and is_internal_test_fixture_analysis(source["report"])):
+        return _procurement_not_found(analysis_id)
+    from apps.api.migration_tools import _build_procurement_payload
+    return _build_procurement_payload(source["report"])
+
+
+def rebuild_one(store) -> bool:
+    """Lease at most one missing or expired projection across all API replicas."""
+    key = _cache_key()
+    token = str(uuid.uuid4())
+    with store._connect() as conn:
+        row = conn.execute(
+            """WITH candidate AS (
+                 SELECT v.workspace_id, v.analysis_id
+                 FROM migration_procurement_projection_versions v
+                 LEFT JOIN migration_procurement_projections p
+                   ON p.workspace_id=v.workspace_id AND p.analysis_id=v.analysis_id
+                 WHERE (v.lease_until IS NULL OR v.lease_until < NOW())
+                   AND (v.retry_after IS NULL OR v.retry_after < NOW())
+                   AND (p.analysis_id IS NULL OR p.generation<>v.generation
+                        OR p.cache_key<>%s OR p.valid_until <= NOW())
+                 ORDER BY v.last_attempt_at NULLS FIRST, v.workspace_id, v.analysis_id
+                 FOR UPDATE OF v SKIP LOCKED LIMIT 1
+               )
+               UPDATE migration_procurement_projection_versions v
+               SET lease_token=%s, lease_until=NOW()+INTERVAL '2 minutes', last_attempt_at=NOW()
+               FROM candidate c
+               WHERE v.workspace_id=c.workspace_id AND v.analysis_id=c.analysis_id
+               RETURNING v.workspace_id, v.analysis_id""", (key, token),
+        ).fetchone()
+    if not row:
+        return False
+    wid, aid = row["workspace_id"], row["analysis_id"]
+    failed = False
+    try:
+        _build(store, wid, aid, key)
+    except Exception:
+        failed = True
+        LOG.exception("Procurement projection rebuild failed for analysis %s", aid)
+    finally:
+        with store._connect() as conn:
+            conn.execute(
+                """UPDATE migration_procurement_projection_versions
+                   SET lease_token=NULL, lease_until=NULL,
+                       retry_after=CASE WHEN %s THEN NOW()+INTERVAL '1 minute' ELSE NULL END
+                   WHERE workspace_id=%s AND analysis_id=%s AND lease_token=%s""",
+                (failed, wid, aid, token),
+            )
+    return True

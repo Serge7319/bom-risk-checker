@@ -2095,33 +2095,39 @@ def datasheet_qa_payload(
     )
 
 
-def procurement_payload(*, workspace_id: str, analysis_id: str | None = None) -> dict[str, Any]:
-    requested_id = str(analysis_id or "").strip()
-    if requested_id:
-        report = get_report(requested_id, workspace_id=workspace_id)
-        if not report or (
-            is_production_runtime() and is_internal_test_fixture_analysis(report)
-        ):
-            return {
-                "ok": False,
-                "mode": "analysis-not-found",
-                "analysis_id": requested_id,
-                "gap": (
-                    f"No saved analysis matches id {requested_id} in this workspace. "
-                    "Select another analysis or run a new BOM."
-                ),
-                "parts": [],
-            }
-    else:
-        report = _require_analysis(None, workspace_id=workspace_id)
-    if not report:
-        return {
-            "ok": True,
-            "mode": "no-analysis",
-            "gap": None,
-            "parts": [],
-        }
+def _procurement_not_found(requested_id: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "mode": "analysis-not-found",
+        "analysis_id": requested_id,
+        "gap": (
+            f"No saved analysis matches id {requested_id} in this workspace. "
+            "Select another analysis or run a new BOM."
+        ),
+        "parts": [],
+    }
 
+
+def procurement_payload(*, workspace_id: str, analysis_id: str | None = None) -> dict[str, Any]:
+    """Serve a versioned saved projection when the store supports it."""
+    requested_id = str(analysis_id or "").strip()
+    if not requested_id:
+        reports = list_reports(workspace_id=workspace_id)
+        if not reports:
+            return {"ok": True, "mode": "no-analysis", "gap": None, "parts": []}
+        requested_id = str(reports[0].get("id") or "")
+    store = get_store()
+    if getattr(store, "backend", "") == "postgres":
+        from apps.api.procurement_projection import get_procurement_projection
+        return get_procurement_projection(store, workspace_id, requested_id)
+    report = get_report(requested_id, workspace_id=workspace_id)
+    if not report or (is_production_runtime() and is_internal_test_fixture_analysis(report)):
+        return _procurement_not_found(requested_id)
+    return _build_procurement_payload(report)
+
+
+def _build_procurement_payload(report: dict[str, Any]) -> dict[str, Any]:
+    """Build from saved evidence without recalculating unrelated report health."""
     def first_value(row: dict[str, Any], *keys: str, default: Any = None) -> Any:
         for key in keys:
             value = row.get(key)

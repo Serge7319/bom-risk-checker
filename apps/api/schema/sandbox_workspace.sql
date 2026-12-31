@@ -823,3 +823,82 @@ BEGIN
   END IF;
 END
 $$;
+
+-- Procurement projections are scoped to a saved analysis. A monotonically
+-- increasing generation prevents an in-flight rebuild from reviving stale data.
+CREATE SEQUENCE IF NOT EXISTS migration_procurement_generation_seq;
+CREATE TABLE IF NOT EXISTS migration_procurement_projection_versions (
+  workspace_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL REFERENCES migration_reports(id) ON DELETE CASCADE,
+  generation BIGINT NOT NULL,
+  lease_token TEXT,
+  lease_until TIMESTAMPTZ,
+  retry_after TIMESTAMPTZ,
+  last_attempt_at TIMESTAMPTZ,
+  PRIMARY KEY (workspace_id, analysis_id)
+);
+CREATE TABLE IF NOT EXISTS migration_procurement_projections (
+  workspace_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL REFERENCES migration_reports(id) ON DELETE CASCADE,
+  generation BIGINT NOT NULL,
+  cache_key TEXT NOT NULL,
+  valid_until TIMESTAMPTZ NOT NULL,
+  payload JSONB NOT NULL,
+  built_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (workspace_id, analysis_id)
+);
+
+CREATE OR REPLACE FUNCTION cadivor_touch_procurement_projection(wid TEXT, aid TEXT)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO migration_procurement_projection_versions (workspace_id, analysis_id, generation)
+  SELECT wid, aid, nextval('migration_procurement_generation_seq')
+    FROM migration_reports WHERE id=aid AND workspace_id=wid
+  ON CONFLICT (workspace_id, analysis_id) DO UPDATE
+    SET generation=EXCLUDED.generation, retry_after=NULL;
+END
+$$;
+CREATE OR REPLACE FUNCTION cadivor_procurement_report_dirty() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM cadivor_touch_procurement_projection(NEW.workspace_id, NEW.id);
+  ELSIF NEW.payload IS DISTINCT FROM OLD.payload THEN
+    PERFORM cadivor_touch_procurement_projection(NEW.workspace_id, NEW.id);
+  END IF;
+  RETURN NULL;
+END
+$$;
+CREATE OR REPLACE FUNCTION cadivor_procurement_quote_dirty() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    PERFORM cadivor_touch_procurement_projection(OLD.workspace_id, OLD.analysis_id);
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+    PERFORM cadivor_touch_procurement_projection(NEW.workspace_id, NEW.analysis_id);
+  END IF;
+  RETURN NULL;
+END
+$$;
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(706274320);
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='cadivor_procurement_report_dirty'
+      AND tgrelid='migration_reports'::regclass) THEN
+    CREATE TRIGGER cadivor_procurement_report_dirty AFTER INSERT OR UPDATE OF payload ON migration_reports
+      FOR EACH ROW EXECUTE FUNCTION cadivor_procurement_report_dirty();
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='cadivor_procurement_quote_dirty'
+      AND tgrelid='migration_procurement_quotes'::regclass) THEN
+    CREATE TRIGGER cadivor_procurement_quote_dirty AFTER INSERT OR UPDATE OR DELETE ON migration_procurement_quotes
+      FOR EACH ROW EXECUTE FUNCTION cadivor_procurement_quote_dirty();
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM migration_projection_versions WHERE name='procurement_projection_v1') THEN
+    INSERT INTO migration_procurement_projection_versions (workspace_id, analysis_id, generation)
+      SELECT workspace_id, id, nextval('migration_procurement_generation_seq') FROM migration_reports
+      ON CONFLICT DO NOTHING;
+    INSERT INTO migration_projection_versions(name) VALUES ('procurement_projection_v1');
+  END IF;
+END
+$$;
