@@ -14,7 +14,7 @@ import {
   listReports,
   listProjects,
   fetchMonitoring,
-  fetchRuntimeMaintenance,
+  fetchPublicServiceStatus,
   logout,
   type RuntimeMaintenanceStatus,
   type Session,
@@ -37,10 +37,10 @@ const runtimeMaintenanceByUser = new Map<
   { status: RuntimeMaintenanceStatus; fetchedAt: number }
 >();
 const maintenanceInFlight = new Map<string, Promise<RuntimeMaintenanceStatus>>();
-function loadMaintenance(key: string, token: string): Promise<RuntimeMaintenanceStatus> {
+function loadMaintenance(key: string, isAdmin: boolean): Promise<RuntimeMaintenanceStatus> {
   const existing = maintenanceInFlight.get(key);
   if (existing) return existing;
-  const request = fetchRuntimeMaintenance(token).finally(() => {
+  const request = fetchPublicServiceStatus().then(status => ({ ...status, is_admin: isAdmin })).finally(() => {
     if (maintenanceInFlight.get(key) === request) maintenanceInFlight.delete(key);
   });
   maintenanceInFlight.set(key, request);
@@ -254,7 +254,7 @@ export function Shell({
           }).catch(() => undefined);
           if (!current) return null;
         }
-        return loadMaintenance(maintenanceCacheKey, session.access_token);
+        return loadMaintenance(maintenanceCacheKey, session.platform_role === "admin");
       };
       void loadStatus()
         .then((status) => {
