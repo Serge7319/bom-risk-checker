@@ -7,8 +7,6 @@ import { ProductActivityTracker } from "@/components/ProductActivityTracker";
 import { AnalyticsConsent } from "@/components/AnalyticsConsent";
 import { DeferredFonts } from "@/components/DeferredFonts";
 import { homeBootstrapScript } from "@/lib/homeBootstrap";
-import { reportBootstrapScript } from "@/lib/reportBootstrap";
-import { procurementBootstrapScript } from "@/lib/procurementBootstrap";
 
 export const metadata: Metadata = {
   title: "Cadivor",
@@ -25,10 +23,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <head>
+        {homeBootstrap && <script async fetchPriority="high" src="/cadivor-workspace-bootstrap-v1.js" />}
         {homeBootstrap && <script async src="/cadivor-home-bootstrap-v2.js" />}
         {homeBootstrap && <script dangerouslySetInnerHTML={{ __html: homeBootstrap }} />}
-        {homeBootstrap && <script dangerouslySetInnerHTML={{ __html: procurementBootstrapScript }} />}
-        {homeBootstrap && <script dangerouslySetInnerHTML={{ __html: reportBootstrapScript }} />}
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link
           rel="preconnect"
