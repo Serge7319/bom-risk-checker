@@ -4,14 +4,17 @@ export function BrandLink({
   href,
   ariaLabel,
   compact = false,
+  prefetch,
 }: {
   href: string;
   ariaLabel: string;
   compact?: boolean;
+  prefetch?: boolean;
 }) {
   return (
     <Link
       href={href}
+      prefetch={prefetch}
       className={`cv-brand${compact ? " cv-brand-auth" : ""}`}
       aria-label={ariaLabel}
       style={compact ? { marginBottom: 18, paddingBottom: 0 } : undefined}
