@@ -4,7 +4,7 @@ export function BrandLink({
   href,
   ariaLabel,
   compact = false,
-  prefetch,
+  prefetch = false,
 }: {
   href: string;
   ariaLabel: string;

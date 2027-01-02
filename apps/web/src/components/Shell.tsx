@@ -388,7 +388,7 @@ export function Shell({
     <div className="cv-shell">
       <aside className={`cv-rail ${styles.rail}${navOpen ? " is-open" : ""}`} aria-label="Workspace navigation">
         <div className={styles.pinnedTop}>
-          <BrandLink href="/" ariaLabel="Cadivor workspace home" prefetch={false} />
+          <BrandLink href="/" ariaLabel="Cadivor workspace home" />
           <div className="cv-nav-create">
             <Link href="/bom-analyzer" prefetch={false} className="cv-button primary cv-btn-block" onClick={() => setNavOpen(false)}>
               <Icon name="plus" />
