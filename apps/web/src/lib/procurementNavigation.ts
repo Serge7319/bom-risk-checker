@@ -1,13 +1,17 @@
 import { fetchProcurementSummary, procurementSummaryPath, procurementWorkspacePath, type ProcurementSummaryWorkspace, type ProcurementWorkspace, type Session } from "@/lib/api";
 import { cachedQuery } from "@/lib/queryCache";
 import { readLastAnalysis } from "@/lib/session";
+import { readProcurementPreference, writeProcurementPreference } from "@/lib/procurementPreference";
 
 // Keep the last displayed plan within the current session. Never reuse it
 // across token changes or workspaces.
 let lastPlan: { token: string; workspace: string; id: string } | undefined;
 
 export function rememberProcurementAnalysis(session: Session, id: string) {
-  if (id) lastPlan = { token: session.access_token, workspace: session.workspace_id || session.workspace, id };
+  if (id) {
+    lastPlan = { token: session.access_token, workspace: session.workspace_id || session.workspace, id };
+    writeProcurementPreference(session, id);
+  }
 }
 
 /** Resolve the same default before rendering and when warming the sidebar. */
@@ -19,7 +23,7 @@ export function defaultProcurementAnalysis(
   if (requestedId) return requestedId;
   const remembered = lastPlan?.token === session.access_token &&
     lastPlan.workspace === (session.workspace_id || session.workspace) ? lastPlan.id : "";
-  const preferred = remembered || readLastAnalysis(session)?.analysis_id || "";
+  const preferred = remembered || readProcurementPreference(session) || readLastAnalysis(session)?.analysis_id || "";
   if (!reports) return preferred;
   return reports.some(row => String(row.id || "").trim() === preferred)
     ? preferred

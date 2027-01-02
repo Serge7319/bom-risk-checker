@@ -18,6 +18,7 @@ function loadNavigation() {
     },
     "@/lib/queryCache": { cachedQuery: (token, path) => cache.get(token + path) },
     "@/lib/session": { readLastAnalysis: session => ({ analysis_id: session.last }) },
+    "@/lib/procurementPreference": { readProcurementPreference: () => "", writeProcurementPreference: () => {} },
   };
   runInNewContext(js, { exports, require: name => dependencies[name] });
   return { ...exports, calls, cache };

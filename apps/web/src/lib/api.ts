@@ -4,6 +4,8 @@ import { cachedRequest, invalidateWorkspaceQueries } from "@/lib/queryCache";
 import type { AdminHistory, HistoryBom } from "@/lib/adminIntelligence";
 import { takeHomeBootstrap, takeHomeSummaryBootstrap } from "@/lib/homeBootstrap";
 import { takeReportBootstrap } from "@/lib/reportBootstrap";
+import { clearProcurementSsrSession } from "@/lib/procurementSsrClient";
+import { clearProcurementPreference } from "@/lib/procurementPreference";
 import { takeProcurementSummaryBootstrap } from "@/lib/procurementBootstrap";
 
 /** The deployed web service must set its matching API endpoint explicitly. */
@@ -465,8 +467,8 @@ export function getSession(): Session | null {
 }
 
 export async function setSession(session: Session): Promise<void> {
-  // A new login must not inherit a preview credential from a previous account.
-  await fetch("/api/procurement-ssr-session", { method: "DELETE", credentials: "same-origin", signal: AbortSignal.timeout(1500) }).catch(() => undefined);
+  // A new login must not inherit a workspace credential from a previous account.
+  await clearProcurementSsrSession();
   let storedSession = session;
   const client = await loadSupabaseBrowserClient();
   if (client && !session.refresh_token) {
@@ -509,8 +511,9 @@ export async function stageSupabaseSession(
 }
 
 export function clearSession() {
-  // Remove the optional SSR preview credential on sign-out, including navigation away.
-  void fetch("/api/procurement-ssr-session", { method: "DELETE", credentials: "same-origin", keepalive: true }).catch(() => undefined);
+  clearProcurementPreference();
+  // Remove the SSR credential on sign-out, including navigation away.
+  void clearProcurementSsrSession();
   window.localStorage.removeItem(SESSION_KEY);
   window.localStorage.removeItem(LEGACY_SESSION_KEY);
   void loadSupabaseBrowserClient().then(client => {
