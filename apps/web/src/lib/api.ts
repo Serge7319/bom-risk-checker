@@ -465,6 +465,8 @@ export function getSession(): Session | null {
 }
 
 export async function setSession(session: Session): Promise<void> {
+  // A new login must not inherit a preview credential from a previous account.
+  await fetch("/api/procurement-ssr-session", { method: "DELETE", credentials: "same-origin", signal: AbortSignal.timeout(1500) }).catch(() => undefined);
   let storedSession = session;
   const client = await loadSupabaseBrowserClient();
   if (client && !session.refresh_token) {
@@ -507,6 +509,8 @@ export async function stageSupabaseSession(
 }
 
 export function clearSession() {
+  // Remove the optional SSR preview credential on sign-out, including navigation away.
+  void fetch("/api/procurement-ssr-session", { method: "DELETE", credentials: "same-origin", keepalive: true }).catch(() => undefined);
   window.localStorage.removeItem(SESSION_KEY);
   window.localStorage.removeItem(LEGACY_SESSION_KEY);
   void loadSupabaseBrowserClient().then(client => {
