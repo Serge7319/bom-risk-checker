@@ -13,7 +13,7 @@ function loadModule(path, globals = {}) {
 }
 
 test("report bootstrap starts only a matching signed-in read and consumes it once", async () => {
-  const { reportBootstrapScript } = loadModule("../src/lib/reportBootstrap.ts");
+  const reportBootstrapScript = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
   const token = "a." + Buffer.from(JSON.stringify({ sub: "user", exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url") + ".c";
   const calls = [];
   const window = {};
@@ -33,7 +33,7 @@ test("report bootstrap starts only a matching signed-in read and consumes it onc
 });
 
 test("expired and mismatched sessions do not start report reads", () => {
-  const { reportBootstrapScript } = loadModule("../src/lib/reportBootstrap.ts");
+  const reportBootstrapScript = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
   for (const claims of [{ sub: "other", exp: Date.now() / 1000 + 600 }, { sub: "user", exp: 1 }]) {
     const token = "a." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".c";
     runInNewContext(reportBootstrapScript, {
@@ -81,4 +81,57 @@ test("workspace proxy labels public fallback after internal transport failure", 
   assert.deepEqual(calls, ["http://api.railway.internal/report-directory", "https://api.example.com/report-directory"]);
   assert.match(response.headers.get("Server-Timing"), /proxy_route;desc="public"/);
   assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+});
+
+test("asynchronous bootstrap resolves the same scoped Procurement selection as the page", async () => {
+  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
+  const token = "a." + Buffer.from(JSON.stringify({ sub: "user", exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url") + ".c";
+  const calls = [];
+  const window = {};
+  const storage = {
+    cadivor_next_session: JSON.stringify({ access_token: token, user_id: "user" }),
+    "cadivor_next_last_analysis:user": JSON.stringify({ analysis_id: "saved-report" }),
+  };
+  const context = {
+    window, location: { pathname: "/procurement", search: "" }, URLSearchParams, atob,
+    localStorage: { getItem: key => storage[key] || null },
+    fetch: (path, options) => { calls.push([path, options]); return Promise.resolve({ ok: true }); },
+  };
+  runInNewContext(script, context);
+  runInNewContext(script, context);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "/api/procurement-summary?analysis_id=saved-report");
+  assert.equal(calls[0][1].headers.Authorization, "Bearer " + token);
+  const { takeProcurementSummaryBootstrap } = loadModule("../src/lib/procurementBootstrap.ts", { window, Date });
+  assert.equal((await takeProcurementSummaryBootstrap(token, "saved-report")).ok, true);
+  assert.equal(takeProcurementSummaryBootstrap(token, "saved-report"), null);
+  assert.equal(window.__cadivorWorkspaceBootstrapConsumed, true);
+});
+
+test("a late asynchronous script cannot duplicate a request already started by the page", () => {
+  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
+  const window = {};
+  const { takeReportBootstrap } = loadModule("../src/lib/reportBootstrap.ts", { window, Date });
+  assert.equal(takeReportBootstrap("token", "/report-directory"), null);
+  let calls = 0;
+  runInNewContext(script, {
+    window, location: { pathname: "/reports" },
+    fetch: () => { calls++; return Promise.resolve({ ok: true }); },
+  });
+  assert.equal(calls, 0);
+});
+
+test("Procurement honors the requested analysis and rejects mismatched or expired sessions", () => {
+  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
+  for (const [sub, exp, expected] of [["user", Date.now() / 1000 + 600, 1], ["other", Date.now() / 1000 + 600, 0], ["user", 1, 0]]) {
+    const token = "a." + Buffer.from(JSON.stringify({ sub, exp })).toString("base64url") + ".c";
+    const calls = [];
+    runInNewContext(script, {
+      window: {}, location: { pathname: "/procurement", search: "?analysis_id=explicit" },
+      URLSearchParams, atob, localStorage: { getItem: () => JSON.stringify({ access_token: token, user_id: "user" }) },
+      fetch: path => { calls.push(path); return Promise.resolve({ ok: true }); },
+    });
+    assert.equal(calls.length, expected);
+    if (expected) assert.equal(calls[0], "/api/procurement-summary?analysis_id=explicit");
+  }
 });
