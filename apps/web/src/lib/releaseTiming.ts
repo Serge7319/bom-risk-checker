@@ -2,6 +2,7 @@
 
 import { useLayoutEffect } from "react";
 import { isPriorityWorkspace, markWorkspaceReady } from "@/lib/workspaceReady";
+import { workspaceWaterfall } from "@/lib/workspaceWaterfall";
 
 // Opt in with ?releaseTiming=1. Measurements stay in this browser's console.
 function enabled(): boolean {
@@ -108,6 +109,9 @@ export function useReleaseTiming(path: string, ready: boolean): void {
             serverTiming,
           };
           console.info("[cadivor-release-timing]", JSON.stringify(measurement));
+          if (path === "/procurement") {
+            console.info("[cadivor-workspace-waterfall]", JSON.stringify(workspaceWaterfall()));
+          }
           // Opt-in diagnostics make the exact readiness measurement visible
           // during a manual release check. No account data is included.
           if (path !== "/") return;
