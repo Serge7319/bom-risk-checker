@@ -1,34 +1,40 @@
+import { createHash } from "node:crypto";
 import { workspaceRead } from "@/lib/workspaceReadProxy";
-import type { ProcurementSummaryWorkspace } from "@/lib/api";
+import { parseProcurementPreference, preferenceIdentity } from "@/lib/procurementPreference";
+import type { ProcurementSummaryWorkspace, Session } from "@/lib/api";
 
-export function serverTimings(header: string | null): Record<string, number> {
-  const allowed = new Set(["auth_ms", "auth_total", "auth_supabase_user", "auth_runtime_check",
-    "db_query_ms", "db_checkout", "compute_ms", "compute", "app", "handler", "proxy_upstream"]);
-  const result: Record<string, number> = {};
-  for (const item of (header || "").split(",")) {
-    const match = item.trim().match(/^([a-z_]+);dur=([\d.]+)/);
-    if (match && allowed.has(match[1])) result[match[1]] = Number(match[2]);
-  }
-  return result;
+export function procurementTokenFingerprint(token: string) {
+  return createHash("sha256").update(token).digest("hex");
 }
 
-export async function loadProcurementPreview(token: string, query: URLSearchParams) {
-  const started = performance.now();
-  const response = await workspaceRead(new Request("http://localhost", {
-    headers: { Authorization: "Bearer " + token },
-  }), "/tools/procurement/workspace?" + query);
-  const headersAt = performance.now();
-  if (!response.ok) return { ok: false as const, message: "The preview session or workspace could not be verified." };
-  const body = await response.text();
-  const bodyAt = performance.now();
-  let data: ProcurementSummaryWorkspace;
-  try { data = JSON.parse(body) as ProcurementSummaryWorkspace; }
-  catch { return { ok: false as const, message: "The workspace response could not be read." }; }
-  const parsedAt = performance.now();
-  const server = {
-    upstreamHeadersMs: Math.round(headersAt - started), bodyReadMs: Math.round(bodyAt - headersAt),
-    parseMs: Math.round(parsedAt - bodyAt), responseBytes: Buffer.byteLength(body),
-    ...serverTimings(response.headers.get("Server-Timing")),
+// Claims are used only for display and preference selection. The API must
+// successfully authorize the workspace before any of them are returned.
+export function procurementDisplaySession(token: string): Session {
+  let claims: { sub?: unknown; email?: unknown } = {};
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+    if (parsed && typeof parsed === "object") claims = parsed;
+  } catch { /* generic shell */ }
+  return {
+    access_token: "", user_id: typeof claims.sub === "string" ? claims.sub : undefined,
+    email: typeof claims.email === "string" ? claims.email : "", workspace: "Engineering workspace",
+    plan: "Loading", mode: "session",
   };
-  return { ok: true as const, data, server };
+}
+
+export async function loadProcurementSsr(token: string, requested: string, preference?: string) {
+  const displaySession = procurementDisplaySession(token);
+  const preferred = parseProcurementPreference(preference, preferenceIdentity(displaySession));
+  const query = new URLSearchParams({ view: "summary" });
+  const id = requested || preferred;
+  if (id && id.length <= 256) query.set("analysis_id", id);
+  try {
+    const response = await workspaceRead(new Request("http://localhost", {
+      headers: { Authorization: "Bearer " + token },
+    }), "/tools/procurement/workspace?" + query);
+    if (!response.ok) return null;
+    const data = await response.json() as ProcurementSummaryWorkspace;
+    if (!data.ok || !data.summary || data.summary.requires_full) return null;
+    return { data, displaySession, fingerprint: procurementTokenFingerprint(token) };
+  } catch { return null; }
 }

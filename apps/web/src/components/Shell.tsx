@@ -92,7 +92,7 @@ export function Shell({
   useEffect(() => {
     // Prepare Home while the user is working elsewhere. The shared query
     // cache also deduplicates requests if Home is opened during the fetch.
-    if (pathname === "/") return;
+    if (!session.access_token || pathname === "/") return;
     let timer = 0;
     const warmHome = () => {
       timer = window.setTimeout(() => {
@@ -187,7 +187,9 @@ export function Shell({
     return afterHomeReady(() => {
       // Route prefetching competes with the first Home render. Warm the
       // primary sidebar destinations after the dashboard is usable.
-      for (const path of ["/reports", "/portfolio-intelligence", "/cost-optimization", "/procurement"]) {
+      // Procurement now performs an authorized server read. Avoid an idle
+      // prefetch of private workspace data from Home.
+      for (const path of ["/reports", "/portfolio-intelligence", "/cost-optimization"]) {
         router.prefetch(path);
       }
     });
@@ -197,7 +199,7 @@ export function Shell({
     // Home owns the initial critical request. Warm other views after leaving it.
     // These pages already load their own data. Background workspace reads
     // compete with the report and procurement critical requests.
-    if (pathname === "/" || pathname.startsWith("/reports") || pathname.startsWith("/procurement")) return;
+    if (!session.access_token || pathname === "/" || pathname.startsWith("/reports") || pathname.startsWith("/procurement")) return;
     let cancelled = false;
     const warm = async () => {
       const requests = [
@@ -215,37 +217,41 @@ export function Shell({
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [session.access_token, pathname]);
 
-  useEffect(() => subscribeAnalyzeJob((job) => {
-    if (!job || !job.background) {
+  useEffect(() => {
+    if (!session.access_token) return;
+    return subscribeAnalyzeJob((job) => {
+      if (!job || !job.background) {
+        setBackgroundRunning(null);
+        if (!job) setBackgroundFailed(null);
+        return;
+      }
+      if (job.status === "running") {
+        setBackgroundRunning(job);
+        setBackgroundReady(null);
+        setBackgroundFailed(null);
+        return;
+      }
       setBackgroundRunning(null);
-      if (!job) setBackgroundFailed(null);
-      return;
-    }
-    if (job.status === "running") {
-      setBackgroundRunning(job);
-      setBackgroundReady(null);
-      setBackgroundFailed(null);
-      return;
-    }
-    setBackgroundRunning(null);
-    if (
-      job.status === "succeeded" &&
-      !job.notificationShown &&
-      job.result?.analysis_id
-    ) {
-      setBackgroundReady(job);
-      setBackgroundFailed(null);
-      markAnalyzeJobNotificationShown(session);
-      return;
-    }
-    if (job.status === "failed") {
-      setBackgroundReady(null);
-      setBackgroundFailed(job);
-    }
-  }, session), [session]);
+      if (
+        job.status === "succeeded" &&
+        !job.notificationShown &&
+        job.result?.analysis_id
+      ) {
+        setBackgroundReady(job);
+        setBackgroundFailed(null);
+        markAnalyzeJobNotificationShown(session);
+        return;
+      }
+      if (job.status === "failed") {
+        setBackgroundReady(null);
+        setBackgroundFailed(job);
+      }
+    }, session);
+  }, [session]);
 
   const isHomePath = pathname === "/";
   useEffect(() => {
+    if (!session.access_token) return;
     let current = true;
     const refreshAvailability = () => {
       const cached = runtimeMaintenanceByUser.get(maintenanceCacheKey);
@@ -303,6 +309,7 @@ export function Shell({
   }, [session, maintenanceCacheKey, isHomePath, queryClient]);
 
   useEffect(() => {
+    if (!session.access_token) return;
     let current = true;
     const cached = planByWorkspace.get(planCacheKey);
     if (!cached) setVerifiedPlan(null);
@@ -362,7 +369,8 @@ export function Shell({
             className="cv-button"
             onClick={async () => {
               try {
-                if (session.access_token) await logout(session.access_token);
+                if (!session.access_token) return;
+                await logout(session.access_token);
               } catch {
                 // Always clear local session even if revoke fails.
               }
@@ -425,8 +433,8 @@ export function Shell({
                         key={item.href}
                         href={item.href}
                         prefetch={false}
-                        onMouseEnter={() => { if (!active) router.prefetch(item.href); }}
-                        onFocus={() => { if (!active) router.prefetch(item.href); }}
+                        onMouseEnter={() => { if (!active && item.href !== "/procurement") router.prefetch(item.href); }}
+                        onFocus={() => { if (!active && item.href !== "/procurement") router.prefetch(item.href); }}
                         className={active ? "active" : undefined}
                         aria-current={active ? "page" : undefined}
                         onClick={() => { markSidebarNavigation(item.href); setNavOpen(false); }}
@@ -463,6 +471,7 @@ export function Shell({
           <button
             type="button"
             className="cv-signout"
+            disabled={!session.access_token}
             onClick={async () => {
               try {
                 if (session.access_token) {

@@ -13,7 +13,7 @@ function loadModule(path, globals = {}) {
 }
 
 test("report bootstrap starts only a matching signed-in read and consumes it once", async () => {
-  const reportBootstrapScript = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
+  const reportBootstrapScript = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v2.js", import.meta.url), "utf8");
   const token = "a." + Buffer.from(JSON.stringify({ sub: "user", exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url") + ".c";
   const calls = [];
   const window = {};
@@ -33,7 +33,7 @@ test("report bootstrap starts only a matching signed-in read and consumes it onc
 });
 
 test("expired and mismatched sessions do not start report reads", () => {
-  const reportBootstrapScript = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
+  const reportBootstrapScript = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v2.js", import.meta.url), "utf8");
   for (const claims of [{ sub: "other", exp: Date.now() / 1000 + 600 }, { sub: "user", exp: 1 }]) {
     const token = "a." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".c";
     runInNewContext(reportBootstrapScript, {
@@ -84,7 +84,7 @@ test("workspace proxy labels public fallback after internal transport failure", 
 });
 
 test("asynchronous bootstrap resolves the same scoped Procurement selection as the page", async () => {
-  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
+  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v2.js", import.meta.url), "utf8");
   const token = "a." + Buffer.from(JSON.stringify({ sub: "user", exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url") + ".c";
   const calls = [];
   const window = {};
@@ -94,6 +94,7 @@ test("asynchronous bootstrap resolves the same scoped Procurement selection as t
   };
   const context = {
     window, location: { pathname: "/procurement", search: "" }, URLSearchParams, atob,
+    sessionStorage: { getItem: () => null },
     localStorage: { getItem: key => storage[key] || null },
     fetch: (path, options) => { calls.push([path, options]); return Promise.resolve({ ok: true }); },
   };
@@ -109,7 +110,7 @@ test("asynchronous bootstrap resolves the same scoped Procurement selection as t
 });
 
 test("a late asynchronous script cannot duplicate a request already started by the page", () => {
-  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
+  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v2.js", import.meta.url), "utf8");
   const window = {};
   const { takeReportBootstrap } = loadModule("../src/lib/reportBootstrap.ts", { window, Date });
   assert.equal(takeReportBootstrap("token", "/report-directory"), null);
@@ -122,16 +123,29 @@ test("a late asynchronous script cannot duplicate a request already started by t
 });
 
 test("Procurement honors the requested analysis and rejects mismatched or expired sessions", () => {
-  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v1.js", import.meta.url), "utf8");
+  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v2.js", import.meta.url), "utf8");
   for (const [sub, exp, expected] of [["user", Date.now() / 1000 + 600, 1], ["other", Date.now() / 1000 + 600, 0], ["user", 1, 0]]) {
     const token = "a." + Buffer.from(JSON.stringify({ sub, exp })).toString("base64url") + ".c";
     const calls = [];
     runInNewContext(script, {
       window: {}, location: { pathname: "/procurement", search: "?analysis_id=explicit" },
-      URLSearchParams, atob, localStorage: { getItem: () => JSON.stringify({ access_token: token, user_id: "user" }) },
+      URLSearchParams, atob, sessionStorage: { getItem: () => null }, localStorage: { getItem: () => JSON.stringify({ access_token: token, user_id: "user" }) },
       fetch: path => { calls.push(path); return Promise.resolve({ ok: true }); },
     });
     assert.equal(calls.length, expected);
     if (expected) assert.equal(calls[0], "/api/procurement-summary?analysis_id=explicit");
   }
+});
+
+test("SSR-ready sessions skip the duplicate Procurement bootstrap while reports still work", () => {
+  const script = readFileSync(new URL("../public/cadivor-workspace-bootstrap-v2.js", import.meta.url), "utf8");
+  let calls = [];
+  const context = {
+    window: {}, location: { pathname: "/procurement", search: "" }, URLSearchParams, atob,
+    sessionStorage: { getItem: () => "1" },
+    localStorage: { getItem: () => JSON.stringify({ access_token: "a.b.c" }) },
+    fetch: path => { calls.push(path); return Promise.resolve({ ok: true }); },
+  };
+  runInNewContext(script, context);
+  assert.equal(calls.length, 0);
 });

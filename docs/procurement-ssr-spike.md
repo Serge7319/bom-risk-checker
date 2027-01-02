@@ -1,45 +1,24 @@
-# Procurement server-rendered preview
+# Procurement server-rendered workspace
 
-The isolated preview is available at `/procurement/ssr-preview`. The existing
-Procurement page remains unchanged. This is a read-only prototype with links to
-the full interactive workspace.
+The main Procurement page can render its authorized summary and initial 25 rows
+in the document. It uses the existing compact workspace API, which checks
+session, MFA, revocation, account state and workspace visibility on each read.
+The full interactive summary, filtering, pagination, quotes and buying workspace
+remain available after hydration. Analyses requiring the full workspace use
+the existing client path.
 
-## Session and authorization
+A host-only, HttpOnly, SameSite=Strict session cookie is established in the
+background after a signed-in user opens Procurement. Production requires
+HTTPS. The session endpoint verifies the existing bearer through the API.
+Signing out clears both current and legacy cookies. The browser checks a
+non-credential fingerprint before reusing server data in the interactive
+workspace. The bearer is never included in the HTML or React payload.
 
-Sign in normally, open the preview, then select **Open preview**. This exchanges
-the current bearer for a host-only, HttpOnly, SameSite=Strict cookie after the
-existing API verifies the session. Production cookies require HTTPS. Each
-preview document independently calls the existing workspace-authorized API,
-including its MFA, revocation and account checks. No bearer is included in the
-HTML. Responses are dynamic and must remain private and non-cacheable. Signing
-out clears the preview cookie. If a token expires or changes, open the preview
-again and enable the current session.
+The first visit without a cookie, an expired session, an unavailable upstream,
+or a failed fingerprint check falls back to the existing authenticated client
+request. An account-scoped preference cookie carries the last selected analysis
+for server rendering. The API independently authorizes that selection.
 
-The prototype reads the existing summary projection and renders only the first
-25 rows. Filtering, quote editing and additional rows remain in the full
-workspace. The preview cookie is opt-in and scoped to the web host. It is a
-short-lived browser-session cookie containing the existing access token.
-
-## Comparing timings
-
-Open `/procurement?releaseTiming=1` for the standard page. The console records
-`cadivor-release-timing` and `cadivor-workspace-waterfall`. Use
-`?releaseTiming=0` to turn diagnostics off. Open the preview in the same browser
-and expand **Preview timing details** or inspect the
-`cadivor-ssr-waterfall` console record. The trace contains timing and size
-measurements without tokens, report IDs or query strings.
-
-For both paths, collect separate cold and warm document loads with the same
-account, analysis, browser, connection and cache settings. Record median and P95
-over at least 50 loads per condition, plus first contentful paint, document
-response time and hydrated readiness. The preview's HTML is usable before its
-timing component hydrates. Compare the actual content and interactions as well
-as the timing markers.
-
-Server timings overlap. `proxy_upstream` includes API processing until
-headers, while the loader's `bodyReadMs` and `parseMs` cover subsequent body
-handling. The standard browser request also includes transport, response body
-and browser scheduling. Do not add overlapping auth and proxy durations or
-attribute their remainder entirely to network transit.
-
-No database or region configuration is changed by this spike.
+The former preview URL redirects to the main workspace. The existing opt-in
+`?releaseTiming=1` diagnostics remain available. No auth policy, database,
+region or load-test configuration is changed.

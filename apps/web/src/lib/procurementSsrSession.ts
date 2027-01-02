@@ -1,14 +1,16 @@
-// The preview cookie is host-only, inaccessible to JavaScript, and never
-// sufficient for access on its own. Every preview read revalidates it upstream.
-export const previewCookieName = (production: boolean) =>
+// The host-only cookie never authorizes a read by itself. The workspace API
+// revalidates the bearer for every server-rendered document.
+export const procurementCookieName = (production: boolean) =>
+  production ? "__Host-cadivor-procurement" : "cadivor-procurement";
+export const legacyProcurementCookieName = (production: boolean) =>
   production ? "__Host-cadivor-procurement-preview" : "cadivor-procurement-preview";
 
-export function previewBearer(value: string | null | undefined): string | null {
+export function procurementBearer(value: string | null | undefined): string | null {
   if (!value || value.length > 3500 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)) return null;
   return value;
 }
 
-export function samePreviewOrigin(request: Request): boolean {
+export function sameProcurementOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
   try {
     if (!origin) return false;
@@ -20,6 +22,6 @@ export function samePreviewOrigin(request: Request): boolean {
   } catch { return false; }
 }
 
-export function previewCookieOptions(production: boolean) {
+export function procurementCookieOptions(production: boolean) {
   return { httpOnly: true, secure: production, sameSite: "strict" as const, path: "/" };
 }

@@ -3,6 +3,8 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { getSession, LEGACY_SESSION_KEY, SESSION_KEY, type Session } from "@/lib/api";
 import { afterHomeReady, loadSupabaseBrowserClient } from "@/lib/supabaseLoader";
+import { clearProcurementSsrSession } from "@/lib/procurementSsrClient";
+import { clearProcurementPreference } from "@/lib/procurementPreference";
 
 type SessionState = { session: Session | null; initialized: boolean; reason?: string };
 const SessionContext = createContext<SessionState>({ session: null, initialized: false });
@@ -44,6 +46,8 @@ export function WorkspaceSessionProvider({ children }: { children: ReactNode }) 
         if (matches) return;
         window.localStorage.removeItem(SESSION_KEY);
         window.localStorage.removeItem(LEGACY_SESSION_KEY);
+        clearProcurementPreference();
+        void clearProcurementSsrSession();
         setState({ session: null, initialized: true, reason: "session-refresh" });
       }, 0);
     });
