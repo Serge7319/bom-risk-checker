@@ -1,6 +1,7 @@
 "use client";
 
 import { useLayoutEffect } from "react";
+import { isPriorityWorkspace, markWorkspaceReady } from "@/lib/workspaceReady";
 
 // Opt in with ?releaseTiming=1. Measurements stay in this browser's console.
 function enabled(): boolean {
@@ -51,6 +52,14 @@ export function markSidebarNavigation(path: string): void {
 }
 
 export function useReleaseTiming(path: string, ready: boolean): void {
+  useLayoutEffect(() => {
+    if (!ready || !isPriorityWorkspace(path)) return;
+    let second = 0;
+    const first = window.requestAnimationFrame(() => {
+      second = window.requestAnimationFrame(() => markWorkspaceReady(path));
+    });
+    return () => { window.cancelAnimationFrame(first); window.cancelAnimationFrame(second); };
+  }, [path, ready]);
   useLayoutEffect(() => {
     if (!ready || !enabled()) return;
     let frame = 0;

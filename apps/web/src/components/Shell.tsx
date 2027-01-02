@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Icon, NAV_ICONS } from "@/components/Icons";
 import { BrandLink } from "@/components/BrandLink";
@@ -23,6 +23,7 @@ import { workspaceDisplayName } from "@/lib/display";
 import { NAV_GROUPS, SIDEBAR_GROUPS } from "@/lib/routes";
 import styles from "./ShellSidebar.module.css";
 import { markSidebarNavigation } from "@/lib/releaseTiming";
+import { afterWorkspaceReady, isPriorityWorkspace, resetWorkspaceReady } from "@/lib/workspaceReady";
 import { afterHomeReady } from "@/lib/supabaseLoader";
 import { useQueryClient } from "@tanstack/react-query";
 import { workspaceQueryKey } from "@/components/WorkspaceQueryProvider";
@@ -82,6 +83,7 @@ export function Shell({
   const maintenanceCacheKey = session.user_id || session.email.trim().toLowerCase();
   const planCacheKey = `${maintenanceCacheKey}:${session.workspace_id || session.workspace}`;
   const [navOpen, setNavOpen] = useState(false);
+  useLayoutEffect(() => { resetWorkspaceReady(); }, [pathname]);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() => ({
     Workspace: true,
     "Decision tools": true,
@@ -91,14 +93,19 @@ export function Shell({
     // Prepare Home while the user is working elsewhere. The shared query
     // cache also deduplicates requests if Home is opened during the fetch.
     if (pathname === "/") return;
-    router.prefetch("/");
-    const timer = window.setTimeout(() => {
-      void queryClient.prefetchQuery({
-        queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
-        queryFn: () => fetchWorkspaceHome(session.access_token),
-      });
-    }, 2000);
-    return () => window.clearTimeout(timer);
+    let timer = 0;
+    const warmHome = () => {
+      timer = window.setTimeout(() => {
+        router.prefetch("/");
+        void queryClient.prefetchQuery({
+          queryKey: workspaceQueryKey(session, "/workspace/home?view=dashboard"),
+          queryFn: () => fetchWorkspaceHome(session.access_token),
+        });
+      }, 2000);
+    };
+    const critical = isPriorityWorkspace(pathname);
+    const cancel = critical ? afterWorkspaceReady(pathname, warmHome) : (warmHome(), () => {});
+    return () => { cancel(); window.clearTimeout(timer); };
   }, [pathname, queryClient, router, session]);
 
   useEffect(() => {
@@ -311,8 +318,9 @@ export function Shell({
         queryFn: () => fetchPlanUsage(session.access_token),
       });
     };
-    void loadPlan()
-      .then((usage) => {
+    const critical = isPriorityWorkspace(pathname);
+    const start = () => {
+      void loadPlan().then((usage) => {
         if (!usage) return;
         const plan = String(usage.plan || "").trim();
         if (current && plan) {
@@ -323,10 +331,13 @@ export function Shell({
       .catch(() => {
         // Keep the sign-in snapshot if the usage endpoint is temporarily unavailable.
       });
+    };
+    const cancel = critical ? afterWorkspaceReady(pathname, start) : (start(), () => {});
     return () => {
       current = false;
+      cancel();
     };
-  }, [session, planCacheKey, queryClient]);
+  }, [session, planCacheKey, queryClient, pathname]);
 
   if (session.platform_role !== "admin" && maintenanceStatus?.maintenance_mode) {
     return (
@@ -379,7 +390,7 @@ export function Shell({
         <div className={styles.pinnedTop}>
           <BrandLink href="/" ariaLabel="Cadivor workspace home" />
           <div className="cv-nav-create">
-            <Link href="/bom-analyzer" prefetch={pathname === "/" ? false : undefined} className="cv-button primary cv-btn-block" onClick={() => setNavOpen(false)}>
+            <Link href="/bom-analyzer" prefetch={false} className="cv-button primary cv-btn-block" onClick={() => setNavOpen(false)}>
               <Icon name="plus" />
               New BOM analysis
             </Link>
@@ -413,7 +424,9 @@ export function Shell({
                       <Link
                         key={item.href}
                         href={item.href}
-                        prefetch={pathname === "/" ? false : undefined}
+                        prefetch={false}
+                        onMouseEnter={() => { if (!active) router.prefetch(item.href); }}
+                        onFocus={() => { if (!active) router.prefetch(item.href); }}
                         className={active ? "active" : undefined}
                         aria-current={active ? "page" : undefined}
                         onClick={() => { markSidebarNavigation(item.href); setNavOpen(false); }}
@@ -426,7 +439,7 @@ export function Shell({
                   {group.label === "Portfolio & Admin" && session.platform_role === "admin" ? (
                     <Link
                       href="/admin"
-                      prefetch={pathname === "/" ? false : undefined}
+                      prefetch={false}
                       className={pathname.startsWith("/admin") ? "active" : undefined}
                       aria-current={pathname.startsWith("/admin") ? "page" : undefined}
                       onClick={() => setNavOpen(false)}
@@ -442,7 +455,7 @@ export function Shell({
         </nav>
 
         <div className={`cv-rail-bottom ${styles.accountFooter}`}>
-          <Link href="/settings" prefetch={pathname === "/" ? false : undefined} className={styles.workspaceLink} onClick={() => setNavOpen(false)}>
+          <Link href="/settings" prefetch={false} className={styles.workspaceLink} onClick={() => setNavOpen(false)}>
             <span>Workspace</span>
             <strong>{workspaceDisplayName(session.workspace)}</strong>
             <small>{subscriptionLabel}</small>
@@ -501,7 +514,7 @@ export function Shell({
             />
           </form>
           <div className="cv-topbar-actions">
-            <Link href="/monitoring" prefetch={pathname === "/" ? false : undefined} className="cv-icon-btn" aria-label="Open monitoring" title="Open monitoring">
+            <Link href="/monitoring" prefetch={false} className="cv-icon-btn" aria-label="Open monitoring" title="Open monitoring">
               <Icon name="bell" />
             </Link>
             <div className="cv-user-chip" title={session.email}>
